@@ -85,3 +85,26 @@ PYTHONPATH=apps/video-worker/src python3 -m replay_video.validation \
 사실별 TP/FP/FN/TN과 정답 미확인 수·예측 미확인 수를 분리한다. 양성 정답의 UNKNOWN 예측은 FN에 포함하고 음성 정답의 UNKNOWN 예측은 TN으로 세지 않는다. UNKNOWN 정답은 혼동 행렬에서 제외한다. precision은 TP/(TP+FP), recall은 TP/(TP+FN)이다. coverage와 abstention은 미확인 정답을 제외한 사례 중 각각 확정 예측과 UNKNOWN 예측의 비율이며 분모가 없으면 null이다. unknownPredictionCount는 미확인 정답 사례와 예측이 없는 사례까지 포함하고 scorableAbstentionCount는 평가 가능한 정답의 기권만 센다.
 
 평가 가능한 라벨이 없으면 `UNAVAILABLE`과 `NO_SCORABLE_EVALUATION_LABELS`를 반환한다. 그 외의 `MEASURED`도 입력 개발 라벨에 대한 계산 완료일 뿐이며 항상 `semanticValidation: NOT_APPROVED`다. 이 명령은 stdout에만 출력하고 원본·정답·예측을 덮어쓰거나 운영 승인 목록·임계값을 변경하지 않는다.
+
+## 판례 입력
+
+`agent-case-input-v1`은 규정 에이전트 진단 경로가 라벨 사건 하나를 다시 구성할 때 읽는 판례 입력임. 진단 입력이며 제품 사용자가 설정하거나 확인하는 값이 아님. 운영 승인 목록과 공개 결과 및 판본 연결을 바꾸지 않음. 판례 입력 파일은 저장소 밖에 보관하며 정확한 위치는 원본 출처와 이용 권한 결정과 함께 소유자 결정 대기임. 주심 판정과 공식 결론은 판례 입력에 넣지 않음.
+
+필드는 다음 목록이 전부이며 목록 밖 필드와 판본 필드는 거부함.
+
+- `schemaVersion`: `agent-case-input-v1`
+- `caseId`: 판례 식별자
+- `sourceSha256`, `artifactSha256`: 원본 영상과 관측 산출물의 64자리 소문자 16진 해시
+- `match`: `matchId`, `competition`, `season`, `matchDate` 네 필드만 가짐. 하네스가 검증된 경기 정보를 만들 때 쓰는 사본이며 `matchDate`는 달력 날짜. `match.matchId`가 정답 파일 사례의 `matchId`와 다르면 채점 전 `AGENT_CASE_INVALID`
+- `eventId`, `actorId`, `targetId`: 정답 파일 사례의 외부 대응 사건·행위자·대상 식별자이며 사건 기록의 내부 식별자와 별개. `actorId`와 `targetId`는 서로 다른 값
+- `tracks`: `actor`와 `target`의 `{segmentId, trackId}`. 두 트랙은 같은 `segmentId`와 서로 다른 `trackId`
+- `startMs`, `endMs`: 원본 시간축의 0 이상 안전 정수 밀리초이며 끝은 시작보다 큼
+- `actionType`: `HOLDING_MOTION`만 허용
+- `teams`: `actor`와 `target`의 `{teamId, state, source}`. `CONFIRMED`는 `teamId` 문자열과 `source` 필수이고 `UNKNOWN`은 `teamId`와 `source` 모두 null이며 그 밖 상태는 거부
+- `facts`: `apps/web/src/shared/incident.ts`의 `INCIDENT_CONTEXT_KEYS` 9종 전부 필수. 각 항목은 `{state, source}`이며 상태는 `CONFIRMED`, `REFUTED`, `UNKNOWN` 중 하나. `UNKNOWN`은 `source` null이고 나머지 두 상태는 `source` 필수
+
+`source`는 `{kind, reference}`이며 `kind`는 `OFFICIAL_RELEASE`, `MATCH_RECORD`, `HUMAN_LABEL` 중 하나. `reference`는 공백 제거 뒤 비어 있지 않은 문자열이며 길이 상한이 없고 사건 기록에 들어가지 않음. 식별자와 `teamId`와 `match` 네 필드는 사건 기록과 같은 문자열 규칙을 따라 공백 제거 뒤 비어 있지 않고 길이 256 이하.
+
+`split`은 정답 파일이 소유하므로 판례 입력에 두지 않음. `split` 필드는 목록 밖 필드로 거부하며 채점은 정답 파일 사례의 `split`을 읽음. 예측 파일이 분할을 갖지 않는 이유와 같이 두 파일이 같은 사건의 분할을 다르게 주장하지 못하게 하는 장치임.
+
+형식 검사는 `apps/web/src/shared/agent.ts`의 `agentCaseData`가 소유하며 실패하면 `AGENT_CASE_INVALID`. 별도 JSON 스키마 파일은 두지 않음.

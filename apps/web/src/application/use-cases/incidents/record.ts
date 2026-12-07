@@ -45,12 +45,7 @@ export function incidentRecord(input: unknown): Conversion {
     if (reasons.length) return { kind: "UNRESOLVED", observation, reasons };
 
     // 실제 목록의 프레임 시점과 양수 길이 클립만 근거로 선택
-    const media = observation.evidence
-        .filter((e) => e.kind === "FRAME" || e.startMs < e.endMs)
-        .map((e) => e.kind === "FRAME"
-            ? { ...e, startMs: e.timestampMs, endMs: e.timestampMs }
-            : e
-        );
+    const media = incidentMedia(observation.evidence);
     if (!media.length) {
         return { kind: "UNRESOLVED", observation, reasons: ["MEDIA_EVIDENCE_MISSING"] };
     }
@@ -201,4 +196,15 @@ export function incidentRecord(input: unknown): Conversion {
         throw new Error("Invalid interaction incident conversion or lineage");
     }
     return { kind: "GENERATED", observation, record, link };
+}
+
+// 프레임 시점과 양수 길이 클립만 남긴 근거 목록 반환
+export function incidentMedia(evidence: InteractionObservationV1["evidence"]) {
+    // 프레임은 시점 구간으로 바꾸고 길이 0 클립 제외
+    return evidence
+        .filter((e) => e.kind === "FRAME" || e.startMs < e.endMs)
+        .map((e) => e.kind === "FRAME"
+            ? { ...e, startMs: e.timestampMs, endMs: e.timestampMs }
+            : e
+        );
 }

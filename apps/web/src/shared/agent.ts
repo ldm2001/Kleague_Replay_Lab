@@ -1,7 +1,13 @@
-// 사건 관측 키 목록 가져오기
-import { INCIDENT_CONTEXT_KEYS, INCIDENT_OBSERVATION_KEYS } from "./incident";
+// 사건 관측 키 목록과 사건 기록 자료형 가져오기
+import {
+    INCIDENT_CONTEXT_KEYS,
+    INCIDENT_OBSERVATION_KEYS,
+    type IncidentRecordV1
+} from "./incident";
 // 사건 기록과 같은 문자열과 날짜 규칙 가져오기
 import { calendarDate, text } from "./incident-schema";
+// 질문별 평가 자료형 가져오기
+import type { IncidentEvaluationV1 } from "./verdict";
 
 // 검사 전 임의 객체의 자료 구조 정의
 type Data = Record<string, unknown>;
@@ -377,3 +383,121 @@ export function calibrationData(v: unknown): v is AgentCalibration {
     // 실행 순서와 문턱 순서 충족 여부 반환
     return priorities(f) && precedes(f) && order(f);
 }
+
+// 설명 한 줄과 연결 식별자의 자료 구조 정의
+export type AgentLine = Readonly<{
+    // 존댓말 설명 문장
+    text: string;
+    // 연결된 사실 식별자 목록
+    factIds: readonly string[];
+    // 연결된 증거 식별자 목록
+    evidenceIds: readonly string[];
+    // 연결된 규정 식별자 목록
+    ruleIds: readonly string[];
+}>;
+
+// 진단 전용 요약과 설명 줄 목록의 자료 구조 정의
+export type AgentExplanation = Readonly<{
+    // 진단 전용 표시로 시작하는 요약 문장
+    summary: string;
+    // 사실 줄과 규정 줄 순서의 설명 줄 목록
+    lines: readonly AgentLine[];
+}>;
+
+// 실행 이력 한 단계의 자료 구조 정의
+export type AgentStep = Readonly<{
+    // 우선순위 순서 1부터의 단계 번호
+    step: number;
+    // 사실 이름
+    factKey: AgentFact;
+    // 기술 이름
+    skill: AgentSkill;
+    // 판단 상태
+    state: "CONFIRMED" | "REFUTED" | "UNKNOWN";
+    // 이력 사유 목록
+    reasons: readonly string[];
+    // 결정 구간 시작 시각
+    startMs: number | null;
+    // 결정 구간 종료 시각
+    endMs: number | null;
+    // 결정 구간 표본 프레임 시각 목록
+    frames: readonly number[];
+    // 판단에 쓴 측정값
+    measure: number | null;
+    // 행위자에서 대상 방향 표지
+    direction: "ACTOR_TO_TARGET" | null;
+}>;
+
+// 진단 묶음에 기록하는 가정 이름의 자료 구조 정의
+export type AgentAssumption =
+    | "RULE_EDITION_ASSUMED"
+    | "METHOD_NOT_APPROVED"
+    | "THRESHOLD_UNCALIBRATED";
+
+// 표본 수로 줄인 결합 시점 요약의 자료 구조 정의
+export type AgentReviewView = Readonly<{
+    // 일반 후보 식별자
+    candidateId: string;
+    // 첫째 참여자 연속 구간 식별자
+    continuityId: number;
+    // 영상 구간 식별자
+    segmentId: string;
+    // 행위자 쪽 참여자
+    actorSide: "A" | "B";
+    // 결합 표본 수
+    samples: number;
+    // 첫 표본 프레임 시각
+    startMs: number;
+    // 마지막 표본 프레임 시각
+    endMs: number;
+}>;
+
+// 판본별 진단 묶음의 자료 구조 정의
+export type AgentReviewV1 = Readonly<{
+    // 확인할 버전
+    schemaVersion: "agent-review-v1";
+    // 진단 경로 구분
+    lane: "DIAGNOSTIC";
+    // 에이전트 방법과 판 번호
+    agent: AgentCalibration["method"];
+    // 보정 해시와 판 번호와 상태
+    calibration: Readonly<{
+        // 보정 내용 해시
+        sha256: string;
+        // 보정 판 번호
+        version: string;
+        // 보정 상태
+        status: AgentCalibration["status"];
+    }>;
+    // 가정 이름 목록
+    assumptions: readonly AgentAssumption[];
+    // 판례 식별자
+    caseId: string;
+    // 판례 입력 내용 해시
+    inputSha256: string;
+    // 관측 산출물의 내용 해시
+    artifactSha256: string;
+    // 적용 규정 판본 식별자
+    ruleVersionId: string | null;
+    // 결합 시점 요약
+    view: AgentReviewView | null;
+    // 사건 기록
+    record: IncidentRecordV1 | null;
+    // 사건 기록 내용 해시
+    recordSha256: string | null;
+    // 승인 사실 식별자 정렬 목록
+    admission: Readonly<{ factIds: readonly string[] }> | null;
+    // 질문별 평가 목록과 규정 문맥 보류 사유
+    evaluation: Readonly<{
+        // 행위별 질문별 평가 목록
+        evaluations: readonly IncidentEvaluationV1[];
+        // 규정 문맥 보류 사유 목록
+        reasons: readonly string[];
+    }> | null;
+    // 실행 이력
+    trace: readonly AgentStep[];
+    // 진단 설명
+    explanation: AgentExplanation;
+    // 시점 결합 사유 목록
+    reasons: readonly string[];
+}>;

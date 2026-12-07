@@ -16,6 +16,8 @@
     "dev:infra": "docker compose -f infra/local/docker-compose.yml up -d",
     "test": "vitest run",
     "audit:incidents": "vite-node --config vitest.config.ts scripts/incidents.ts",
+    "agent:review": "vite-node --config vitest.config.ts scripts/agent/review.ts",
+    "agent:predictions": "vite-node --config vitest.config.ts scripts/agent/predictions.ts",
     "test:video": "node scripts/tests.mjs -c apps/video-worker/pyproject.toml apps/video-worker/tests -q",
     "test:perception": "experiments/perception/.venv-referee/bin/python -m pytest -c packages/perception/pyproject.toml packages/perception/tests -q",
     "typecheck": "tsc -p tsconfig.base.json --noEmit",

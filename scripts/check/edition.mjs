@@ -1,13 +1,16 @@
 #!/usr/bin/env node
-// 룰 엔진의 판본 문자열 검증
+// 룰 엔진과 규정 에이전트의 판본 문자열 검증
 import { readdirSync, readFileSync, statSync } from "node:fs";
 // 파일 경로 도구 가져오기
 import { join, relative } from "node:path";
 
 // 검사할 코드의 기준 폴더 지정
 const ROOT = new URL("../../", import.meta.url).pathname;
-// 규정 검사 대상 폴더 지정
-const TARGET = join(ROOT, "apps/web/src/rules/engine");
+// 판본 검사 대상 폴더 목록 지정
+const TARGETS = [
+    join(ROOT, "apps/web/src/rules/engine"),
+    join(ROOT, "apps/web/src/application/use-cases/agent")
+];
 // 판본 표기의 허용 형식 정의
 const EDITION = /\b20\d{2}\s*[-/]\s*\d{2}\b/g;
 
@@ -24,7 +27,7 @@ const tree = (dir) =>
 const violations = [];
 
 // 대상 파일과 항목을 순서대로 검사
-for (const file of tree(TARGET).filter((f) => f.endsWith(".ts"))) {
+for (const file of TARGETS.flatMap((dir) => tree(dir)).filter((f) => f.endsWith(".ts"))) {
     // 검사 대상 파일의 줄 목록 읽음
     const lines = readFileSync(file, "utf8").split("\n");
     // 각 코드 줄에서 판본 직접 표기를 검사
@@ -48,4 +51,4 @@ if (violations.length > 0) {
 }
 
 // 처리 결과 출력
-console.log(`판본 리터럴 없음 — ${relative(ROOT, TARGET)}`);
+console.log(`판본 리터럴 없음 — ${TARGETS.map((dir) => relative(ROOT, dir)).join(", ")}`);
