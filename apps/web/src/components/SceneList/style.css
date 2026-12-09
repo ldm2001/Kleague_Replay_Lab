@@ -1,23 +1,27 @@
 .rail-panel {    display: grid;    grid-template-rows: auto minmax(0, 1fr);    min-width: 0;    border-left: 1px solid #e0e7f2;    background: #f8faff;    }
-.rail-panel > header {    display: flex;    align-items: center;    justify-content: space-between;    min-height: 58px;    padding: 0 18px;    border-bottom: 1px solid #e0e7f2;    }
-.rail-panel > header strong {    font-size: 14px;    }
-.rail-panel > header span {    color: var(--muted);    font-size: 11px;    }
+.rail-panel > header {    display: flex;    align-items: center;    justify-content: space-between;    min-height: 60px;    padding: 0 20px;    border-bottom: 1px solid #e0e7f2;    }
+.rail-panel > header strong {    font-size: 15px;    font-weight: 800;    }
+.rail-panel > header span {    padding: 3px 10px;    border-radius: 999px;    background: #e6edf8;    color: #334155;    font-size: 12px;    font-weight: 700;    }
 .scene-rail {    display: grid;    align-content: start;    gap: 8px;    max-height: 502px;    margin: 0;    padding: 12px;    overflow-y: auto;    overscroll-behavior: contain;    list-style: none;    scrollbar-width: thin;    }
 .scene-rail li {    min-width: 0;    }
-.scene-rail button {    display: grid;    grid-template-columns: 92px minmax(0, 1fr) auto;    gap: 12px;    align-items: center;    width: 100%;    min-height: 82px;    padding: 9px;    border: 1px solid transparent;    border-radius: 9px;    background: #fff;    color: var(--navy);    text-align: left;    transition: border-color .16s ease, background-color .16s ease, transform .16s ease;    }
+.scene-rail button {    display: grid;    grid-template-columns: 96px minmax(0, 1fr) auto;    gap: 12px;    align-items: center;    width: 100%;    min-height: 88px;    padding: 10px;    border: 1.5px solid transparent;    border-radius: 12px;    background: #fff;    color: var(--navy);    text-align: left;    transition: border-color .16s ease, background-color .16s ease, transform .16s ease;    }
 .scene-rail button:hover, .scene-rail button:focus-visible {    border-color: #90a8cf;    outline: none;    }
-.scene-rail button[aria-current="true"] {    border-color: var(--blue);    background: #eef3ff;    box-shadow: inset 3px 0 0 var(--blue);    }
-.rail-thumb {    display: grid;    place-items: center;    width: 92px;    aspect-ratio: 16 / 9;    overflow: hidden;    border-radius: 6px;    background: #09152e;    color: #b8c3d5;    font-size: 9px;    }
+.scene-rail button[aria-current="true"] {    border-color: var(--blue);    background: #eef4ff;    }
+.rail-thumb {    display: grid;    place-items: center;    width: 96px;    aspect-ratio: 16 / 9;    overflow: hidden;    border-radius: 8px;    background: #09152e;    color: #b8c3d5;    font-size: 9px;    }
 .rail-thumb img {    display: block;    width: 100%;    height: 100%;    object-fit: cover;    }
 .rail-copy {    min-width: 0;    }
 .rail-copy strong, .rail-copy small, .rail-copy em {    display: block;    overflow: hidden;    text-overflow: ellipsis;    white-space: nowrap;    }
-.rail-copy strong {    font-size: 12px;    }
-.rail-copy small {    margin-top: 5px;    color: var(--muted);    font-size: 10px;    }
-.rail-copy em {    margin-top: 6px;    color: var(--accent);    font-size: 9px;    font-style: normal;    font-weight: 800;    }
-.rail-score {    color: var(--muted);    font-size: 10px;    font-weight: 800;    }
+.rail-copy strong {    font-size: 14px;    font-weight: 800;    color: #0f1d38;    }
+.rail-copy small {    margin-top: 4px;    color: #4b5c78;    font-size: 12px;    }
+.rail-copy em {    margin-top: 4px;    color: #1d4ed8;    font-size: 12px;    font-style: normal;    font-weight: 700;    }
+.rail-score {    padding: 4px 9px;    border-radius: 999px;    background: #edf1f7;    color: #334155;    font-size: 12px;    font-weight: 700;    white-space: nowrap;    }
+.scene-rail button[aria-current="true"] .rail-score {    background: #dbe7ff;    color: #1e3a8a;    }
 
 @media (max-width: 820px) {
     .rail-panel {    border-top: 1px solid #e0e7f2;    border-left: 0;    }
     .scene-rail {    display: flex;    max-height: none;    padding: 12px;    overflow-x: auto;    overflow-y: hidden;    scroll-snap-type: x mandatory;    }
     .scene-rail li {    min-width: 260px;    scroll-snap-align: start;    }
+    .scene-rail button {    grid-template-columns: 84px minmax(0, 1fr);    row-gap: 6px;    }
+    .rail-thumb {    grid-row: span 2;    width: 84px;    }
+    .rail-score {    justify-self: start;    }
 }

@@ -20,7 +20,7 @@ from .domain.models import (
 )
 
 # 작업 선점·임대·제출 실패를 기록할 실행 모듈 로그 생성
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("replay_video.runner")
 
 
 class PulseStopped(RuntimeError):
@@ -979,10 +979,33 @@ def env(name: str) -> str:
     # 검증한 필수 환경값 반환
     return value
 
+# 영상 작업자 로그 처리기 구성
+def configureLogging() -> None:
+    # 워커 상위 로거 조회
+    root = logging.getLogger("replay_video")
+    # 환경에서 로그 수준을 읽고 기본 정보 수준 적용
+    level_name = os.environ.get("WORKER_LOG_LEVEL", "INFO").strip().upper()
+    # 허용하지 않은 로그 수준은 정보 수준으로 보정
+    level = getattr(logging, level_name, logging.INFO)
+    # 워커 로거 출력 수준 설정
+    root.setLevel(level if isinstance(level, int) else logging.INFO)
+    # 이미 처리기가 붙어 있으면 중복 출력 방지
+    if not root.handlers:
+        # 표준 오류 출력 처리기 생성
+        handler = logging.StreamHandler()
+        # 시각·수준·로거·메시지 형식 지정
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+        # 워커 로거에 처리기 연결
+        root.addHandler(handler)
+        # 루트 로거로 중복 전파 차단
+        root.propagate = False
+
 # 영상 작업 진입점
 def main() -> None:
     # 통신 클라이언트 생성 전 실행 역할 확인
     selected = kinds(os.environ.get("WORKER_JOB_TYPE"))
+    # 워커 전용 로그 처리기 초기화
+    configureLogging()
     # 서버 주소·내부 인증·워커 식별자로 작업 통신 클라이언트 생성
     api = Api(
         env("INTERNAL_API_BASE_URL"),
@@ -993,6 +1016,17 @@ def main() -> None:
     root = Path(os.environ.get("WORKER_TEMP_DIR", "/tmp/replay-lab-worker"))
     # 밀리초 조회 주기를 초로 변환하고 과도한 반복 방지
     delay = max(0.1, float(os.environ.get("WORKER_POLL_MS", "1000")) / 1000)
+    # 시작 시점의 실행 장치와 관측 범위 설정 읽음
+    device = os.environ.get("WORKER_PERCEPTION_DEVICE", "cpu")
+    scope = os.environ.get("WORKER_PERCEPTION_SCOPE", "candidates")
+    # 작업자 시작 시 실행 역할과 장치 및 관측 범위 기록
+    logger.info(
+        "worker-started jobs=%s device=%s scope=%s poll_ms=%d",
+        ",".join(selected),
+        device,
+        scope,
+        round(delay * 1000),
+    )
     # 검증·분석 작업을 계속 선점하는 실행 루프 시작
     loop(api, root, delay, selected)
 

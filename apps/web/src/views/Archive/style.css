@@ -1,0 +1,12 @@
+.archive-page {    min-height: 100svh;    background: #eaf1ff;    }
+.archive-main {    width: min(1180px, calc(100% - 40px));    min-height: calc(100svh - 82px);    margin: 0 auto;    padding: 56px 0 96px;    }
+.archive-title {    display: flex;    align-items: flex-end;    justify-content: space-between;    gap: 24px;    }
+.archive-title p {    margin: 0 0 7px;    color: var(--blue);    font-size: 11px;    font-weight: 800;    letter-spacing: .12em;    text-transform: uppercase;    }
+.archive-title h1 {    margin: 0;    color: var(--navy);    font-size: clamp(30px, 4vw, 44px);    letter-spacing: -.05em;    }
+.archive-title > a {    display: inline-flex;    align-items: center;    min-height: 42px;    padding: 0 18px;    border: 1px solid #b8c9e3;    border-radius: 999px;    background: #fff;    color: var(--navy);    font-size: 12px;    font-weight: 800;    }
+.archive-title > a:hover {    background: #f5f8ff;    }
+
+@media (max-width: 700px) {
+    .archive-main {    width: calc(100% - 32px);    padding-top: 32px;    }
+    .archive-title {    align-items: flex-start;    flex-direction: column;    }
+}

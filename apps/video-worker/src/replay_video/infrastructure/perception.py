@@ -4,6 +4,8 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import threading
+import time
 from typing import Any, Callable
 from ..domain.models import (
     AV_OBSERVER_PIPELINE_VERSION,
@@ -25,6 +27,126 @@ MAX_INCIDENTS = 128
 MAX_WINDOW_MS = 30_000
 # 관측 근거 클립이 필요한 후보임을 나타내는 사유 정의
 EVIDENCE_REASON = "LOCAL_OBSERVER_EVIDENCE_REQUIRED"
+# 후보 한정 관측의 전후 맥락 여유 시간 정의
+WINDOW_PADDING_MS = 1_500
+# 인접한 후보 구간을 하나로 묶을 최대 간격 정의
+WINDOW_MERGE_GAP_MS = 1_000
+# 후보 한정 정밀 관측의 기본 누적 시간 예산 정의
+DEFAULT_MAX_WINDOW_SECONDS = 60
+# 진행률이 같을 때 진행 보고를 다시 보낼 최소 시간 간격 정의
+PROGRESS_REPORT_INTERVAL_SECONDS = 5.0
+# 프로세스 안 모델 재사용을 보호할 잠금 생성
+_MODEL_CACHE_LOCK = threading.Lock()
+# 장치와 가중치 경로별 승인 모델 묶음 캐시 생성
+_MODEL_CACHE: dict[tuple[Any, ...], Any] = {}
+
+# 프로세스 안에 보관한 승인 모델 캐시 비움
+def clearModelCache() -> None:
+    # 동시 작업 접근을 막고 모델 캐시 초기화
+    with _MODEL_CACHE_LOCK:
+        # 보관된 모든 모델 묶음 제거
+        _MODEL_CACHE.clear()
+
+# 환경에서 로컬 관측 범위 설정 확인
+def observationScope() -> str:
+    # 환경에서 관측 범위를 읽고 기본 후보 구간 한정 사용
+    scope = os.environ.get("WORKER_PERCEPTION_SCOPE", "candidates").strip().lower()
+    # 허용된 관측 범위 설정인지 확인
+    if scope not in ("candidates", "full"):
+        # 지원하지 않는 관측 범위 설정 거부
+        raise ValueError("WORKER_PERCEPTION_SCOPE_INVALID")
+    # 검증한 관측 범위 설정 반환
+    return scope
+
+# 환경에서 후보 구간 한정 관측의 최대 누적 밀리초 예산 확인
+def windowBudgetMs() -> int | None:
+    # 환경 변수가 비어 있으면 기본 60초 예산 사용
+    raw = os.environ.get("WORKER_PERCEPTION_MAX_SECONDS", "").strip()
+    if not raw:
+        return DEFAULT_MAX_WINDOW_SECONDS * 1000
+    try:
+        seconds = int(raw)
+    except ValueError as error:
+        raise ValueError("WORKER_PERCEPTION_MAX_SECONDS_INVALID") from error
+    # 음수 예산 설정 거부
+    if seconds < 0:
+        raise ValueError("WORKER_PERCEPTION_MAX_SECONDS_INVALID")
+    # 0은 누적 시간 제한 없음으로 해석
+    return None if seconds == 0 else seconds * 1000
+
+# 후보 성격에 맞춰 정밀 관측 대상 핵심 시간 구간 계산
+def candidateSpan(
+    item: Candidate, duration_ms: int, padding_ms: int
+) -> tuple[int, int] | None:
+    if item.start_ms >= item.end_ms:
+        return None
+    # 코너킥 재개 장면은 출발 시점 전후 핵심 경합 구간 집중
+    if item.scene_event is not None:
+        start = max(0, max(item.start_ms - padding_ms, item.anchor_ms - 1_500))
+        end = min(duration_ms, min(item.end_ms + padding_ms, item.anchor_ms + 5_500))
+    # 득점 방송 표시 구간은 세리머니 대신 표시 직전 핵심 공격 전개 구간 집중
+    elif item.broadcast_cue is not None:
+        start = max(0, max(item.start_ms, item.anchor_ms - 6_000))
+        end = min(duration_ms, min(item.end_ms, item.anchor_ms + 1_000))
+    else:
+        start = max(0, item.start_ms - padding_ms)
+        end = min(duration_ms, item.end_ms + padding_ms)
+    return (start, end) if start < end else None
+
+# 인접하거나 겹치는 구간 목록을 오름차순으로 병합
+def mergeSpans(
+    spans: list[tuple[int, int]], merge_gap_ms: int
+) -> tuple[tuple[int, int], ...]:
+    ordered = sorted(spans)
+    merged: list[tuple[int, int]] = [ordered[0]]
+    for start, end in ordered[1:]:
+        previous_start, previous_end = merged[-1]
+        if start <= previous_end + merge_gap_ms:
+            merged[-1] = (previous_start, max(previous_end, end))
+        else:
+            merged.append((start, end))
+    return tuple(merged)
+
+# 후보 목록에서 우선순위와 예산에 맞춰 정렬하고 병합한 관측 구간 계산
+def candidateWindows(
+    candidates: tuple[Candidate, ...],
+    duration_ms: int,
+    *,
+    padding_ms: int = WINDOW_PADDING_MS,
+    merge_gap_ms: int = WINDOW_MERGE_GAP_MS,
+    max_total_ms: int | None = None,
+) -> tuple[tuple[int, int], ...] | None:
+    # 후보가 없거나 영상 길이가 유효하지 않으면 전체 관측으로 위임
+    if not candidates or duration_ms <= 0:
+        # 한정할 후보 구간이 없음을 반환
+        return None
+    # 세트피스·득점 단서·높은 변화 점수 순으로 정밀 관측 우선순위 부여
+    prioritized = sorted(
+        candidates,
+        key=lambda item: (
+            0 if item.scene_event is not None else 1 if item.broadcast_cue is not None else 2,
+            -item.confidence,
+            item.start_ms,
+            item.index,
+        ),
+    )
+    # 예산 내에서 우선 후보 구간을 선택하며 병합
+    selected: list[tuple[int, int]] = []
+    for item in prioritized:
+        span = candidateSpan(item, duration_ms, padding_ms)
+        if span is None:
+            continue
+        trial = mergeSpans([*selected, span], merge_gap_ms)
+        total_ms = sum(end - start for start, end in trial)
+        if max_total_ms is not None and selected and total_ms > max_total_ms:
+            continue
+        selected.append(span)
+    # 유효한 구간이 없으면 한정하지 않음
+    if not selected:
+        # 한정할 후보 구간이 없음을 반환
+        return None
+    # 정렬과 병합이 끝난 불변 구간 목록 반환
+    return mergeSpans(selected, merge_gap_ms)
 
 # 승인된 로컬 모델의 비공개 시각·음향 관측 생성
 def localObservations(
@@ -32,6 +154,7 @@ def localObservations(
     output: Path,
     *,
     duration_ms: int,
+    windows: tuple[tuple[int, int], ...] | None = None,
     progress=None,
     check_cancelled=None,
     audio_input=None,
@@ -61,26 +184,51 @@ def localObservations(
         if check_cancelled is not None:
             # 작업 취소 요청이 있으면 다음 처리 진행 중단
             check_cancelled()
-    # 비용이 큰 다음 모델 적재 전에 취소 여부 확인
-    checkpoint()
-    # 검출 전용 검증 경로에서 사람·공 검출 모델 생성
-    detector = RtdetrDetector(detectorDirectory(), device=device)
-    # 비용이 큰 다음 모델 적재 전에 취소 여부 확인
-    checkpoint()
-    # 역할 전용 검증 경로에서 선수·심판 역할 관측 모델 생성
-    role = YoloRoleDetector(observerDirectory("role"), device=device)
-    # 비용이 큰 다음 모델 적재 전에 취소 여부 확인
-    checkpoint()
-    # 자세 전용 검증 경로에서 관절 관측 모델 생성
-    pose = VitPoseEstimator(observerDirectory("pose"), device=device)
-    # 비용이 큰 다음 모델 적재 전에 취소 여부 확인
+    # 세 승인 모델의 고정 캐시 경로 확인
+    detector_path = Path(detectorDirectory()).expanduser().resolve(strict=False)
+    role_path = Path(observerDirectory("role")).expanduser().resolve(strict=False)
+    pose_path = Path(observerDirectory("pose")).expanduser().resolve(strict=False)
+    # 장치와 경로 및 구현 클래스 기준의 캐시 키 생성
+    cache_key = (
+        device,
+        str(detector_path),
+        str(role_path),
+        str(pose_path),
+        RtdetrDetector,
+        YoloRoleDetector,
+        VitPoseEstimator,
+    )
+    # 프로세스에 적재된 동일 모델 묶음 존재 여부 확인
+    with _MODEL_CACHE_LOCK:
+        models = _MODEL_CACHE.get(cache_key)
+    # 캐시에 없는 경우에만 승인된 세 모델 적재 및 보관
+    if models is None:
+        # 비용이 큰 다음 모델 적재 전에 취소 여부 확인
+        checkpoint()
+        # 검출 전용 검증 경로에서 사람·공 검출 모델 생성
+        detector = RtdetrDetector(detector_path, device=device)
+        # 비용이 큰 다음 모델 적재 전에 취소 여부 확인
+        checkpoint()
+        # 역할 전용 검증 경로에서 선수·심판 역할 관측 모델 생성
+        role = YoloRoleDetector(role_path, device=device)
+        # 비용이 큰 다음 모델 적재 전에 취소 여부 확인
+        checkpoint()
+        # 자세 전용 검증 경로에서 관절 관측 모델 생성
+        pose = VitPoseEstimator(pose_path, device=device)
+        # 적재한 승인 모델 묶음 생성
+        loaded = ObserverModels(detector, role, pose)
+        # 다음 작업에서 재사용하도록 캐시에 보존
+        with _MODEL_CACHE_LOCK:
+            models = _MODEL_CACHE.setdefault(cache_key, loaded)
+    # 관측 시작 전에 취소 여부 확인
     checkpoint()
     # 승인된 세 모델로 원본 시간축의 비공개 관측 실행 결과 반환
     return observations(
         source,
         output,
-        ObserverModels(detector, role, pose),
+        models,
         duration_ms=duration_ms,
+        windows=windows,
         progress=progress,
         check_cancelled=check_cancelled,
         audio_input=audio_input,
@@ -368,6 +516,7 @@ class PerceptionAdapter:
         observe=None,
         audio_enabled: bool = False,
         observe_audio=None,
+        scope: str | None = None,
     ) -> None:
         # 외부 작업 진행 알림 함수 보존
         self.progress = progress
@@ -379,6 +528,8 @@ class PerceptionAdapter:
         self.audio_enabled = audio_enabled
         # 주입된 음향 관측기 또는 원본 음향 관측기 선택
         self.observe_audio = observe_audio or source_audio_observations
+        # 명시적 관측 범위 설정 보존
+        self.scope = scope
         # 음향 결합 여부에 맞는 파이프라인 판본 선택
         self.pipeline_version = (
             AV_OBSERVER_PIPELINE_VERSION if audio_enabled else LOCAL_OBSERVER_PIPELINE_VERSION
@@ -386,29 +537,60 @@ class PerceptionAdapter:
 
     # 승인된 로컬 관측 실행과 후보·비공개 근거 결합
     def __call__(self, source, root, metadata, candidates, shots) -> PerceptionOutput:
+        # 직전 보고 진행률과 보고 시각 초기화
+        last_percent: int | None = None
+        last_reported = 0.0
 
         # 현재 단계와 처리량 전달
         def progress(value):
+            nonlocal last_percent, last_reported
             # 외부 진행률 수신 함수 존재 여부 확인
             if self.progress is not None:
+                # 처리 표본 수와 예상 표본 수 읽음
+                processed = value["processedSamples"]
+                expected = max(1, value["expectedSamples"])
                 # 전체 작업의 관측 단계 구간에 표본 처리 비율 배정
-                percent = 55 + min(
-                    14, int(14 * value["processedSamples"] / max(1, value["expectedSamples"]))
-                )
-                # 관측 표본 처리 진행률 전달
-                self.progress("EXTRACTING_FACTS", percent, "local-observer-processing")
+                percent = 30 + min(58, int(58 * processed / expected))
+                # 마지막 보고 시각과 비교할 현재 단조 시각 계산
+                now = time.monotonic()
+                # 진행률 변화나 일정 시간 경과 또는 완료 표본에서만 보고 전송
+                if (
+                    last_percent is None
+                    or percent != last_percent
+                    or processed >= expected
+                    or now - last_reported >= PROGRESS_REPORT_INTERVAL_SECONDS
+                ):
+                    # 마지막 보고 진행률과 시각 갱신
+                    last_percent = percent
+                    last_reported = now
+                    # 관측 표본 처리 진행률 전달
+                    self.progress("EXTRACTING_FACTS", percent, "local-observer-processing")
+        # 적용할 관측 범위 설정 결정
+        active_scope = observationScope() if self.scope is None else self.scope
+        # 허용된 관측 범위 설정인지 확인
+        if active_scope not in ("candidates", "full"):
+            # 지원하지 않는 관측 범위 설정 거부
+            raise ValueError("WORKER_PERCEPTION_SCOPE_INVALID")
         # 원본 길이와 진행·취소 함수를 관측 실행 인자로 구성
-        kwargs = {
+        kwargs: dict[str, Any] = {
             "duration_ms": metadata.duration_ms,
             "progress": progress,
             "check_cancelled": self.check_cancelled,
         }
+        # 후보 구간 한정 모드이면 예산 안에서 병합된 후보 구간 계산
+        if active_scope == "candidates":
+            windows = candidateWindows(
+                candidates, metadata.duration_ms, max_total_ms=windowBudgetMs()
+            )
+            # 유효한 후보 구간이 있을 때만 한정 구간 전달
+            if windows is not None:
+                kwargs["windows"] = windows
         # 음향 결합 실행이 활성화된 경우에만 음향 계약 처리
         if self.audio_enabled:
             # 외부 진행률 수신 함수 존재 여부 확인
             if self.progress is not None:
                 # 원본 음향 관측 시작 상태 전달
-                self.progress("EXTRACTING_FACTS", 55, "source-audio-observation")
+                self.progress("EXTRACTING_FACTS", 28, "source-audio-observation")
             # 같은 원본의 음향 단서와 시간축 및 구현 출처 수집
             kwargs["audio_input"] = self.observe_audio(
                 Path(source), duration_ms=metadata.duration_ms, check_cancelled=self.check_cancelled

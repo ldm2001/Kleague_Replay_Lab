@@ -51,25 +51,36 @@ def frameImage(frame: np.ndarray) -> np.ndarray:
     )
 
 # 잔디색과 연결 영역을 이용해 경기장 탐색 마스크를 생성
-def field(frame: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def field(
+    frame: np.ndarray, *, hsv: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray]:
     # 색상 범위는 기준선이며 조명과 유니폼 때문에 경기장 의미를 보장 불가
-    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    color = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV) if hsv is None else hsv
     # 잔디색에 가까운 색상·채도·명도 픽셀 추출
-    grass = cv2.inRange(hsv, (30, 40, 35), (95, 255, 255))
+    grass = cv2.inRange(color, (30, 40, 35), (95, 255, 255))
     # 경기장 선 후보가 될 밝고 낮은 채도의 픽셀 추출
-    white = cv2.inRange(hsv, (0, 0, 160), (179, 65, 255))
+    white = cv2.inRange(color, (0, 0, 160), (179, 65, 255))
     # 잔디 주변 흰 선을 포함하도록 잔디 마스크 확장
     near_grass = cv2.dilate(grass, np.ones((9, 9), dtype=np.uint8))
     # 잔디색 영역과 그 주변의 흰색 영역을 별도로 반환
     return grass, cv2.bitwise_and(white, near_grass)
 
 # 화면의 잔디·선·카메라 움직임과 잔여 변화량을 측정
-def frameContext(frame: np.ndarray, previous: np.ndarray | None = None) -> FrameContext:
+def frameContext(
+    frame: np.ndarray,
+    previous: np.ndarray | None = None,
+    *,
+    current_hsv: np.ndarray | None = None,
+    current_field: tuple[np.ndarray, np.ndarray] | None = None,
+    current_gray: np.ndarray | None = None,
+    previous_grass: np.ndarray | None = None,
+    previous_gray: np.ndarray | None = None,
+) -> FrameContext:
     """잔디색·선분·전역 영상 이동 측정과 공·선수 분류 제외"""
     # 현재 원본 화면을 고정 분석 해상도로 정규화
     image = frameImage(frame)
     # 현재 화면의 잔디색과 인접 흰색 마스크 생성
-    grass, white = field(image)
+    grass, white = field(image, hsv=current_hsv) if current_field is None else current_field
     # 정규화된 분석 좌표계의 화면 크기 읽음
     height, width = image.shape[:2]
     # 흰색 마스크에서 길이와 틈 기준을 만족하는 선분 탐색
@@ -105,19 +116,19 @@ def frameContext(frame: np.ndarray, previous: np.ndarray | None = None) -> Frame
         # 해상도 변경 사유를 남기고 시간 비교 측정 생략
         return FrameContext(**{**values, "quality_reason": "FRAME_SIZE_CHANGED"})
     # 이전 화면의 잔디 특징점 탐색 영역 생성
-    previous_grass, _ = field(before)
+    before_grass = field(before)[0] if previous_grass is None else previous_grass
     # 현재 또는 이전 화면의 잔디색 범위가 충분한지 확인
-    if values["grass_ratio"] < 0.2 or np.count_nonzero(previous_grass) / previous_grass.size < 0.2:
+    if values["grass_ratio"] < 0.2 or np.count_nonzero(before_grass) / before_grass.size < 0.2:
         # 잔디 근거 부족을 정지 상태가 아닌 측정 제한으로 반환
         return FrameContext(**{**values, "quality_reason": "LOW_GRASS_COVERAGE"})
 
     # 화면 전체를 함께 움직이는 특징점을 찾아 카메라 이동 성분을 근사
-    old_gray = cv2.cvtColor(before, cv2.COLOR_BGR2GRAY)
+    old_gray = cv2.cvtColor(before, cv2.COLOR_BGR2GRAY) if previous_gray is None else previous_gray
     # 현재 화면을 특징점 추적용 회색조로 변환
-    new_gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    new_gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if current_gray is None else current_gray
     # 이전 잔디 영역에서 안정적으로 추적할 밝기 특징점 탐색
     points = cv2.goodFeaturesToTrack(
-        old_gray, maxCorners=250, qualityLevel=0.01, minDistance=7, mask=previous_grass
+        old_gray, maxCorners=250, qualityLevel=0.01, minDistance=7, mask=before_grass
     )
     # 카메라 정합에 필요한 최소 특징점 수 확인
     if points is None or len(points) < 12:

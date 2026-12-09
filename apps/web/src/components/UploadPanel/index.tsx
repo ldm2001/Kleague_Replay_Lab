@@ -42,6 +42,38 @@ const message: Record<Phase, string> = {
     error: "업로드를 다시 시도해 주세요",
 };
 
+// 분석 단계별 진행 안내 문구
+const stageLabel: Readonly<Record<string, string>> = {
+    // 분석 작업 대기 상태 안내
+    QUEUED: "분석 대기 중",
+    // 영상 샷 구간 분할 단계 안내
+    SEGMENTING: "장면 구간 나누는 중",
+    // 주요 화면 변화 후보 탐색 단계 안내
+    DETECTING: "주요 변화 장면 찾는 중",
+    // 후보 구간 관측 및 음향 분석 단계 안내
+    EXTRACTING_FACTS: "후보 장면 정밀 분석 중",
+    // 후보별 증거 프레임과 클립 생성 단계 안내
+    BUILDING_EVIDENCE: "증거 클립 정리 중",
+};
+
+// 현재 업로드 또는 분석 단계의 안내 문구 구성
+const statusText = (phase: Phase, stage: string | undefined, percent: number): string => {
+    // 영상 전송 중에는 진행 백분율 병기
+    if (phase === "uploading") {
+        return percent > 0 ? `${message.uploading} · ${percent}%` : message.uploading;
+    }
+    // 후보 분석 중에는 서버 작업 단계와 진행 백분율 병기
+    if (phase === "analyzing") {
+        // 서버가 전달한 분석 단계에 대응하는 안내 문구 조회
+        const label =
+            stage && Object.hasOwn(stageLabel, stage) ? stageLabel[stage]! : message.analyzing;
+        // 대기 단계는 백분율 없이 표시하고 실행 단계는 진행률 함께 표시
+        return stage === "QUEUED" ? label : `${label} · ${percent}%`;
+    }
+    // 나머지 단계는 고정 안내 문구 반환
+    return message[phase];
+};
+
 // 크기 처리
 const size = (bytes: number): string => {
     // 바이트 단위 파일 크기 표시
@@ -584,7 +616,7 @@ export function UploadPanel({ onView }: UploadPanelProps = {}) {
             ) : null}
             {/* 영상 선택과 처리 상태 안내의 화면 묶음 표시 */}
             <div className="upload-status" aria-live="polite">
-                {message[phase]}
+                {statusText(phase, view?.analysis?.stage, value)}
             </div>
             {/* 영상 업로드 진행률의 화면 묶음 표시 */}
             <div className="progress-track">

@@ -1,6 +1,7 @@
 from __future__ import annotations
 from fractions import Fraction
 import math
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -79,10 +80,12 @@ def frame(source: Path, destination: Path, timestamp_ms: int) -> int:
     try:
         with TemporaryDirectory(prefix=".frame-", dir=destination.parent) as directory:
             output = Path(directory) / "frame.jpg"
+            # 다중 코어 환경에서 고해상도 프레임 탐색 대기 축소
+            threads = str(min(8, max(2, os.cpu_count() or 2)))
             result = subprocess.run(
                 [
                     "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "level+info",
-                    "-nostats", "-xerror", "-copyts", "-threads", "2",
+                    "-nostats", "-xerror", "-copyts", "-threads", threads,
                     *(
                         [
                             "-seek_timestamp", "1", "-ss", str(math.floor(target - 2)),
@@ -93,7 +96,7 @@ def frame(source: Path, destination: Path, timestamp_ms: int) -> int:
                     "-i", str(source), "-map", f"0:{index}", "-an", "-sn", "-dn",
                     "-filter_threads", "1", "-vf", filters,
                     "-frames:v", "1", "-fps_mode", "passthrough",
-                    "-c:v", "mjpeg", "-q:v", "2", "-threads", "2",
+                    "-c:v", "mjpeg", "-q:v", "2", "-threads", threads,
                     "-f", "image2", "-update", "1", str(output),
                 ],
                 capture_output=True,

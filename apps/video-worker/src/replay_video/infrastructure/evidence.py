@@ -1,4 +1,5 @@
 from __future__ import annotations
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -103,7 +104,7 @@ def clip(source: Path, destination: Path, start_ms: int, end_ms: int) -> ClipAud
             "-c:v",
             "libx264",
             "-preset",
-            "veryfast",
+            "ultrafast",
             "-crf",
             "23",
             "-maxrate",
@@ -111,7 +112,7 @@ def clip(source: Path, destination: Path, start_ms: int, end_ms: int) -> ClipAud
             "-bufsize",
             str(rate * 2),
             "-threads",
-            "2",
+            str(min(8, max(2, os.cpu_count() or 2))),
             "-pix_fmt",
             "yuv420p",
             "-movflags",
@@ -214,6 +215,7 @@ def evidence(
     *,
     max_clips: int = 8,
     check_cancelled: Callable[[], None] | None = None,
+    progress: Callable[[str, int, str], None] | None = None,
 ) -> tuple[Evidence, ...]:
     # 입력 경로 정규화
     source_path = Path(source).resolve()
@@ -228,8 +230,6 @@ def evidence(
     # 클립 폴더 생성
     clip_root.mkdir(parents=True, exist_ok=True)
 
-    # 증거 결과 초기화
-    result: list[Evidence] = []
     # 모든 후보에 프레임 생성
     targets = sorted(candidate_list, key=lambda item: item.index)
     # 관측 사건 전후 클립 보장과 일반 후보의 잔여 용량 제한
@@ -251,12 +251,15 @@ def evidence(
             reverse=True,
         )[:remaining]
     )
-    # 후보별 증거 생성
-    for candidate in targets:
+
+    # 단일 후보의 대표 프레임과 선택 클립 생성
+    def build(candidate: Candidate) -> list[Evidence]:
         # 후보 프레임 추출 전 작업 취소 확인
         if check_cancelled is not None:
             # 임대 상실 시 남은 후보의 외부 추출 중단
             check_cancelled()
+        # 후보별 증거 목록 초기화
+        items: list[Evidence] = []
         # 프레임 파일 경로 구성
         destination = frame_root / f"candidate-{candidate.index:04d}-frame-01.jpg"
         # 프레임 저장과 실제 디코딩 시각 읽음
@@ -270,7 +273,7 @@ def evidence(
         ):
             raise RuntimeError("frame-timestamp-out-of-bounds")
         # 프레임 결과 추가
-        result.append(
+        items.append(
             Evidence(
                 candidate.index,
                 "FRAME",
@@ -280,7 +283,6 @@ def evidence(
                 actual_ms,
             )
         )
-
         # 현재 후보가 영상 클립 확보 대상으로 선정되었는지 확인
         if candidate.index in clips:
             # 클립 인코딩 전 작업 취소 확인
@@ -292,7 +294,7 @@ def evidence(
             # 클립 저장
             audio_result = clip(source_path, clip_destination, candidate.start_ms, candidate.end_ms)
             # 클립 결과 추가
-            result.append(
+            items.append(
                 Evidence(
                     candidate.index,
                     "CLIP",
@@ -308,5 +310,28 @@ def evidence(
                     ),
                 )
             )
+        # 후보 단위 증거 목록 반환
+        return items
+
+    # 진행률 중복 보고 방지를 위한 직전 값 초기화
+    last_percent: int | None = None
+    total = len(targets)
+
+    # 완료된 후보 수 기준으로 90에서 98 사이 진행률 보고
+    def report(done: int) -> None:
+        nonlocal last_percent
+        if progress is None or total <= 0:
+            return
+        percent = 90 + min(8, int(8 * done / total))
+        if percent != last_percent:
+            last_percent = percent
+            progress("BUILDING_EVIDENCE", percent, "candidate-evidence")
+
+    # 증거 결과 초기화
+    result: list[Evidence] = []
+    # 후보 경계 취소 계약을 보존하며 순차 추출과 진행 보고 실행
+    for done, candidate in enumerate(targets, start=1):
+        result.extend(build(candidate))
+        report(done)
     # 증거 결과 반환
     return tuple(result)

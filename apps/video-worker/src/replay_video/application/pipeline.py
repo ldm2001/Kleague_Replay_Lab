@@ -89,19 +89,19 @@ def pipeline(
     # 진행 알림을 받는 호출자가 있는지 확인
     if progress:
         # 샷 경계 분석 시작 상태 전달
-        progress("SEGMENTING", 20, "shot-boundary")
+        progress("SEGMENTING", 10, "shot-boundary")
     # 샷 경계 계산
     shot_list = ports.shots(metadata.source, metadata)
     # 진행 알림을 받는 호출자가 있는지 확인
     if progress:
         # 화면 변화 후보 탐색 시작 상태 전달
-        progress("DETECTING", 45, "visual-change")
+        progress("DETECTING", 15, "visual-change")
     # 움직임 후보 계산
     candidate_list = ports.candidates(metadata.source, metadata, shot_list)
     # 진행 알림을 받는 호출자가 있는지 확인
     if progress:
         # 후보 메타데이터와 관측 근거 수집 시작 상태 전달
-        progress("EXTRACTING_FACTS", 55, "candidate-metadata")
+        progress("EXTRACTING_FACTS", 20, "candidate-metadata")
     # 추적기가 연결된 경우 원시 움직임 요약 보강
     if ports.tracking:
         # 원본 추적을 실행하고 추적 요약이 붙은 후보 목록으로 교체
@@ -143,7 +143,7 @@ def pipeline(
     # 진행 알림을 받는 호출자가 있는지 확인
     if progress:
         # 후보별 프레임과 클립 생성 시작 상태 전달
-        progress("BUILDING_EVIDENCE", 70, "candidate-evidence")
+        progress("BUILDING_EVIDENCE", 90, "candidate-evidence")
     # 프레임과 클립 생성
     evidence_list = ports.evidence(metadata.source, root, metadata, candidate_list)
     # 관측 결과가 있는 경우에만 관측 전용 근거와 제한사항 연결

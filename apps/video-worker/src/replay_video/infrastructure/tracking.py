@@ -66,9 +66,28 @@ def tracking(
     candidates: tuple[Candidate, ...],
     *,
     check_cancelled: Callable[[], None] | None = None,
+    progress: Callable[[str, int, str], None] | None = None,
 ) -> tuple[Candidate, ...]:
+    # 추적 단계 진행률을 20에서 27 구간으로 사상할 보고기 구성
+    last_percent: int | None = None
+
+    def report(done: int, total: int) -> None:
+        nonlocal last_percent
+        if progress is None:
+            return
+        percent = 20 + min(7, int(7 * done / max(1, total)))
+        if percent != last_percent:
+            last_percent = percent
+            progress("EXTRACTING_FACTS", percent, "candidate-metadata")
+
     # 표본 경계마다 작업 취소를 확인하는 원본 전체의 비모델 추적 진단과 화면 단서 추출 실행
-    summary_path = inspection(source, Path(output) / "tracking", check_cancelled=check_cancelled)
+    summary_path = (
+        inspection(
+            source, Path(output) / "tracking", check_cancelled=check_cancelled, progress=report
+        )
+        if progress is not None
+        else inspection(source, Path(output) / "tracking", check_cancelled=check_cancelled)
+    )
     # 추적 진단 요약과 관측된 화면 패턴 읽음
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     # 상위 정점 개수와 무관한 관측 사건 전후 구간 확보

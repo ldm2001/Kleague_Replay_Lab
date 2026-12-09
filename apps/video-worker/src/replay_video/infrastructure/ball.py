@@ -3,21 +3,28 @@ import math
 import cv2
 import numpy as np
 from ..domain.ball import BallCandidate
-from .context import field, frameImage
+from .context import frameImage
 
 # 잔디 주변에서 공 후보가 될 수 있는 작은 원형 물체를 검색
-def ballCandidates(frame: np.ndarray) -> tuple[BallCandidate, ...]:
+def ballCandidates(
+    frame: np.ndarray,
+    *,
+    hsv: np.ndarray | None = None,
+    grass: np.ndarray | None = None,
+) -> tuple[BallCandidate, ...]:
     """경기장·인접 공중의 작고 밝은 물체 탐색과 공 확정 제외"""
     # 공 후보 탐색에 사용할 분석 해상도 화면 생성
     image = frameImage(frame)
+    # 잔디와 밝은 물체 탐색에 공유할 색상 공간 계산
+    color = cv2.cvtColor(image, cv2.COLOR_BGR2HSV) if hsv is None else hsv
     # 녹색 범위로 잔디 후보 마스크 읽음
-    grass, _ = field(image)
+    field_mask = cv2.inRange(color, (30, 40, 35), (95, 255, 255)) if grass is None else grass
     # 잔디 후보가 너무 적어 경기장 주변 탐색이 어려운지 확인
-    if np.count_nonzero(grass) / grass.size < 0.2:
+    if np.count_nonzero(field_mask) / field_mask.size < 0.2:
         # 조건을 만족하는 탐색 영역이 없어 공 후보 목록을 비워 반환
         return ()
     # 녹색 로고·광고 제외를 위한 주 잔디 영역 사용
-    count, components, stats, _ = cv2.connectedComponentsWithStats(grass, connectivity=8)
+    count, components, stats, _ = cv2.connectedComponentsWithStats(field_mask, connectivity=8)
     # 배경을 제외한 연결된 잔디 영역 존재 여부 확인
     if count <= 1:
         # 조건을 만족하는 탐색 영역이 없어 공 후보 목록을 비워 반환
@@ -25,21 +32,19 @@ def ballCandidates(frame: np.ndarray) -> tuple[BallCandidate, ...]:
     # 배경을 제외하고 가장 넓은 잔디색 연결 영역 선택
     largest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
     # 주 잔디 영역만 남긴 이진 탐색 마스크 생성
-    grass = np.where(components == largest, 255, 0).astype(np.uint8)
-    # 떠 있는 공은 잔디와 붙어 있지 않을 수 있어 수직 탐색 띠를 넓힌다
-    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    main_grass = np.where(components == largest, 255, 0).astype(np.uint8)
     # 공처럼 밝고 채도가 낮은 픽셀 범위 추출
-    bright = cv2.inRange(hsv, (0, 0, 160), (179, 65, 255))
+    bright = cv2.inRange(color, (0, 0, 160), (179, 65, 255))
     # 공중 공을 놓치지 않기 위한 세로 탐색 여유 계산
     margin = max(12, round(image.shape[0] * 0.15))
     # 잔디 영역의 위아래를 넓혀 인접 공중까지 탐색 범위 확장
-    search_area = cv2.dilate(grass, np.ones((2 * margin + 1, 9), dtype=np.uint8))
+    search_area = cv2.dilate(main_grass, np.ones((2 * margin + 1, 9), dtype=np.uint8))
     # 잔디 주변 탐색 영역 안의 밝은 픽셀만 유지
     white = cv2.bitwise_and(bright, search_area)
     # 작고 밝은 물체의 외곽 윤곽선 탐색
     contours, _ = cv2.findContours(white, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     # 윤곽선 경계 검사용 분석 화면 크기 읽음
-    height, width = grass.shape
+    height, width = main_grass.shape
     # 아직 공으로 확정하지 않은 화면 물체 후보 목록 생성
     candidates: list[BallCandidate] = []
     # 각 밝은 물체가 크기·모양 조건을 만족하는지 검사

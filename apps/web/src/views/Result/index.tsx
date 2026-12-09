@@ -5,6 +5,7 @@ import * as React from "react";
 import type { AnalysisView } from "@replay/application";
 import { Footer } from "../../components/Footer";
 import { Header } from "../../components/Header";
+import { ReviewAssistPanel } from "../../components/ReviewAssistPanel";
 import { SceneView } from "../../components/SceneView";
 
 // 결과 조회 중과 조회 성공 및 실패를 구분할 상태 형식 정의
@@ -21,6 +22,13 @@ export function ResultView({ analysisId }: Readonly<{ analysisId: string }>) {
     // 서버 결과가 완료된 평가만 공개하는 정책인지 확인
     const completedOnly =
         state.kind === "READY" && state.analysis.resultPolicy === "COMPLETED_ONLY";
+    // 확인된 경기 판례가 연결된 경우 상단 경기 표기 조회
+    const matchedPrecedent =
+        state.kind === "READY" && state.analysis.reviewAssist?.matchedMatchKey
+            ? (state.analysis.reviewAssist.precedents.find(
+                  (item) => item.matchKey === state.analysis.reviewAssist?.matchedMatchKey
+              ) ?? null)
+            : null;
 
     // 분석 식별자가 바뀔 때 결과 조회와 요청 취소 효과 연결
     React.useEffect(() => {
@@ -81,13 +89,28 @@ export function ResultView({ analysisId }: Readonly<{ analysisId: string }>) {
                             <p>Video review</p>
                             {/* 영상 검토 결과의 페이지 제목 표시 */}
                             <h1>영상 검토 결과</h1>
+                            {matchedPrecedent ? (
+                                // 확인된 경기 문맥 보조 표기 표시
+                                <span className="result-match-tag">
+                                    {matchedPrecedent.competition} {matchedPrecedent.season}{" "}
+                                    {matchedPrecedent.round}R · {matchedPrecedent.matchLabel}
+                                </span>
+                            ) : null}
                         </div>
-                        {/* 새 영상 분석의 이동 링크 표시 */}
-                        <a href="/analyze">새 영상 분석</a>
+                        {/* 결과 상단 주요 이동 버튼 묶음 표시 */}
+                        <div className="result-header-actions">
+                            {state.analysis.reviewAssist ? (
+                                <a className="result-jump" href="#review-assist">
+                                    쉬운 규정 · 공식 판례 ↓
+                                </a>
+                            ) : null}
+                            {/* 새 영상 분석의 이동 링크 표시 */}
+                            <a href="/analyze">새 영상 분석</a>
+                        </div>
                     </header>
                     {completedOnly ? (
                         // 분석 결과의 안내 문구 표시
-                        <p role="status">
+                        <p className="result-status" role="status">
                             {(state.analysis.evaluatedCount ?? 0) > 0
                                 ? `밀기 규정 평가 ${state.analysis.evaluatedCount}건 · VAR 범위 분석 ${state.analysis.completedScopeCount ?? 0}건`
                                 : (state.analysis.completedScopeCount ?? 0) > 0
@@ -125,6 +148,13 @@ export function ResultView({ analysisId }: Readonly<{ analysisId: string }>) {
                     )}
                     {/* 장면별 분석 결과 표시 */}
                     <SceneView key={analysisId} analysis={state.analysis} />
+                    {state.analysis.reviewAssist ? (
+                        // 확정 판정 구역과 분리된 검토 보조 기준과 장면 및 판례 표시
+                        <ReviewAssistPanel
+                            analysisId={analysisId}
+                            assist={state.analysis.reviewAssist}
+                        />
+                    ) : null}
                     {!completedOnly && state.analysis.diagnostics ? (
                         // 처리 진단의 내용 구역 표시
                         <section aria-label="처리 진단">

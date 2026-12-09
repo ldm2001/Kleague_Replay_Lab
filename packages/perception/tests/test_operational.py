@@ -576,3 +576,42 @@ def test_exact_sample_cap_is_successful_when_no_extra_sample_is_attempted(tmp_pa
     assert result["processingStatus"] == "COMPLETE"
     # 처리한 표본 수 값이 1인지 확인
     assert result["coverage"]["processedSamples"] == 1
+
+# 후보 구간 한정 관측의 표본 제한과 연속성 분리 및 계약 정합 확인
+def test_windowed_observations_run_only_candidate_windows_and_split_continuity(tmp_path):
+    # 1초 합성 영상 준비
+    source = tmp_path / "windowed-op.mkv"
+    video(source, "1.0")
+    # 진행 보고 기록 공간 준비
+    reported = []
+    # 두 후보 구간만 지정해 로컬 관측 실행
+    result = operational.observations(
+        source,
+        tmp_path / "output",
+        bundle(empty=True),
+        duration_ms=1000,
+        windows=((0, 200), (600, 800)),
+        progress=reported.append,
+    )
+    # 전체 스캔이 아니므로 부분 처리 상태와 후보 한정 사유 확인
+    assert result["processingStatus"] == "PARTIAL"
+    assert "CANDIDATE_WINDOWS_ONLY" in result["summary"]["reasons"]
+    # 전체 영상 기준 기대 표본 수와 실제 처리 수 및 실패 없음 확인
+    assert result["coverage"] == {
+        "startMs": 0,
+        "endMs": 1000,
+        "sampleIntervalMs": 100,
+        "expectedSamples": 10,
+        "processedSamples": 4,
+        "failedSamples": 0,
+    }
+    # 진행 콜백의 대상 표본 수가 후보 구간 합계인 4로 전달되는지 확인
+    assert [item["expectedSamples"] for item in reported] == [4, 4, 4, 4]
+    # 저장된 진단 헤더와 프레임 연속성 분리 확인
+    rows = records(result)
+    assert rows[0]["sampling"]["scope"] == "CANDIDATE_WINDOWS"
+    frames = [row for row in rows if row["kind"] == "FRAME"]
+    assert [row["frame"]["timestampMs"] for row in frames] == [0, 100, 600, 700]
+    assert frames[0]["continuityId"] == frames[1]["continuityId"]
+    assert frames[2]["continuityId"] > frames[1]["continuityId"]
+    assert frames[2]["continuityId"] == frames[3]["continuityId"]

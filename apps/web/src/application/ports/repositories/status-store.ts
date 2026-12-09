@@ -8,6 +8,7 @@ import type {
     EvaluationResult,
     PerceptionRun,
     PipelineFilterResult,
+    ReviewAssistView,
     RuleCitation,
     SceneEvent,
     SceneObservation,
@@ -162,6 +163,8 @@ export type AnalysisView = Readonly<{
     evaluatedCount?: number;
     // 전체 반칙 판단과 구분한 완료 범주 평가 수
     completedScopeCount?: number;
+    // 확정 판정 구역과 분리해 제공하는 규정 체크 기준과 검토 장면 및 공식 판례 묶음
+    reviewAssist?: ReviewAssistView;
     // 파울 확정과 별개로 관리하는 후보 장면 목록
     candidates: readonly CandidateView[];
 }>;

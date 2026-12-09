@@ -431,3 +431,119 @@ def test_failed_rgb_conversion_is_not_counted_as_a_delivered_sample(tmp_path, mo
     assert reader.as_record()["lastSampleMs"] is None
     # 자원 종료 여부 값이 참인지 확인
     assert closed == [True]
+
+# 후보 한정 구간의 표본 선택과 마지막 구간 뒤 조기 종료 확인
+def test_windowed_reader_samples_only_requested_windows_and_stops_after_last(tmp_path):
+    # 후보 한정 구간의 선택적 의존성 유무 확인
+    pytest.importorskip("av")
+    # 2초 길이 합성 영상 생성
+    path = tmp_path / "windowed.mkv"
+    # 시험 명령 실행 결과 생성
+    result = subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-v",
+            "error",
+            "-n",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=green:s=64x48:r=10:d=2",
+            "-fps_mode",
+            "passthrough",
+            "-c:v",
+            "ffv1",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    # 외부 명령 종료 코드 확인
+    assert result.returncode == 0, result.stderr
+    # 두 후보 구간만 지정한 영상 읽기 객체 실행
+    with media.VideoReader(
+        path, start_ms=0, end_ms=2000, interval_ms=100, windows=((200, 500), (1200, 1500))
+    ) as reader:
+        samples = list(reader)
+        info = reader.as_record()
+    # 요청한 두 후보 구간 내부 시각만 표본화됐는지 확인
+    assert [sample.timestamp_ms for sample in samples] == [200, 300, 400, 1200, 1300, 1400]
+    # 마지막 후보 구간 이후 남은 영상을 끝까지 읽지 않고 멈췄는지 확인
+    assert info["reachedEof"] is False
+    # 직렬화 기록에 요청한 후보 구간 목록이 남는지 확인
+    assert info["requestedWindows"] == [
+        {"startMs": 200, "endMs": 500},
+        {"startMs": 1200, "endMs": 1500},
+    ]
+
+# 잘못된 후보 한정 구간 거부 확인
+@pytest.mark.parametrize(
+    "windows",
+    [
+        (),
+        ((500, 500),),
+        ((600, 400),),
+        ((100, 400), (300, 500)),
+        ((0, 1200),),
+    ],
+)
+def test_windowed_reader_rejects_invalid_windows(tmp_path, windows):
+    # 입력값 오류 발생 기대
+    with pytest.raises(ValueError, match="SCAN_RANGE_INVALID"):
+        # 잘못된 후보 구간 목록 전달
+        media.VideoReader(
+            tmp_path / "video.mp4", start_ms=0, end_ms=1000, interval_ms=100, windows=windows
+        )
+
+# 긴 공백을 둔 두 후보 구간에서 창 간 위치 이동으로 중간 복호화 생략 확인
+def test_windowed_reader_seeks_across_long_gap_between_windows(tmp_path):
+    # 후보 한정 구간의 선택적 의존성 유무 확인
+    pytest.importorskip("av")
+    # 10초 길이 합성 영상 생성
+    path = tmp_path / "long-gap.mp4"
+    result = subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-v",
+            "error",
+            "-n",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=64x48:r=10:d=10",
+            "-g",
+            "10",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    # 7초 이상 떨어진 두 후보 구간 지정
+    with media.VideoReader(
+        path, start_ms=0, end_ms=10000, interval_ms=100, windows=((500, 900), (8000, 8400))
+    ) as reader:
+        samples = list(reader)
+        info = reader.as_record()
+    # 두 구간 내부 시각만 순서대로 표본화됐는지 확인
+    assert [sample.timestamp_ms for sample in samples] == [
+        500,
+        600,
+        700,
+        800,
+        8000,
+        8100,
+        8200,
+        8300,
+    ]
+    # 창 간 위치 이동으로 전체 100프레임보다 훨씬 적은 프레임만 복호화했는지 확인
+    assert info["seekApplied"] is True
+    assert info["decodedFrameCount"] < 40

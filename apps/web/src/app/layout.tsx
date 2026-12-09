@@ -16,6 +16,8 @@ import "../components/SceneView/style.css";
 import "../components/SceneList/style.css";
 // 현재 모듈에서 사용하는 외부 기능과 자료 계약 가져옴
 import "../components/RulePanel/style.css";
+// 검토 보조와 판례 비교 패널 스타일
+import "../components/ReviewAssistPanel/style.css";
 // 장면별 사실 확인 스타일
 import "../components/FactPanel/style.css";
 // 현재 모듈에서 사용하는 외부 기능과 자료 계약 가져옴
@@ -36,6 +38,8 @@ import "../views/Landing/style.css";
 import "../views/Analysis/style.css";
 // 페이지에 표시할 화면 구성 요소 가져옴
 import "../views/Result/style.css";
+// 판례 아카이브 화면 스타일
+import "../views/Archive/style.css";
 
 // 전역 레이아웃과 스타일 진입점
 export const metadata: Metadata = {

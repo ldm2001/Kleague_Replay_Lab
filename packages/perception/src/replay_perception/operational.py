@@ -12,7 +12,7 @@ from .continuity import AppearanceContinuity
 from .artifact import DiagnosticArtifact
 from .incidents import IncidentLinker, InteractionTracker
 from .ports import Detector, PoseModel, RoleModel
-from .media import VideoReader
+from .media import VideoReader, scanWindows
 from .observations import PoseObservation
 from .objects import OfficialObserver
 from .frames import RecordedFrame
@@ -364,6 +364,7 @@ def observations(
     duration_ms: int,
     start_ms: int = 0,
     end_ms: int | None = None,
+    windows: tuple[tuple[int, int], ...] | None = None,
     progress: Callable[[dict[str, Any]], None] | None = None,
     check_cancelled: Callable[[], None] | None = None,
     audio_input: dict[str, Any] | None = None,
@@ -393,6 +394,8 @@ def observations(
     ):
         # 영상 길이를 벗어나거나 역전된 분석 구간 거부
         raise ValueError("SCAN_RANGE_INVALID")
+    # 후보 한정 구간이 지정된 경우 요청 범위와 정렬 유효성 확인
+    active_windows = None if windows is None else scanWindows(windows, start_ms, requested_end)
     # 해시 계산 전 파일 상태를 변경 감지 기준으로 보존
     before = fingerprint(source_path)
     # 관측·증거·음향을 같은 원본에 연결할 내용 해시 계산
@@ -431,15 +434,30 @@ def observations(
     )
     # 요청 구간에서 기대하는 전체 표본 수 계산
     expected = math.ceil((requested_end - start_ms) / SAMPLE_INTERVAL_MS)
+    # 진행률 계산에 사용할 실제 대상 표본 수 계산
+    planned = (
+        expected
+        if active_windows is None
+        else sum(
+            math.ceil((window_end - window_start) / SAMPLE_INTERVAL_MS)
+            for window_start, window_end in active_windows
+        )
+    )
     # 처리 표본과 역할·자세 관측 수 초기화
     processed, role_count, pose_count = 0, 0, 0
+    # 직전 표본이 속한 후보 구간 순번 초기화
+    previous_window: int | None = None
     # 관측 실패가 아직 없음을 기록
     failure = None
     # 벽시계 변경에 영향받지 않는 실행 경과 시간 기준 보존
     started = time.perf_counter()
     # 원본 타임스탬프를 보존하는 일정 간격 영상 읽기 구성
     reader = VideoReader(
-        source_path, start_ms=start_ms, end_ms=requested_end, interval_ms=SAMPLE_INTERVAL_MS
+        source_path,
+        start_ms=start_ms,
+        end_ms=requested_end,
+        interval_ms=SAMPLE_INTERVAL_MS,
+        windows=active_windows,
     )
     # 실패 시 부분 관측을 남길 현재 프레임 기록 초기화
     frame_record: dict[str, Any] | None = None
@@ -496,6 +514,17 @@ def observations(
                 "startMs": start_ms,
                 "endMs": requested_end,
                 "intervalMs": SAMPLE_INTERVAL_MS,
+                **(
+                    {
+                        "scope": "CANDIDATE_WINDOWS",
+                        "windows": [
+                            {"startMs": window_start, "endMs": window_end}
+                            for window_start, window_end in active_windows
+                        ],
+                    }
+                    if active_windows is not None
+                    else {}
+                ),
             },
             # 이 관측 방법을 규정 사실 입력으로 승인하지 않았음을 명시
             "admission": "NOT_ADMITTED",
@@ -528,6 +557,23 @@ def observations(
                     }
                     # 검출 실행 전 취소·시간·표본 상한 확인
                     checkpoint("DETECTOR")
+                    # 후보 한정 구간이 바뀐 경우 이전 구간과 연속성을 분리
+                    if active_windows is not None:
+                        # 현재 표본 시각이 속하는 후보 구간 순번 조회
+                        current_window = next(
+                            (
+                                index
+                                for index, (window_start, window_end) in enumerate(active_windows)
+                                if window_start <= sample.timestamp_ms < window_end
+                            ),
+                            previous_window,
+                        )
+                        # 직전 표본과 다른 후보 구간으로 넘어왔는지 확인
+                        if previous_window is not None and current_window != previous_window:
+                            # 서로 다른 후보 구간의 인물이 이어지지 않도록 연속성 분리
+                            continuity.breakContinuity()
+                        # 현재 표본의 후보 구간 순번 보존
+                        previous_window = current_window
                     # 화면 외형 변화에 따른 연속 구간 식별자 갱신
                     context = continuity.update(sample.rgb)
                     # 프레임 관측에 화면 연속 구간 연결
@@ -620,11 +666,11 @@ def observations(
                     if progress is not None:
                         # 진행 알림 처리 단계를 실패 진단에 기록
                         stage = "PROGRESS"
-                        # 처리 표본 수와 예상 수 및 현재 원본 시각 전달
+                        # 처리 표본 수와 대상 수 및 현재 원본 시각 전달
                         progress(
                             {
                                 "processedSamples": processed,
-                                "expectedSamples": expected,
+                                "expectedSamples": planned,
                                 "timestampMs": sample.timestamp_ms,
                             }
                         )
@@ -676,6 +722,10 @@ def observations(
     if failure is not None:
         # 실제 처리 실패 사유를 결과 제한사항에 추가
         reasons.append(failure)
+    # 후보 구간 한정 모드로 실행한 경우 처리 범위 사유 기록
+    if active_windows is not None:
+        # 전체 영상이 아닌 후보 구간만 관측했음을 결과 제한사항에 추가
+        reasons.append("CANDIDATE_WINDOWS_ONLY")
     # 요청한 시간 범위의 기대 표본 수와 실제 처리량 비교
     if processed != expected:
         # 표본 범위 미완결 사유 기록
@@ -696,7 +746,8 @@ def observations(
         # 표본 처리 완료 상태이며 파울 판정 완료를 뜻하지 않음
         "processingStatus": (
             "COMPLETE"
-            if failure is None
+            if active_windows is None
+            and failure is None
             and processed == expected
             and (
                 audio_metadata is None or audio_metadata["status"] not in ("FAILED", "UNSUPPORTED")
@@ -709,7 +760,11 @@ def observations(
             "sampleIntervalMs": SAMPLE_INTERVAL_MS,
             "expectedSamples": expected,
             "processedSamples": processed,
-            "failedSamples": max(0, expected - processed),
+            "failedSamples": (
+                max(0, expected - processed)
+                if active_windows is None
+                else (0 if failure is None else min(max(0, expected - processed), max(0, planned - processed)))
+            ),
         },
         "models": compact_models,
         "artifact": artifact.metadata(),

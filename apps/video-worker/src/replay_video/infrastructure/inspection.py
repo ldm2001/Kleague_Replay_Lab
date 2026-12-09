@@ -12,10 +12,12 @@ from dataclasses import asdict
 from pathlib import Path
 # 작업 취소 확인 함수 형식 가져옴
 from typing import Callable
+# 진행 보고 간격 측정 도구 가져옴
+import time
 # 영상 디코딩과 프레임 비교 도구 가져옴
 import cv2
 # 프레임 기하와 카메라 이동 관측 함수 가져옴
-from .context import frameContext
+from .context import field, frameContext, frameImage
 # 영상 메타데이터 조회 함수 가져옴
 from .probe import probe
 # 색상 분포 계산 함수 가져옴
@@ -35,6 +37,7 @@ def inspection(
     output: Path | str,
     *,
     check_cancelled: Callable[[], None] | None = None,
+    progress: Callable[[int, int], None] | None = None,
 ) -> Path:
     # 원본 영상의 기본 메타데이터 읽음
     metadata = probe(source)
@@ -69,10 +72,18 @@ def inspection(
     registered = 0
     # 연속 화면 구간 번호 초기화
     continuity_id = 0
-    # 이전 표본 이미지 초기화
+    # 이전 표본 축소 이미지 초기화
     previous = None
+    # 이전 표본 잔디 마스크 초기화
+    previous_grass = None
+    # 이전 표본 회색조 이미지 초기화
+    previous_gray = None
     # 이전 표본의 색상 분포 초기화
     previous_histogram = None
+    # 예상 전체 표본 수 계산
+    expected_samples = max(1, (metadata.frame_count + stride - 1) // stride)
+    # 마지막 진행 보고 시각 초기화
+    last_reported = 0.0
     # 원본 시각 증가 검사용 이전 시각 초기화
     last_time = -1
     # 이전 측정 프레임 번호 초기화
@@ -138,8 +149,12 @@ def inspection(
                     # 유효한 디코더 시각을 밀리초 정수로 변환
                     timestamp_ms = round(decoder_time)
 
+                # 분석 해상도로 한 번만 축소하고 색상 공간을 공유
+                small = frameImage(image)
+                # 히스토그램과 잔디·공 탐색이 공유할 색상 공간 계산
+                small_hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
                 # 색상 분포가 크게 바뀌면 같은 카메라의 연속 움직임으로 연결 금지
-                current_histogram = histogram(image)
+                current_histogram = histogram(small, hsv=small_hsv)
                 # 이전과 현재의 색상 분포 차이로 전환 후보 확인
                 cut = (
                     previous_histogram is not None
@@ -156,16 +171,34 @@ def inspection(
                     continuity_id += 1
                     # 전환 전 이미지 연결 초기화
                     previous = None
+                    # 전환 전 잔디 마스크 연결 초기화
+                    previous_grass = None
+                    # 전환 전 회색조 이미지 연결 초기화
+                    previous_gray = None
                     # 전환 전 프레임 번호 연결 초기화
                     last_source_index = None
+                # 현재 축소 화면의 잔디와 인접 흰선 마스크 한 번만 계산
+                current_field = field(small, hsv=small_hsv)
+                # 현재 축소 화면의 잔디 마스크 추출
+                current_grass = current_field[0]
+                # 다음 표본과 공유할 회색조 이미지 계산
+                current_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
                 # 현재와 이전 이미지의 기하와 움직임 맥락 계산
-                context = frameContext(image, previous)
+                context = frameContext(
+                    small,
+                    previous,
+                    current_hsv=small_hsv,
+                    current_field=current_field,
+                    current_gray=current_gray,
+                    previous_grass=previous_grass,
+                    previous_gray=previous_gray,
+                )
                 # 카메라 가로 이동 보정값 존재 확인
                 if context.camera_dx is not None:
                     # 보정 가능한 표본 쌍 수 증가
                     registered += 1
                 # 진단용 후보 추적과 실제 경기 중단·킥 의미 분리
-                candidates = ballCandidates(image)
+                candidates = ballCandidates(small, hsv=small_hsv, grass=current_grass)
                 # 후보 경로와 움직임 측정 및 대체 시각의 카메라 보정 제외
                 selection, motion = tracker.update(
                     timestamp_ms,
@@ -258,10 +291,18 @@ def inspection(
                 last_time = timestamp_ms
                 # 다음 표본 연결용 프레임 번호 갱신
                 last_source_index = frame_index
-                # 다음 표본과 비교할 이미지 보존
-                previous = image
+                # 다음 표본과 비교할 축소 이미지와 마스크 보존
+                previous = small
+                previous_grass = current_grass
+                previous_gray = current_gray
                 # 다음 화면 전환 비교용 색상 분포 보존
                 previous_histogram = current_histogram
+                # 진행 보고 수신자가 있으면 일정 주기로 처리량 전달
+                if progress is not None:
+                    now = time.monotonic()
+                    if count == 1 or now - last_reported >= 4.0:
+                        last_reported = now
+                        progress(count, expected_samples)
     # 영상 읽기 성공과 실패 모두의 자원 정리
     finally:
         # 성공과 실패에 관계없이 디코더 자원 해제

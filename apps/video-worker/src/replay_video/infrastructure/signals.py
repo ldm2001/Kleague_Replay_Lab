@@ -17,11 +17,11 @@ class Signal:
     score: float
 
 # 색상 히스토그램 계산
-def histogram(frame: np.ndarray) -> np.ndarray:
+def histogram(frame: np.ndarray, *, hsv: np.ndarray | None = None) -> np.ndarray:
     # 색상 공간 변환
-    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    color = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV) if hsv is None else hsv
     # 색상 히스토그램 생성
-    histogram = cv2.calcHist([hsv], [0, 1], None, [18, 16], [0, 180, 0, 256])
+    histogram = cv2.calcHist([color], [0, 1], None, [18, 16], [0, 180, 0, 256])
     # 히스토그램 정규화
     return cv2.normalize(histogram, histogram).flatten()
 

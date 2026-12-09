@@ -40,3 +40,5 @@ export * from "./audio-observations";
 export * from "./observation";
 // 규정 에이전트 판례 입력과 보정 계약을 공통 진입점에 공개
 export * from "./agent";
+// 결과 검토 보조와 공식 판례 아카이브 계약을 공통 진입점에 공개
+export * from "./review-guide";

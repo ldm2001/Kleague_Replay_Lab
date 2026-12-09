@@ -369,4 +369,66 @@ describe("UploadPanel", () => {
         // 시험도구 반환값의 미호출 확인
         expect(network).not.toHaveBeenCalled();
     });
+
+    // 분석 진행 단계별 안내 문구와 백분율 표시 확인
+    it("shows stage label and percentage while analyzing", async () => {
+        // 영상 전송 대역 연결
+        vi.stubGlobal("XMLHttpRequest", FakeUploadRequest);
+        // 의도 생성과 완료 및 진행 중 분석 상태 응답 구성
+        vi.spyOn(globalThis, "fetch")
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({
+                        kind: "CREATED",
+                        uploadIntentId: "22222222-2222-4222-8222-222222222222",
+                        uploadUrl: "http://minio.test/upload-token"
+                    }),
+                    { status: 201 }
+                )
+            )
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({
+                        kind: "COMPLETED",
+                        videoAssetId: "33333333-3333-4333-8333-333333333333"
+                    }),
+                    { status: 202 }
+                )
+            )
+            .mockResolvedValue(
+                new Response(
+                    JSON.stringify({
+                        videoAssetId: "33333333-3333-4333-8333-333333333333",
+                        videoStatus: "VALID",
+                        validationErrorCode: null,
+                        analysis: {
+                            analysisId: "44444444-4444-4444-8444-444444444444",
+                            mode: "VISUAL_CHANGE_BASELINE",
+                            judgmentStatus: "NOT_EVALUATED",
+                            status: "EXTRACTING_FACTS",
+                            stage: "EXTRACTING_FACTS",
+                            progressPercent: 64,
+                            failureCode: null,
+                            limitations: [],
+                            candidates: []
+                        }
+                    }),
+                    { status: 200 }
+                )
+            );
+
+        // 업로드 화면 렌더링
+        render(<UploadPanel />);
+        // 시험 영상 파일 선택 및 분석 시작
+        const file = new File([new Uint8Array(128)], "highlight.mp4", { type: "video/mp4" });
+        fireEvent.change(screen.getByLabelText("영상 파일"), { target: { files: [file] } });
+        fireEvent.click(screen.getByRole("button", { name: "분석 시작" }));
+
+        // 단계 문구와 진행률 백분율 표시 확인
+        await waitFor(() =>
+            expect(screen.getByText("후보 장면 정밀 분석 중 · 64%")).toBeInTheDocument()
+        );
+        // 진행 막대의 현재 값 반영 확인
+        expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "64");
+    });
 });

@@ -419,4 +419,84 @@ describe("analysis result", () => {
         // 저장소 명령목록의 항목 수 0 확인
         expect(repository.commands).toHaveLength(0);
     });
+
+    it("attaches separated reviewAssist with dual-edition IFAB guides and sanitized review scenes", () => {
+        // 완료 평가와 미완료 후보가 섞인 내부 결과 준비
+        const base = fixture();
+        const source = knownVideoSource(
+            "2242f5fc1b0e61e7b6ef9e184aab7ef4ff3dc13bfc9e03f9a16ab0e015b00857"
+        )!;
+        const cue = {
+            kind: "GOAL_GRAPHIC",
+            method: "broadcast-goal-glyphs-v1",
+            startMs: 1000,
+            endMs: 1400,
+            evidenceTimestampsMs: [1000, 1200, 1400]
+        } as const;
+        const scope = scopeVerdict(
+            {
+                broadcastCue: cue,
+                startMs: 0,
+                endMs: 2000,
+                source,
+                evidence: base.candidates[0]!.evidence!.map((item) => ({
+                    ...item,
+                    startMs: 0,
+                    endMs: 2000
+                }))
+            },
+            competitionRules("K리그2", "2026")
+        )!;
+        const completed = {
+            ...base.candidates[0]!,
+            broadcastCue: cue,
+            varScopeEvaluation: scope,
+            judgment: null
+        };
+        const unconfirmed = {
+            ...base.candidates[1]!,
+            signalScore: 0.91,
+            sceneEvent: {
+                kind: "CORNER_KICK" as const,
+                status: "OBSERVED" as const,
+                method: "corner-geometry-motion-v1" as const,
+                startMs: base.candidates[1]!.startMs,
+                endMs: base.candidates[1]!.endMs,
+                restartMs: base.candidates[1]!.anchorMs!,
+                evidenceTimestampsMs: [base.candidates[1]!.startMs]
+            }
+        };
+        const published = publicAnalysis({
+            ...base,
+            candidates: [completed, unconfirmed],
+            diagnostics: {
+                rawProposalCount: 10,
+                invalidOutputCount: 0,
+                recognizedEventCount: 1,
+                supportedEventTypes: ["CORNER_KICK", "GOAL_GRAPHIC"],
+                reasons: []
+            }
+        });
+        // 완료 평가 후보 목록과 검토 보조 장면 목록의 분리 확인
+        expect(published.candidates).toHaveLength(1);
+        expect(published.reviewAssist).toBeDefined();
+        expect(published.reviewAssist?.matchedMatchKey).toBe(source.matchKey);
+        expect(published.reviewAssist?.ruleGuides.map((item) => item.id)).toEqual([
+            "FOUL_JUDGMENT",
+            "RESTART_DECISION",
+            "VAR_INTERVENTION",
+            "CORNER_RESTART"
+        ]);
+        // 각 규정 가이드가 2025-26과 2026-27 판본 조항을 함께 포함하는지 확인
+        for (const guide of published.reviewAssist!.ruleGuides) {
+            expect(guide.editions.map((entry) => entry.edition)).toEqual(["2025-26", "2026-27"]);
+        }
+        // 검토 보조 장면은 내부 점수나 과거 판정 없이 중립 정보와 증거만 포함하는지 확인
+        expect(published.reviewAssist?.reviewScenes).toHaveLength(1);
+        const scene = published.reviewAssist!.reviewScenes[0]!;
+        expect(scene.kind).toBe("CORNER_PATTERN");
+        expect(scene).not.toHaveProperty("signalScore");
+        expect(scene).not.toHaveProperty("judgment");
+        expect(scene).not.toHaveProperty("facts");
+    });
 });

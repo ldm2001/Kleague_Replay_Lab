@@ -1,3 +1,5 @@
+// 정형 규정 기준과 공식 판례 조회 기능 가져옴
+import { DUAL_EDITION_NOTICE, officialPrecedents, reviewRuleGuides } from "@replay/rule-data";
 // 유효 기한 계산에 필요한 시계 계약 가져옴
 import type { Clock } from "../../ports/clock/clock";
 // 영상과 분석 진행 상태 조회 계약 가져옴
@@ -13,11 +15,16 @@ import {
     publicAutomaticResult,
     broadcastCueData,
     VAR_SCOPE_NOT_ASSESSED,
+    type ReviewAssistView,
+    type ReviewSceneView,
     type RuleCitation,
     type VarScopeEvaluation
 } from "@replay/shared-types";
 // 조회 원자료의 내부 화면 모델 구성 기능 가져옴
 import { mediaView } from "./view";
+
+// 검토 보조 구역에 노출할 최대 후보 장면 수 정의
+const MAX_REVIEW_SCENES = 12;
 
 // 외부 식별자의 고유 식별자 형식 검사 패턴 생성
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -146,6 +153,92 @@ const completedAutomatic = (candidate: CandidateView): boolean => {
     );
 };
 
+// 완료 평가에 들지 않은 후보 중 증거가 연결된 검토 보조 장면 선별
+const reviewScenes = (
+    all: readonly CandidateView[],
+    completedIds: ReadonlySet<string>
+): readonly ReviewSceneView[] => {
+    // 제외되지 않고 재생 또는 미리보기 증거를 가진 미완료 후보 선별
+    const eligible = all.filter(
+        (candidate) =>
+            !completedIds.has(candidate.id) &&
+            candidate.filter?.status !== "EXCLUDED" &&
+            (candidate.evidence?.length ?? 0) > 0
+    );
+    // 코너킥 관찰과 클립 보유 장면을 우선으로 최대 개수 선택
+    const priority = (candidate: CandidateView): number => {
+        const corner =
+            candidate.sceneEvent?.kind === "CORNER_KICK" &&
+            candidate.sceneEvent.status === "OBSERVED";
+        const hasClip = candidate.evidence?.some((item) => item.kind === "CLIP") ?? false;
+        if (corner && hasClip) return 0;
+        if (corner) return 1;
+        if (hasClip) return 2;
+        return 3;
+    };
+    // 우선순위 선별 뒤 사용자가 시간순으로 탐색할 수 있도록 원본 시각순 정렬
+    const chosen = [...eligible]
+        .sort(
+            (first, second) =>
+                priority(first) - priority(second) ||
+                first.startMs - second.startMs ||
+                first.index - second.index
+        )
+        .slice(0, MAX_REVIEW_SCENES)
+        .sort((first, second) => first.startMs - second.startMs || first.index - second.index);
+    // 내부 점수와 미검증 사실 없이 중립 관찰 안내와 증거 참조만 반환
+    return chosen.map((candidate): ReviewSceneView => {
+        const corner =
+            candidate.sceneEvent?.kind === "CORNER_KICK" &&
+            candidate.sceneEvent.status === "OBSERVED";
+        return {
+            id: candidate.id,
+            index: candidate.index,
+            kind: corner ? "CORNER_PATTERN" : "MOTION_REVIEW",
+            title: corner ? "코너킥 관찰 장면" : "주요 경합·변화 구간",
+            summary: corner
+                ? "코너킥 출발 패턴이 관찰된 구간입니다. 관련 규정 기준으로 직접 확인해 보세요"
+                : "화면 변화가 크게 포착되어 직접 돌려볼 수 있는 구간입니다. 자동 반칙 판정이나 VAR 개입 판단이 아닙니다",
+            startMs: candidate.startMs,
+            endMs: candidate.endMs,
+            recommendedTopics: corner
+                ? ["CORNER_RESTART", "FOUL_JUDGMENT", "RESTART_DECISION"]
+                : ["FOUL_JUDGMENT", "RESTART_DECISION", "VAR_INTERVENTION"],
+            evidence: (candidate.evidence ?? []).map((item) => ({
+                evidenceId: item.evidenceId,
+                kind: item.kind
+            }))
+        };
+    });
+};
+
+// 확정 판정 구역과 분리해 제공할 규정 가이드와 검토 장면 및 공식 판례 조립
+const reviewAssist = (
+    all: readonly CandidateView[],
+    completed: readonly CandidateView[]
+): ReviewAssistView => {
+    // 완료 평가에 포함된 후보 식별자 집합 생성
+    const completedIds = new Set(completed.map((item) => item.id));
+    // 검증된 원본 문맥의 경기 키가 있으면 공식 판례 우선 연결에 사용
+    const matchedMatchKey =
+        completed.find((item) => item.varScopeEvaluation?.provenance.matchKey)?.varScopeEvaluation
+            ?.provenance.matchKey ?? null;
+    // 확인된 공식 판례 중 현재 경기와 일치하는 사례를 앞에 배치
+    const precedents = [...officialPrecedents()].sort((first, second) => {
+        const firstMatch = matchedMatchKey !== null && first.matchKey === matchedMatchKey ? 0 : 1;
+        const secondMatch = matchedMatchKey !== null && second.matchKey === matchedMatchKey ? 0 : 1;
+        return firstMatch - secondMatch || second.matchDate.localeCompare(first.matchDate);
+    });
+    // 병기 규정 가이드와 검토 보조 장면 및 공식 판례 묶음 반환
+    return {
+        editionNotice: DUAL_EDITION_NOTICE,
+        matchedMatchKey,
+        ruleGuides: reviewRuleGuides(),
+        reviewScenes: reviewScenes(all, completedIds),
+        precedents
+    };
+};
+
 // 결과 조회와 진행 조회가 같은 공개 경계를 사용
 export const publicAnalysis = (result: AnalysisView): AnalysisView => {
     // 예전 수동 평가 이력인지 구분하여 기존 조회 계약 보존
@@ -245,6 +338,8 @@ export const publicAnalysis = (result: AnalysisView): AnalysisView => {
         // 전체 반칙 판단과 구분한 완료 범주 평가 수
         completedScopeCount: candidates.filter((candidate) => candidate.varScopeEvaluation != null)
             .length,
+        // 확정 판정과 분리된 IFAB 병기 체크 기준과 검토 보조 장면 및 공식 판례
+        reviewAssist: reviewAssist(result.candidates, candidates),
         // 파울 확정과 별개로 관리하는 후보 장면 목록
         candidates
     };

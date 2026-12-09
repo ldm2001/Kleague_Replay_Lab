@@ -215,14 +215,16 @@ const Unassessed = ({
         {codes.map((code) => {
             // 질문 식별자에 연결한 이름과 사유 읽음
             const item = question(code);
+            // 위임 조항 포함 항목은 하단 전체 너비 배치 적용
+            const wide = code === "IFAB_EDITION_ADOPTION" && delegations.length > 0;
             // 질문 한 건의 이름과 사유 반환
             return (
-                <li key={code}>
+                <li key={code} className={wide ? "unassessed-wide" : undefined}>
                     {/* 평가하지 않은 질문의 이름 표시 */}
                     <strong>{item.name}</strong>
                     {/* 평가하지 않은 사유 표시 */}
                     <p>{item.reason}</p>
-                    {code === "IFAB_EDITION_ADOPTION" && delegations.length > 0 ? (
+                    {wide ? (
                         // 판본 질문 아래 위임 안내와 조항 표시
                         <>
                             {/* 판본을 지정하지 않은 위임 조항의 안내 문구 표시 */}
@@ -386,12 +388,24 @@ export function RulePanel({
                             오류·개입 필요성을 뜻하지 않습니다
                         </p>
                     </section>
-                    {/* 평가하지 않은 질문의 내용 구역 표시 */}
-                    <section className="var-panel" aria-label="평가하지 않은 질문">
-                        {/* 평가하지 않은 질문의 항목 제목 표시 */}
-                        <h3>평가하지 않은 질문</h3>
-                        {/* 질문별 사유와 판본 위임 조항 표시 */}
-                        <Unassessed codes={scope.notAssessed} delegations={scope.delegations} />
+                    {/* 평가하지 않은 질문의 접이식 내용 구역 표시 */}
+                    <section className="var-panel unassessed-section" aria-label="평가하지 않은 질문">
+                        {/* 세부 미평가 항목을 필요할 때 펼치는 접이식 목록 표시 */}
+                        <details className="unassessed-details">
+                            <summary>
+                                <h3>평가하지 않은 질문</h3>
+                                <span>
+                                    반칙 여부 · 주심 판정 · VAR 개입 필요성 등{" "}
+                                    {scope.notAssessed.length}개 항목은 자동 판단하지 않음 (자세히
+                                    보기)
+                                </span>
+                            </summary>
+                            {/* 질문별 사유와 판본 위임 조항 표시 */}
+                            <Unassessed
+                                codes={scope.notAssessed}
+                                delegations={scope.delegations}
+                            />
+                        </details>
                     </section>
                 </div>
             </section>

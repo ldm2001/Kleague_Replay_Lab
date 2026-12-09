@@ -66,3 +66,14 @@ class AppearanceContinuity:
         self._shape = rgb.shape
         # 경계 수량 반환
         return self.boundary_count
+
+    # 건너뛴 구간 사이에서 이전 화면 연속성을 끊고 새 구간 시작
+    def breakContinuity(self) -> None:
+        # 직전 표본 외형과 크기 비교 기준 초기화
+        if self._previous is not None:
+            # 서로 다른 구간의 추적이 이어지지 않도록 경계 수량 증가
+            self.boundary_count += 1
+        # 이전 표본 외형 비교 대상 해제
+        self._previous = None
+        # 이전 표본 배열 크기 비교 대상 해제
+        self._shape = None

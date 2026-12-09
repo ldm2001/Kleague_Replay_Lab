@@ -3,6 +3,8 @@ import gzip
 import hashlib
 import json
 from pathlib import Path
+import sys
+from types import ModuleType
 import pytest
 from replay_video.application.pipeline import pipeline
 from replay_video.application.ports import PipelinePorts
@@ -11,7 +13,13 @@ from replay_video.infrastructure import sounds
 from replay_video.infrastructure.audio import AudioScan, AudioScanStatus
 from replay_video.infrastructure.evidence import evidence
 from replay_video.infrastructure.interactions import enrichment
-from replay_video.infrastructure.perception import PerceptionAdapter, adaptation
+from replay_video.infrastructure.perception import (
+    PerceptionAdapter,
+    adaptation,
+    candidateWindows,
+    clearModelCache,
+    localObservations,
+)
 from replay_video.worker import job
 
 # 시험용 관측 반환
@@ -490,3 +498,169 @@ def test_tracking_refresh_rejects_another_source_scan(tmp_path):
     with pytest.raises(ValueError, match="TRACKING_SOURCE_MISMATCH"):
         # 취소 콜백이 연결된 인식 어댑터 실행
         adapter(source, root, metadata, (), shots)
+
+# 후보 구간의 여유 확장과 인접 병합 및 범위 제한 확인
+def test_candidate_windows_pad_and_merge_adjacent_candidates():
+    # 인접한 두 후보와 떨어진 후보 및 끝 경계 후보 구성
+    items = (
+        Candidate(1, "OTHER", 1000, 2000, 1500, 0.5, "MEDIUM", ("motion",), (0,)),
+        Candidate(2, "OTHER", 4200, 5000, 4600, 0.5, "MEDIUM", ("motion",), (0,)),
+        Candidate(3, "OTHER", 9200, 9900, 9500, 0.5, "MEDIUM", ("motion",), (1,)),
+    )
+    # 전후 1500ms 여유와 1000ms 병합 기준 적용 결과 계산
+    windows = candidateWindows(items, 10000)
+    # 첫 두 후보가 하나로 병합되고 마지막 후보가 영상 길이에 맞춰 잘리는지 확인
+    assert windows == ((0, 6500), (7700, 10000))
+    # 빈 후보 목록은 전체 관측 위임을 위해 빈 값 반환 확인
+    assert candidateWindows((), 10000) is None
+
+# 득점·코너 후보 핵심 구간 축소와 누적 시간 예산 우선 선별 확인
+def test_candidate_windows_prioritizes_events_and_respects_budget():
+    # 세트피스·득점 단서·다수 일반 변화 후보 구성
+    corner = Candidate(
+        1,
+        "OTHER",
+        50000,
+        62000,
+        52000,
+        0.3,
+        "MEDIUM",
+        ("corner_geometry_motion",),
+        (1,),
+        scene_event={"kind": "CORNER_KICK", "status": "OBSERVED"},
+    )
+    goal = Candidate(
+        2,
+        "OTHER",
+        100000,
+        132000,
+        120000,
+        0.2,
+        "MEDIUM",
+        ("broadcast_goal_graphic",),
+        (2,),
+        broadcast_cue={"kind": "GOAL_GRAPHIC"},
+    )
+    high_motion = Candidate(3, "OTHER", 200000, 202000, 201000, 0.9, "MEDIUM", ("motion",), (3,))
+    low_motion = Candidate(4, "OTHER", 300000, 302000, 301000, 0.1, "MEDIUM", ("motion",), (4,))
+    # 누적 20초 예산 안에서 코너 7초·득점 직전 7초·최고 변화 후보 5초만 선별되는지 확인
+    windows = candidateWindows(
+        (low_motion, high_motion, goal, corner), 400000, max_total_ms=20000
+    )
+    assert windows == ((50500, 57500), (114000, 121000), (198500, 203500))
+    assert sum(end - start for start, end in windows) <= 20000
+
+# 후보 구간 한정 전달과 진행 보고 묶기 및 전체 범위 전환 확인
+def test_adapter_passes_candidate_windows_and_throttles_progress_reports(tmp_path, monkeypatch):
+    # 시험용 원본과 메타데이터 및 샷 준비
+    source, metadata, shots = setup(tmp_path)
+    # 출력 기준 경로 구성
+    root = tmp_path / "out"
+    # 단일 변화 후보 생성
+    candidate = Candidate(1, "OTHER", 2000, 3000, 2500, 0.7, "MEDIUM", ("motion",), (0,))
+    # 전달 인자와 진행 보고 기록 공간 준비
+    captured = {}
+    reported = []
+
+    # 관측 호출 인자 기록과 대량 표본 진행률 모사
+    def fake_observe(src, output, **kwargs):
+        captured.update(kwargs)
+        for index in range(1, 201):
+            kwargs["progress"](
+                {"processedSamples": index, "expectedSamples": 200, "timestampMs": index * 10}
+            )
+        return local_report(src, root)
+
+    # 단조 시계가 빠르게 진행되지 않는 환경 고정
+    monkeypatch.setattr("replay_video.infrastructure.perception.time.monotonic", lambda: 100.0)
+    # 기본 후보 한정 범위의 어댑터 실행
+    adapter = PerceptionAdapter(
+        progress=lambda stage, percent, msg: reported.append((stage, percent, msg)),
+        observe=fake_observe,
+    )
+    adapter(source, root, metadata, (candidate,), shots)
+    # 후보 구간에 전후 여유를 더한 구간이 관측기로 전달되는지 확인
+    assert captured["windows"] == ((500, 4500),)
+    # 200회 표본 보고가 진행률 변화 단위로 묶여 크게 줄어드는지 확인
+    assert 10 <= len(reported) <= 60
+    # 관측 진행률이 30에서 88까지 올라가는지 확인
+    assert reported[0][1] == 30 and reported[-1][1] == 88
+    # 전체 스캔 범위 지정 시 후보 한정 구간을 전달하지 않는지 확인
+    captured.clear()
+    monkeypatch.setenv("WORKER_PERCEPTION_SCOPE", "full")
+    PerceptionAdapter(observe=fake_observe)(source, root, metadata, (candidate,), shots)
+    assert "windows" not in captured
+
+# 동일 장치와 경로에서 승인 모델 캐시 재사용과 초기화 확인
+def test_local_observations_reuses_cached_models_and_clears_cache(tmp_path, monkeypatch):
+    # 각 모델 적재 횟수 기록 공간 준비
+    loads = {"detector": 0, "role": 0, "pose": 0, "runs": 0}
+
+    # 검출기 모형 선언
+    class FakeDetector:
+        def __init__(self, path, device="cpu"):
+            loads["detector"] += 1
+            self.path, self.device = path, device
+
+    # 역할 모델 모형 선언
+    class FakeRole:
+        def __init__(self, path, device="cpu"):
+            loads["role"] += 1
+            self.path, self.device = path, device
+
+    # 자세 모델 모형 선언
+    class FakePose:
+        def __init__(self, path, device="cpu"):
+            loads["pose"] += 1
+            self.path, self.device = path, device
+
+    # 모델 묶음 모형 선언
+    class FakeBundle:
+        def __init__(self, detector, role, pose):
+            self.detector, self.role, self.pose = detector, role, pose
+
+    # 관측 실행 모형 정의
+    def fake_observations(source, output, models, **kwargs):
+        loads["runs"] += 1
+        return {"models": models, "windows": kwargs.get("windows")}
+
+    # 모듈 계층 대역 생성
+    pkg = ModuleType("replay_perception")
+    mod_detector = ModuleType("replay_perception.detector")
+    mod_detector.RtdetrDetector = FakeDetector
+    mod_assets = ModuleType("replay_perception.assets")
+    mod_assets.directory = lambda: tmp_path / "detector"
+    mod_weights = ModuleType("replay_perception.weights")
+    mod_weights.directory = lambda kind: tmp_path / kind
+    mod_operational = ModuleType("replay_perception.operational")
+    mod_operational.ObserverModels = FakeBundle
+    mod_operational.observations = fake_observations
+    mod_pose = ModuleType("replay_perception.pose")
+    mod_pose.VitPoseEstimator = FakePose
+    mod_roles = ModuleType("replay_perception.roles")
+    mod_roles.YoloRoleDetector = FakeRole
+
+    for name, module in (
+        ("replay_perception", pkg),
+        ("replay_perception.detector", mod_detector),
+        ("replay_perception.assets", mod_assets),
+        ("replay_perception.weights", mod_weights),
+        ("replay_perception.operational", mod_operational),
+        ("replay_perception.pose", mod_pose),
+        ("replay_perception.roles", mod_roles),
+    ):
+        monkeypatch.setitem(sys.modules, name, module)
+
+    clearModelCache()
+    try:
+        first = localObservations(tmp_path / "a.mp4", tmp_path / "o1", duration_ms=1000, windows=((0, 500),))
+        second = localObservations(tmp_path / "b.mp4", tmp_path / "o2", duration_ms=1000)
+        assert first["models"] is second["models"]
+        assert first["windows"] == ((0, 500),)
+        assert loads == {"detector": 1, "role": 1, "pose": 1, "runs": 2}
+        clearModelCache()
+        third = localObservations(tmp_path / "c.mp4", tmp_path / "o3", duration_ms=1000)
+        assert third["models"] is not first["models"]
+        assert loads == {"detector": 2, "role": 2, "pose": 2, "runs": 3}
+    finally:
+        clearModelCache()

@@ -5,7 +5,12 @@ import * as React from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AnalysisView } from "@replay/application";
-import { competitionRules } from "@replay/rule-data";
+import {
+    DUAL_EDITION_NOTICE,
+    competitionRules,
+    officialPrecedents,
+    reviewRuleGuides
+} from "@replay/rule-data";
 import { scopeVerdict } from "@replay/rule-engine";
 import { VAR_SCOPE_NOT_ASSESSED, knownVideoSource } from "@replay/shared-types";
 import { analysis as resultFixture } from "../../../test/fixtures/result";
@@ -432,6 +437,39 @@ describe("ResultView", () => {
             );
         }
     );
+
+    it("renders the separated review-assist panel alongside completed results", async () => {
+        // 완료 결과와 분리된 검토 보조 묶음을 함께 내려주는 응답 구성
+        vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+            new Response(
+                JSON.stringify({
+                    ...view,
+                    resultPolicy: "COMPLETED_ONLY",
+                    candidates: [],
+                    evaluatedCount: 0,
+                    completedScopeCount: 0,
+                    judgmentStatus: "NOT_EVALUATED",
+                    reviewAssist: {
+                        editionNotice: DUAL_EDITION_NOTICE,
+                        matchedMatchKey: "kleague2-2026-r20-cheongju-suwon",
+                        ruleGuides: reviewRuleGuides(),
+                        reviewScenes: [],
+                        precedents: officialPrecedents()
+                    }
+                })
+            )
+        );
+        // 결과 화면 렌더링
+        render(<ResultView analysisId={ANALYSIS} />);
+        // 확정 판정 부재 안내와 별개로 검토 보조 구역이 표시되는지 확인
+        expect(
+            await screen.findByRole("heading", { name: "완료된 분석 결과가 없습니다" })
+        ).toBeInTheDocument();
+        expect(
+            screen.getByRole("region", { name: "검토 보조 및 공식 판례" })
+        ).toBeInTheDocument();
+        expect(screen.getByText(DUAL_EDITION_NOTICE)).toBeInTheDocument();
+    });
 
     // 실제 작업자 → 요청 경로 → 데이터베이스 → 규정 결과를 그대로 렌더링하며 영상 디코딩이나 브라우저 검증은 포함 제외
     it.skipIf(!process.env.REPLAY_FRONTEND_RESULT)(

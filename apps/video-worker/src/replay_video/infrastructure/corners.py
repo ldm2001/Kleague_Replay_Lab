@@ -37,20 +37,12 @@ def geometry(frame: np.ndarray) -> CornerGeometry | None:
     if np.count_nonzero(grass) / grass.size < 0.2:
         # 지원하는 화면 근거가 부족하여 코너 관측 결과 보류
         return None
-    # 경계선이 될 밝고 낮은 채도의 픽셀 추출
-    white = cv2.inRange(hsv, (0, 0, 85), (179, 90, 255))
-    # 잔디 주변에 있는 흰색 선 후보만 유지
-    white = cv2.bitwise_and(white, cv2.dilate(grass, np.ones((9, 9), np.uint8)))
-    # 경기장 경계 후보가 될 긴 흰색 선분 탐색
-    lines = cv2.HoughLinesP(
-        white, 1, np.pi / 720, threshold=50, minLineLength=width * 0.12, maxLineGap=20
-    )
-    # 경계선 후보가 검출되지 않은 경우 확인
-    if lines is None:
-        # 지원하는 화면 근거가 부족하여 코너 관측 결과 보류
-        return None
     # 깃대 형태 탐색용 노란색 계열 픽셀 추출
     yellow = cv2.inRange(hsv, (20, 80, 140), (50, 255, 255))
+    # 노란색 픽셀이 전혀 없으면 고비용 선분 탐색 생략
+    if not np.any(yellow):
+        # 지원하는 화면 근거가 부족하여 코너 관측 결과 보류
+        return None
     # 세로로 긴 노란색 성분을 남기고 작은 잡음 제거
     yellow = cv2.morphologyEx(yellow, cv2.MORPH_OPEN, np.ones((9, 1), np.uint8))
     # 노란색 연결 영역의 외곽 윤곽선 추출
@@ -64,6 +56,18 @@ def geometry(frame: np.ndarray) -> CornerGeometry | None:
     ]
     # 코너 교점을 지지할 깃대 형태 후보가 있는지 확인
     if not poles:
+        # 지원하는 화면 근거가 부족하여 코너 관측 결과 보류
+        return None
+    # 경계선이 될 밝고 낮은 채도의 픽셀 추출
+    white = cv2.inRange(hsv, (0, 0, 85), (179, 90, 255))
+    # 잔디 주변에 있는 흰색 선 후보만 유지
+    white = cv2.bitwise_and(white, cv2.dilate(grass, np.ones((9, 9), np.uint8)))
+    # 경기장 경계 후보가 될 긴 흰색 선분 탐색
+    lines = cv2.HoughLinesP(
+        white, 1, np.pi / 720, threshold=50, minLineLength=width * 0.12, maxLineGap=20
+    )
+    # 경계선 후보가 검출되지 않은 경우 확인
+    if lines is None:
         # 지원하는 화면 근거가 부족하여 코너 관측 결과 보류
         return None
     # 길이가 긴 순서로 경계 후보 선분을 최대 마흔 개 선택

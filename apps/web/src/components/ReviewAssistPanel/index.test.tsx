@@ -1,0 +1,113 @@
+// @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest";
+import * as React from "react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { DUAL_EDITION_NOTICE, officialPrecedents, reviewRuleGuides } from "@replay/rule-data";
+import type { ReviewAssistView } from "@replay/shared-types";
+import { ReviewAssistPanel } from "./index";
+
+// 시험용 검토 보조 묶음 생성
+const assistFixture = (): ReviewAssistView => ({
+    editionNotice: DUAL_EDITION_NOTICE,
+    matchedMatchKey: "kleague2-2026-r20-cheongju-suwon",
+    ruleGuides: reviewRuleGuides(),
+    reviewScenes: [
+        {
+            id: "scene-1",
+            index: 2,
+            kind: "CORNER_PATTERN",
+            title: "코너킥 관찰 장면",
+            summary:
+                "코너킥 출발 패턴이 관찰된 구간입니다. 적법성이나 반칙 여부는 아래 규정 기준으로 직접 확인하세요",
+            startMs: 12000,
+            endMs: 21000,
+            recommendedTopics: ["CORNER_RESTART", "FOUL_JUDGMENT"],
+            evidence: [
+                { evidenceId: "ev-frame-1", kind: "FRAME" },
+                { evidenceId: "ev-clip-1", kind: "CLIP" }
+            ]
+        },
+        {
+            id: "scene-2",
+            index: 5,
+            kind: "MOTION_REVIEW",
+            title: "주요 경합·변화 구간",
+            summary:
+                "화면 변화가 크게 포착되어 직접 돌려볼 수 있는 구간입니다. 자동 반칙 판정이나 VAR 개입 판단이 아닙니다",
+            startMs: 65000,
+            endMs: 70000,
+            recommendedTopics: ["FOUL_JUDGMENT", "VAR_INTERVENTION"],
+            evidence: [{ evidenceId: "ev-clip-2", kind: "CLIP" }]
+        }
+    ],
+    precedents: officialPrecedents()
+});
+
+describe("ReviewAssistPanel", () => {
+    afterEach(() => {
+        // 이전 시험에서 렌더링한 화면 정리
+        cleanup();
+    });
+
+    it("shows both IFAB 2025-26 and 2026-27 rule criteria without form inputs", () => {
+        // 검토 보조 패널 렌더링
+        render(<ReviewAssistPanel analysisId="analysis-1" assist={assistFixture()} />);
+        // 두 IFAB 판본 병기 안내 표시 확인
+        expect(screen.getByText(DUAL_EDITION_NOTICE)).toBeInTheDocument();
+        expect(
+            screen.getByRole("region", { name: "IFAB 2025-26 기준 조항" })
+        ).toBeInTheDocument();
+        expect(
+            screen.getByRole("region", { name: "IFAB 2026-27 기준 조항" })
+        ).toBeInTheDocument();
+
+        // VAR 개입 질문 선택 시 2025-26과 2026-27 개정 차이 표시 확인
+        fireEvent.click(screen.getByRole("button", { name: /VAR 개입/ }));
+        expect(screen.getByText(/두 번째 경고/)).toBeInTheDocument();
+        // 영문 원문 비교 토글이 기본 접힘 상태인지 확인
+        const rawDetails = document.querySelector("details.guide-raw-details");
+        expect(rawDetails).not.toBeNull();
+        expect(rawDetails).not.toHaveAttribute("open");
+        // 사용자 설정이나 사실 입력 폼 요소가 없는지 확인
+        expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+        expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+        expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    });
+
+    it("lets users replay unconfirmed review scenes and jump to matching rule criteria", () => {
+        // 검토 보조 패널 렌더링
+        render(<ReviewAssistPanel analysisId="analysis-1" assist={assistFixture()} />);
+        // 검토해볼 영상 장면 탭 선택
+        fireEvent.click(screen.getByRole("tab", { name: "검토해볼 영상 장면 (2건)" }));
+        // 선택한 장면 클립 주소와 미확정 배지 확인
+        const video = document.querySelector("video");
+        expect(video).toHaveAttribute("src", "/api/analyses/analysis-1/evidence/ev-clip-1");
+        expect(screen.getByText("코너킥 관찰 · 미확정")).toBeInTheDocument();
+
+        // 추천 규정 기준 바로가기 클릭 시 규정 체크 탭과 해당 질문으로 전환 확인
+        fireEvent.click(screen.getByRole("button", { name: "코너킥 기준 보기 →" }));
+        expect(
+            screen.getByRole("heading", { name: "코너킥은 오프사이드가 되나?" })
+        ).toBeInTheDocument();
+    });
+
+    it("highlights matching match precedents and filters by category", () => {
+        // 검토 보조 패널 렌더링
+        render(<ReviewAssistPanel analysisId="analysis-1" assist={assistFixture()} />);
+        // 공식 판례 탭 선택
+        fireEvent.click(screen.getByRole("tab", { name: /K리그 공식 판례/ }));
+        // 현재 경기 공식 브리핑 배지 표시 확인
+        expect(screen.getAllByText("현재 영상 경기 공식 브리핑").length).toBeGreaterThan(0);
+
+        // 핸드볼 유형 필터 선택 시 해당 판례만 표시 확인
+        const tabpanel = screen.getByRole("tabpanel", { name: "K리그 공식 판례" });
+        fireEvent.click(within(tabpanel).getByRole("button", { name: "핸드볼" }));
+        expect(
+            within(tabpanel).getByRole("heading", { name: "페널티박스 주변 핸드볼 논란" })
+        ).toBeInTheDocument();
+        expect(
+            within(tabpanel).queryByRole("heading", { name: "경합 과정 팔 가격 장면" })
+        ).not.toBeInTheDocument();
+    });
+});
