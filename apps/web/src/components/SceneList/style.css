@@ -4,7 +4,8 @@
 .rail-panel > header span {    padding: 3px 10px;    border-radius: 999px;    background: #e6edf8;    color: #334155;    font-size: 12px;    font-weight: 700;    }
 .scene-rail {    display: grid;    align-content: start;    gap: 8px;    max-height: 502px;    margin: 0;    padding: 12px;    overflow-y: auto;    overscroll-behavior: contain;    list-style: none;    scrollbar-width: thin;    }
 .scene-rail li {    min-width: 0;    }
-.scene-rail button {    display: grid;    grid-template-columns: 96px minmax(0, 1fr) auto;    gap: 12px;    align-items: center;    width: 100%;    min-height: 88px;    padding: 10px;    border: 1.5px solid transparent;    border-radius: 12px;    background: #fff;    color: var(--navy);    text-align: left;    transition: border-color .16s ease, background-color .16s ease, transform .16s ease;    }
+.scene-rail button {    display: grid;    grid-template-columns: 96px minmax(0, 1fr);    gap: 12px;    align-items: center;    width: 100%;    min-height: 88px;    padding: 10px;    border: 1.5px solid transparent;    border-radius: 12px;    background: #fff;    color: var(--navy);    text-align: left;    transition: border-color .16s ease, background-color .16s ease, transform .16s ease;    }
+.scene-rail button:has(> .rail-score) {    grid-template-columns: 96px minmax(0, 1fr) auto;    }
 .scene-rail button:hover, .scene-rail button:focus-visible {    border-color: #90a8cf;    outline: none;    }
 .scene-rail button[aria-current="true"] {    border-color: var(--blue);    background: #eef4ff;    }
 .rail-thumb {    display: grid;    place-items: center;    width: 96px;    aspect-ratio: 16 / 9;    overflow: hidden;    border-radius: 8px;    background: #09152e;    color: #b8c3d5;    font-size: 9px;    }
@@ -12,8 +13,9 @@
 .rail-copy {    min-width: 0;    }
 .rail-copy strong, .rail-copy small, .rail-copy em {    display: block;    overflow: hidden;    text-overflow: ellipsis;    white-space: nowrap;    }
 .rail-copy strong {    font-size: 14px;    font-weight: 800;    color: #0f1d38;    }
-.rail-copy small {    margin-top: 4px;    color: #4b5c78;    font-size: 12px;    }
-.rail-copy em {    margin-top: 4px;    color: #1d4ed8;    font-size: 12px;    font-style: normal;    font-weight: 700;    }
+.rail-copy small {    margin-top: 4px;    color: #4b5c78;    font-size: 12px;    font-variant-numeric: tabular-nums;    }
+.rail-copy em {    margin-top: 6px;    color: #1d4ed8;    font-size: 12px;    font-style: normal;    font-weight: 700;    }
+.rail-copy em::before {    content: "";    display: inline-block;    width: 6px;    height: 6px;    margin-right: 6px;    border-radius: 50%;    background: currentColor;    vertical-align: 2px;    }
 .rail-score {    padding: 4px 9px;    border-radius: 999px;    background: #edf1f7;    color: #334155;    font-size: 12px;    font-weight: 700;    white-space: nowrap;    }
 .scene-rail button[aria-current="true"] .rail-score {    background: #dbe7ff;    color: #1e3a8a;    }
 
@@ -21,7 +23,7 @@
     .rail-panel {    border-top: 1px solid #e0e7f2;    border-left: 0;    }
     .scene-rail {    display: flex;    max-height: none;    padding: 12px;    overflow-x: auto;    overflow-y: hidden;    scroll-snap-type: x mandatory;    }
     .scene-rail li {    min-width: 260px;    scroll-snap-align: start;    }
-    .scene-rail button {    grid-template-columns: 84px minmax(0, 1fr);    row-gap: 6px;    }
+    .scene-rail button, .scene-rail button:has(> .rail-score) {    grid-template-columns: 84px minmax(0, 1fr);    row-gap: 6px;    }
     .rail-thumb {    grid-row: span 2;    width: 84px;    }
     .rail-score {    justify-self: start;    }
 }

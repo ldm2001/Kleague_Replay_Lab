@@ -50,6 +50,10 @@ const known = (code: string): code is ScopeNotAssessed => Object.hasOwn(unassess
 // 질문 식별자의 이름과 사유 반환하며 사전 밖 식별자는 일반 항목 반환
 export const question = (code: string): Question => (known(code) ? unassessed[code] : other);
 
+// 질문 식별자 목록을 중복 없는 이름의 한 줄 문구로 조합
+export const names = (codes: readonly string[]): string =>
+    [...new Set(codes.map((code) => question(code).name))].join(" · ");
+
 // 판본을 지정하지 않은 위임 조항의 안내 문구 정의
 export const delegationNote = "대회요강이 IFAB·FIFA 규정을 따르도록 한 조항이며 판본은 지정하지 않습니다";
 

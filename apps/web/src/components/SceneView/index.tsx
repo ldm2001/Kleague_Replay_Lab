@@ -5,6 +5,7 @@ import * as React from "react";
 import type { AnalysisView, CandidateView } from "@replay/application";
 import { RulePanel } from "../RulePanel";
 import { SceneList } from "../SceneList";
+import { range, time } from "../SceneList/model";
 
 // 장면 증거 선택
 const media = (candidate: CandidateView, kind: "FRAME" | "CLIP") =>
@@ -164,6 +165,8 @@ export function SceneView({ analysis }: Readonly<{ analysis: AnalysisView }>) {
                   candidate.sceneEvent.status === "OBSERVED"
                 ? "코너킥 장면"
                 : "후보 장면";
+    // 장면 이름과 목록 순번을 합친 표시 이름 생성
+    const name = `${sceneLabel} ${String(index + 1).padStart(2, "0")}`;
     // 진단 장면의 영상 근거 제공 불가 여부 확인
     const evidenceUnavailable =
         Boolean(analysis.diagnostics) &&
@@ -200,7 +203,7 @@ export function SceneView({ analysis }: Readonly<{ analysis: AnalysisView }>) {
                                 // 표시할 영상이나 이미지 주소 연결
                                 src={frameSource}
                                 // 이미지를 볼 수 없을 때 사용할 설명 연결
-                                alt={`${sceneLabel} ${String(index + 1).padStart(2, "0")} 핵심 프레임`}
+                                alt={`${name} 핵심 프레임`}
                             />
                         ) : (
                             // 선택 장면의 안내 문구 표시
@@ -209,14 +212,12 @@ export function SceneView({ analysis }: Readonly<{ analysis: AnalysisView }>) {
                     </div>
                     {/* 선택 장면 이름과 이동 조작부의 화면 묶음 표시 */}
                     <div className="scene-caption">
-                        {/* 선택 장면의 화면 묶음 표시 */}
+                        {/* 선택 장면 이름과 시각의 화면 묶음 표시 */}
                         <div>
-                            {/* 선택 장면의 짧은 문구 표시 */}
-                            <span>선택 장면</span>
-                            {/* 선택 장면의 강조 문구 표시 */}
-                            <strong>
-                                {sceneLabel} {String(index + 1).padStart(2, "0")}
-                            </strong>
+                            {/* 선택 장면 이름 표시 */}
+                            <strong>{name}</strong>
+                            {/* 선택 장면 시작과 끝 시각 및 길이 표시 */}
+                            <span>{range(candidate.startMs, candidate.endMs)}</span>
                         </div>
                         {/* 이전 다음 장면 이동의 이동 메뉴 표시 */}
                         <nav className="scene-controls" aria-label="장면 이동">
@@ -266,8 +267,12 @@ export function SceneView({ analysis }: Readonly<{ analysis: AnalysisView }>) {
                     onSelect={select}
                 />
             </div>
-            {/* 규정 대조 결과 표시 */}
-            <RulePanel analysis={analysis} candidate={candidate} />
+            {/* 선택 장면 이름과 시각을 함께 넘긴 규정 대조 결과 표시 */}
+            <RulePanel
+                analysis={analysis}
+                candidate={candidate}
+                scene={`${name} · ${time(candidate.startMs)} ~ ${time(candidate.endMs)}`}
+            />
         </section>
     );
 }

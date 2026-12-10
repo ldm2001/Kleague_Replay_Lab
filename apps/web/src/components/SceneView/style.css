@@ -11,8 +11,8 @@
 .scene-media > p {    color: #b8c3d5;    font-size: 12px;    }
 .scene-caption {    display: flex;    align-items: center;    justify-content: space-between;    gap: 20px;    min-height: 76px;    padding: 0 20px;    background: #0c1832;    color: #fff;    }
 .scene-caption > div span, .scene-caption > div strong {    display: block;    }
-.scene-caption > div span {    color: #a9bbdc;    font-size: 12px;    font-weight: 600;    }
-.scene-caption > div strong {    margin-top: 4px;    font-size: 16px;    font-weight: 800;    }
+.scene-caption > div strong {    font-size: 16px;    font-weight: 800;    }
+.scene-caption > div span {    margin-top: 4px;    color: #a9bbdc;    font-size: 12.5px;    font-weight: 600;    font-variant-numeric: tabular-nums;    }
 .scene-controls {    display: flex;    align-items: center;    gap: 12px;    }
 .scene-controls > span {    min-width: 64px;    color: #dce6f8;    font-size: 14px;    font-weight: 800;    font-variant-numeric: tabular-nums;    text-align: center;    }
 .scene-controls button {    display: grid;    place-items: center;    width: 44px;    height: 44px;    padding: 0;    border: 1px solid #8ea3c9;    border-radius: 50%;    background: transparent;    color: #fff;    }

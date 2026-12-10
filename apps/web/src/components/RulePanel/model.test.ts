@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { KNOWN_RULE_VERSION_IDS, competitionRules, ruleSet } from "@replay/rule-data";
 import { CONCEPT_KEYS, VAR_SCOPE_NOT_ASSESSED, type RuleCitation } from "@replay/shared-types";
-import { clause, delegationNote, question, unassessed } from "./model";
+import { clause, delegationNote, names, question, unassessed } from "./model";
 
 // 경기규칙과 대회요강 자료에 실린 모든 인용 수집
 const shipped = (): RuleCitation[] => {
@@ -193,6 +193,22 @@ describe("question", () => {
             // 일반 사유와 질문 사유의 구별 확인
             expect(general.reason).not.toBe(item.reason);
         }
+    });
+});
+
+describe("names", () => {
+    it("joins question names once in order without internal codes", () => {
+        // 알려진 질문과 사전 밖 질문 두 건의 이름 문구 준비
+        const line = names([
+            "FOUL_DECISION",
+            "FUTURE_QUESTION",
+            "OTHER_QUESTION",
+            "REVIEW_TIME_WINDOW"
+        ]);
+        // 순서를 지키고 같은 일반 이름을 한 번만 표기한 문구 확인
+        expect(line).toBe("반칙 여부 · 그 밖의 질문 · 검토 시한");
+        // 내부 코드 문자열의 문구 미포함 확인
+        expect(line).not.toMatch(/FOUL_DECISION|FUTURE_QUESTION|REVIEW_TIME_WINDOW/);
     });
 });
 

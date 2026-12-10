@@ -1,6 +1,7 @@
 // 화면 구성에 필요한 기능과 공유 자료 형식 읽음
 import * as React from "react";
 import type { CandidateView } from "@replay/application";
+import { range, time } from "./model";
 
 // 후보 목록과 선택 위치 및 선택 알림의 입력 형식 정의
 type SceneListProps = Readonly<{
@@ -27,14 +28,6 @@ type SceneRowProps = Readonly<{
     // 후보 선택 알림 함수 형식 정의
     onSelect: (index: number) => void;
 }>;
-
-// 밀리초를 시간 문구로 변환
-const time = (value: number): string => {
-    // 음수 시간을 0초로 보정
-    const seconds = Math.max(0, Math.floor(value / 1000));
-    // 분과 초 형식 생성
-    return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
-};
 
 // 같은 입력의 후보 행을 다시 그리지 않도록 화면 함수 감쌈
 const SceneRow = React.memo(function SceneRow({
@@ -75,7 +68,7 @@ const SceneRow = React.memo(function SceneRow({
     const filterLabel = automaticCompleted
         ? "밀기 규정 평가 완료"
         : scopeCompleted
-          ? "범위 평가 완료"
+          ? "VAR 범위 분석 완료"
           : candidate.filter
             ? {
                   // 표시 대상 제외 의미의 내부 코드를 화면 문구에 연결
@@ -140,25 +133,14 @@ const SceneRow = React.memo(function SceneRow({
                     <strong>
                         {sceneLabel} {String(index + 1).padStart(2, "0")}
                     </strong>
-                    {/* 부터의 보조 문구 표시 */}
-                    <small>
-                        {time(candidate.startMs)}부터 {time(candidate.endMs)}
-                    </small>
+                    {/* 장면 시작과 끝 시각 및 길이 표시 */}
+                    <small>{range(candidate.startMs, candidate.endMs)}</small>
                     {/* 후보 장면의 상태 강조 문구 표시 */}
                     <em>{filterLabel}</em>
                 </span>
-                {/* 완료 범위 평가와 재개 장면은 변화 신호 점수로 표시하지 않는다 */}
-                {automaticCompleted ? (
-                    // 장면의 평가 종류 또는 변화 점수의 짧은 문구 표시
-                    <span className="rail-score">규정 평가</span>
-                ) : scopeCompleted ? (
-                    // 장면의 평가 종류 또는 변화 점수의 짧은 문구 표시
-                    <span className="rail-score">범위 평가</span>
-                ) : cornerObserved ? (
-                    // 장면의 평가 종류 또는 변화 점수의 짧은 문구 표시
-                    <span className="rail-score">재개</span>
-                ) : (
-                    // 장면의 평가 종류 또는 변화 점수의 짧은 문구 표시
+                {/* 완료 평가와 재개 장면은 상태 문구만 두고 변화 점수는 원시 후보에만 표시 */}
+                {automaticCompleted || scopeCompleted || cornerObserved ? null : (
+                    // 화면 변화 점수의 짧은 문구 표시
                     <span className="rail-score" aria-label="화면 변화 점수이며 파울 확률이 아님">
                         {candidate.signalScore === null
                             ? "—"

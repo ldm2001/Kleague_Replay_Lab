@@ -110,4 +110,31 @@ describe("ReviewAssistPanel", () => {
             within(tabpanel).queryByRole("heading", { name: "경합 과정 팔 가격 장면" })
         ).not.toBeInTheDocument();
     });
+
+    it("names every edition clause with a Korean topic instead of repeating its number", () => {
+        // 검토 보조 패널 렌더링
+        render(<ReviewAssistPanel analysisId="analysis-1" assist={assistFixture()} />);
+        // 규정 질문 카드 목록 준비
+        const cards = [...document.querySelectorAll<HTMLButtonElement>("button.topic-card")];
+        // 질문 카드 수와 규정 질문 수의 일치 확인
+        expect(cards).toHaveLength(reviewRuleGuides().length);
+        // 질문 카드별 순회
+        for (const card of cards) {
+            // 질문 카드 선택
+            fireEvent.click(card);
+            // 선택 질문의 두 판본 조항 이름 수집
+            const names = [...document.querySelectorAll(".edition-clause-name")].map(
+                (item) => item.textContent ?? ""
+            );
+            // 조항 이름이 한 건 이상 표시됨 확인
+            expect(names.length).toBeGreaterThan(0);
+            // 조항 이름별 순회
+            for (const name of names) {
+                // 조항 번호 표기 대신 한글 주제 이름 표시 확인
+                expect(name).toMatch(/[가-힣]/);
+                // 조항 번호 표기의 이름 자리 반복 부재 확인
+                expect(name).not.toMatch(/^IFAB /);
+            }
+        }
+    });
 });

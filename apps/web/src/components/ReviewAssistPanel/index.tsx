@@ -65,6 +65,8 @@ const CLAUSE_TOPICS: Readonly<Record<string, string>> = {
     "law-5-3-multiple-offences": "복수 위반 처리",
     "var-1-1-categories": "VAR 4대 검토 범주",
     "var-2-reviewable-decisions": "검토 가능 판정",
+    "var-2-c-red-cards": "퇴장 판정 검토 범위",
+    "var-2-e-corner-kick": "잘못 준 코너킥 검토",
     "var-1-3-clear-and-obvious": "명백한 오류 문턱",
     "var-1-10-restart-closes-window": "재개 전 검토 시한",
     "var-1-2-original-decision-required": "원심 우선 원칙",
@@ -74,10 +76,14 @@ const CLAUSE_TOPICS: Readonly<Record<string, string>> = {
     "law-11-3-direct-restart-offside": "코너킥 오프사이드 예외"
 };
 
-// 인용 식별자에서 짧은 한글 주제 보조 표기 조회
+// 인용 식별자에서 판본 접두어를 뺀 끝 키로 짧은 한글 주제 보조 표기 조회
 const clauseTopic = (ruleId: string): string | null => {
-    const key = ruleId.split(":").at(-1) ?? "";
-    return CLAUSE_TOPICS[key] ?? null;
+    // 구분자 뒤 끝 키에서 경기규칙 판본 접두어 제거
+    const key = (ruleId.split(":").at(-1) ?? "").replace(/^ifab-\d{4}-\d{2}-/, "");
+    // 사전이 직접 가진 키만 조회해 상속 속성 이름의 오인 방지
+    const topic = Object.hasOwn(CLAUSE_TOPICS, key) ? CLAUSE_TOPICS[key] : undefined;
+    // 주제 표기 반환하며 없으면 빈 값 반환
+    return topic ?? null;
 };
 
 // 밀리초를 분초 표기로 변환
@@ -166,9 +172,9 @@ export function ReviewAssistPanel({
     // 확정 결론 구역과 분리된 검토 보조 화면 반환
     return (
         <section id="review-assist" className="assist-panel" aria-label="검토 보조 및 공식 판례">
-            {/* 검토 보조 상단 제목과 판본 병기 안내 표시 */}
+            {/* 검토 보조 상단 제목과 경계 안내 및 판본 병기 안내 표시 */}
             <header className="assist-header">
-                {/* 제목 묶음 표시 */}
+                {/* 제목과 안내 묶음 표시 */}
                 <div>
                     {/* 미확정 참고 구역임을 구분하는 표지 표시 */}
                     <p className="assist-kicker">
@@ -182,36 +188,22 @@ export function ReviewAssistPanel({
                             ? "공식 판례와 쉬운 규정 기준"
                             : "반칙 · 프리킥 · VAR 쉽게 확인하기"}
                     </h2>
+                    {/* 확정 판정이 아님을 밝히는 한 줄 경계 안내 표시 */}
+                    <p className="assist-lede">
+                        {standalone
+                            ? "대한축구협회 심판위원회 공식 결론과 IFAB 경기규칙을 알기 쉽게 정리했습니다."
+                            : "자동 반칙 판정이 아닌 공식 규칙 기준과 협회 판례입니다."}
+                    </p>
+                    {/* 두 IFAB 판본 병기 안내 표시 */}
+                    <p className="assist-edition-note">{assist.editionNotice}</p>
                 </div>
-                <div className="assist-header-links">
-                    {!standalone && matchedPrecedents.length > 0 && tab !== "precedents" ? (
-                        <button
-                            type="button"
-                            className="assist-match-cta"
-                            onClick={() => setTab("precedents")}
-                        >
-                            이 경기 공식 판례 {matchedPrecedents.length}건 (오심 {matchedIncorrect}{" "}
-                            · 정심 {matchedCorrect}) →
-                        </button>
-                    ) : null}
-                    {!standalone ? (
-                        // 독립 아카이브 페이지 이동 링크 표시
-                        <a className="assist-archive-link" href="/archive">
-                            판례 아카이브
-                        </a>
-                    ) : null}
-                </div>
+                {!standalone ? (
+                    // 독립 아카이브 페이지 이동 링크 표시
+                    <a className="assist-archive-link" href="/archive">
+                        판례 아카이브
+                    </a>
+                ) : null}
             </header>
-
-            {/* 확정 판정이 아님을 명시하는 간결한 경계 고지 표시 */}
-            <div className="assist-notice">
-                <p>
-                    {standalone
-                        ? "대한축구협회 심판위원회 공식 결론과 IFAB 경기규칙을 알기 쉽게 정리했습니다."
-                        : "자동 반칙 판정이 아닌 공식 규칙 기준과 협회 판례입니다."}
-                </p>
-                <span className="assist-edition-note">{assist.editionNotice}</span>
-            </div>
 
             {/* 규정 기준과 검토 장면 및 공식 판례 전환 탭 표시 */}
             <div className="assist-tabs" role="tablist" aria-label="검토 보조 메뉴">
@@ -233,7 +225,8 @@ export function ReviewAssistPanel({
                 >
                     K리그 공식 판례 ({assist.precedents.length}건)
                     {matchedPrecedents.length > 0 ? (
-                        <span className="tab-pill">현재 경기</span>
+                        // 현재 영상 경기의 공식 판례 건수 표지 표시
+                        <span className="tab-pill">이 경기 {matchedPrecedents.length}건</span>
                     ) : null}
                 </button>
                 {hasScenes ? (
@@ -326,7 +319,7 @@ export function ReviewAssistPanel({
                                                     {clauseTopic(item.ruleId) ?? clause(item)}
                                                 </span>
                                                 <small className="edition-clause-topic">
-                                                    {clause(item)}
+                                                    {clause(item).replace(/^IFAB /, "")}
                                                     {item.sourcePage
                                                         ? ` · p.${item.sourcePage}`
                                                         : ""}
@@ -501,6 +494,10 @@ export function ReviewAssistPanel({
                                 {matchedHeader.competition} {matchedHeader.season}{" "}
                                 {matchedHeader.round}R · {matchedHeader.matchDate} ·{" "}
                                 {matchedHeader.matchLabel}
+                            </span>
+                            {/* 현재 경기 공식 판례의 오심 인정과 정심 건수 표시 */}
+                            <span className="banner-count">
+                                오심 인정 {matchedIncorrect}건 · 정심 {matchedCorrect}건
                             </span>
                         </div>
                     ) : null}

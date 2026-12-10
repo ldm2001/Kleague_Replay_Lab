@@ -114,10 +114,10 @@ describe("SceneList", () => {
             const row = screen.getByRole("button", { name: /득점 관련 장면 01/ });
             // 행의 지정 속성 적용 확인
             expect(row).toHaveAttribute("aria-current", "true");
-            // 화면의 범위 평가 완료 요소의 화면 표시 확인
-            expect(screen.getByText("범위 평가 완료")).toBeInTheDocument();
-            // 화면의 범위 평가 요소의 화면 표시 확인
-            expect(screen.getByText("범위 평가")).toBeInTheDocument();
+            // 화면의 VAR 범위 분석 완료 상태 문구 표시 확인
+            expect(screen.getByText("VAR 범위 분석 완료")).toBeInTheDocument();
+            // 완료 장면 행의 변화 점수 칩 미표시 확인
+            expect(row.querySelector(".rail-score")).toBeNull();
             // 화면의 규정 판단 근거 부족 요소의 화면에 표시되지 않음 확인
             expect(screen.queryByText("규정 판단 근거 부족")).not.toBeInTheDocument();
             // 화면의 파울 가능성 있음 요소의 화면에 표시되지 않음 확인
@@ -233,8 +233,8 @@ describe("SceneList", () => {
             "aria-current",
             "true"
         );
-        // 화면의 범위 평가 완료 요소의 화면 표시 확인
-        expect(screen.getByText("범위 평가 완료")).toBeInTheDocument();
+        // 화면의 VAR 범위 분석 완료 상태 문구 표시 확인
+        expect(screen.getByText("VAR 범위 분석 완료")).toBeInTheDocument();
     });
 
     it("labels unavailable video evidence for an undetermined observed corner", () => {
