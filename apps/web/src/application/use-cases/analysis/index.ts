@@ -7,7 +7,7 @@ import type {
     AnalysisCommand,
     AnalysisStore,
     AnalysisResult
-} from "../../ports/repositories/analysis-store";
+} from "../../ports/repositories/analysis";
 
 // 외부 식별자의 고유 식별자 형식 검사 패턴 생성
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

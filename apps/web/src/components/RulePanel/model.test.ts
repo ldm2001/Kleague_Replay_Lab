@@ -10,7 +10,7 @@ const shipped = (): RuleCitation[] => {
     // 경기규칙 판본별 인용 수집
     for (const id of KNOWN_RULE_VERSION_IDS) {
         // 판본의 개념 키별 인용 수집
-        for (const key of CONCEPT_KEYS) found.push(...ruleSet(id)!.cite(key));
+        for (const key of CONCEPT_KEYS) found.push(...ruleSet(id)!.citations(key));
     }
     // 대회요강 대회별 인용 수집
     for (const competition of ["K리그1", "K리그2"]) {
@@ -19,7 +19,7 @@ const shipped = (): RuleCitation[] => {
             // 대회요강 묶음 읽음
             const book = competitionRules(competition, season)!;
             // 묶음의 개념 키별 인용 수집
-            for (const key of CONCEPT_KEYS) found.push(...book.cite(key));
+            for (const key of CONCEPT_KEYS) found.push(...book.citations(key));
         }
     }
     // 수집한 인용 목록 반환
@@ -54,12 +54,12 @@ describe("clause", () => {
         ["IFAB", "VAR", "1.10", "IFAB VAR 1.10"],
         ["IFAB", "VAR", "2.c", "IFAB VAR 2.c"],
         ["IFAB", "Glossary", "Holding offence", "IFAB Glossary · Holding offence"]
-    ] as const)("formats %s %s %s as %s", (authority, law, section, label) => {
+    ] as const)("clause text %s %s %s %s", (authority, law, section, label) => {
         // 기관과 조항 번호의 사람이 읽는 표기 일치 확인
         expect(clause({ authority, law, section })).toBe(label);
     });
 
-    it("shows an unrecognized clause shape exactly as recorded", () => {
+    it("unrecognized clause verbatim", () => {
         // 번호가 아닌 대회요강 항의 기록 그대로 표기 확인
         expect(clause({ authority: "KLEAGUE", law: "25", section: "부칙" })).toBe(
             "KLEAGUE 25 부칙"
@@ -84,7 +84,7 @@ describe("clause", () => {
         ["VAR", "Introduction 2", "IFAB VAR Introduction 2"],
         ["VAR", "1.1.1", "IFAB VAR 1.1.1"]
     ] as const)(
-        "shows the IFAB clause %s %s outside the four shapes as recorded",
+        "other IFAB clause %s %s",
         (law, section, label) => {
             // 네 형태 밖 경기규칙 조항의 기록 그대로 표기 확인
             expect(clause({ authority: "IFAB", law, section })).toBe(label);
@@ -93,7 +93,7 @@ describe("clause", () => {
         }
     );
 
-    it("recognizes the shape of every shipped citation", () => {
+    it("shipped citation shapes", () => {
         // 수집한 인용 목록 준비
         const citations = shipped();
         // 두 기관의 자료가 모두 수집됨 확인
@@ -118,7 +118,7 @@ describe("clause", () => {
         }
     });
 
-    it("gives different clauses different labels", () => {
+    it("distinct clause labels", () => {
         // 표기별 조항 키 보관 공간 생성
         const owners = new Map<string, Set<string>>();
         // 인용별 순회
@@ -136,12 +136,12 @@ describe("clause", () => {
 });
 
 describe("unassessed", () => {
-    it("explains exactly the questions the engine can leave unassessed", () => {
+    it("unassessed question dictionary", () => {
         // 사전 키와 엔진이 보고하는 질문 코드의 일치 확인
         expect(Object.keys(unassessed).sort()).toEqual([...VAR_SCOPE_NOT_ASSESSED].sort());
     });
 
-    it("gives each question its own name and reason", () => {
+    it("distinct question names reasons", () => {
         // 질문별 설명 목록 준비
         const items = Object.values(unassessed);
         // 설명별 순회
@@ -157,14 +157,14 @@ describe("unassessed", () => {
         expect(new Set(items.map((item) => item.reason)).size).toBe(items.length);
     });
 
-    it("states that the edition is never inferred from the upload date", () => {
+    it("upload date non-inference notice", () => {
         // 판본 질문의 사유에 업로드 날짜로 추정하지 않는 원칙의 명시 확인
         expect(unassessed.IFAB_EDITION_ADOPTION.reason).toMatch(/업로드 날짜로 추정하지/);
     });
 });
 
 describe("question", () => {
-    it("returns the dictionary entry for every known question", () => {
+    it("known question entries", () => {
         // 질문 코드별 순회
         for (const code of VAR_SCOPE_NOT_ASSESSED) {
             // 사전 항목과 같은 설명 반환 확인
@@ -173,7 +173,7 @@ describe("question", () => {
     });
 
     it.each(["FUTURE_QUESTION", "constructor", "toString", "__proto__"])(
-        "falls back to the general entry for %s",
+        "general fallback %s",
         (code) => {
             // 사전 밖 식별자와 상속 속성 이름의 일반 이름과 사유 반환 확인
             expect(question(code)).toEqual({
@@ -183,7 +183,7 @@ describe("question", () => {
         }
     );
 
-    it("keeps the general entry apart from every known question", () => {
+    it("distinct general fallback", () => {
         // 일반 항목 준비
         const general = question("FUTURE_QUESTION");
         // 질문별 설명 순회
@@ -197,7 +197,7 @@ describe("question", () => {
 });
 
 describe("names", () => {
-    it("joins question names once in order without internal codes", () => {
+    it("ordered unique question names", () => {
         // 알려진 질문과 사전 밖 질문 두 건의 이름 문구 준비
         const line = names([
             "FOUL_DECISION",
@@ -213,14 +213,14 @@ describe("names", () => {
 });
 
 describe("delegationNote", () => {
-    it("states that the delegating clause names no edition", () => {
+    it("editionless delegation note", () => {
         // 위임 조항 안내 문구에 판본 미지정 사실의 명시 확인
         expect(delegationNote).toMatch(/판본은 지정하지 않습니다/);
     });
 });
 
 describe("copy", () => {
-    it("never asks the user to supply or confirm anything", () => {
+    it("zero user prompt copy", () => {
         // 일반 항목 준비
         const general = question("FUTURE_QUESTION");
         // 질문별 이름과 사유 및 일반 항목과 위임 안내 문구 수집

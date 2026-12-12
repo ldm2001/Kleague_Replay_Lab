@@ -53,7 +53,7 @@ class ContactObservation:
 
 # 원심 판정 관측의 필드와 동작을 묶을 자료형 선언
 @dataclass(frozen=True, slots=True)
-class OriginalDecisionObservation:
+class DecisionObservation:
     # 승인된 신호 의미 생성기의 선언값 공급 없음
     phase: DecisionPhase = DecisionPhase.UNKNOWN
     # 값을 아직 없는 상태로 초기화
@@ -62,7 +62,7 @@ class OriginalDecisionObservation:
     independent_evidence_ids: tuple[str, ...] = ()
 
     # 관측 값을 저장 계약에 맞는 직렬화 레코드로 변환
-    def as_record(self) -> dict[str, Any]:
+    def record(self) -> dict[str, Any]:
         # 필드별로 묶은 기록 반환
         return {
             # 단계 필드 기록
@@ -83,7 +83,7 @@ class RestartObservation:
     kind: str | None = None
 
     # 관측 값을 저장 계약에 맞는 직렬화 레코드로 변환
-    def as_record(self) -> dict[str, Any]:
+    def record(self) -> dict[str, Any]:
         # 필드별로 묶은 기록 반환
         return {"state": self.state, "kind": self.kind}
 
@@ -161,7 +161,7 @@ class InteractionTracker:
         self._active: dict[tuple[str, str], dict[str, Any]] = {}
 
     # 현재 표본을 기존 연속 관측과 연결해 추적 상태를 갱신
-    def update(
+    def interactions(
         self, frame: RecordedFrame, roles: tuple[RoleHypothesis, ...]
     ) -> tuple[dict[str, Any], ...]:
         # 입력 검사가 실패해도 기존 시간축 상태가 바뀌지 않도록 사본에서 진행
@@ -284,7 +284,7 @@ class InteractionTracker:
                 # 방법 필드 기록
                 "method": "tracked-player-image-proximity-v1",
                 # 마지막 프레임 필드 기록
-                "lastFrame": frame.sample.as_record(),
+                "lastFrame": frame.sample.record(),
                 # 사유 목록 필드 기록
                 "reasons": ["BOX_PROXIMITY_NOT_CONTACT", "TRACK_FRAGMENT_NOT_VERIFIED_IDENTITY"],
             }
@@ -329,7 +329,7 @@ class IncidentLinker:
         self._recent: dict[str, dict[str, Any]] = {}
 
     # 현재 표본을 기존 연속 관측과 연결해 추적 상태를 갱신
-    def update(
+    def links(
         self,
         frame: RecordedFrame,
         interactions: tuple[dict[str, Any], ...],
@@ -358,7 +358,7 @@ class IncidentLinker:
             item.track_id: item for item in frame.detections if item.track_id is not None
         }
         # 현재 시간에 기록 시간 처리 결과 저장
-        current_time = recordTime(frame.sample.as_record())
+        current_time = recordTime(frame.sample.record())
         # 연결 시간 한도 안에 있고 두 행위자의 추적이 현재도 있는 사건 후보만 보존
         recent = {
             key: value
@@ -371,7 +371,7 @@ class IncidentLinker:
         # 상호작용 목록에서 항목을 하나씩 읽음
         for item in interactions:
             # 관측 프레임 불일치를 감지해 잘못된 입력의 후속 사용 차단
-            if item.get("lastFrame") != frame.sample.as_record():
+            if item.get("lastFrame") != frame.sample.record():
                 # 관측 프레임 불일치 오류 알림
                 raise ValueError("OBSERVATION_FRAME_MISMATCH")
             # 항목의 연속 구간 식별자 및 연속 구간 식별자의 일치 조건 및 항목의 종료 밀리초 및 밀리초의 일치 조건 확인
@@ -387,7 +387,7 @@ class IncidentLinker:
         # 심판 후보 목록에서 심판 후보를 하나씩 읽음
         for official in officials:
             # 관측 프레임 불일치를 감지해 잘못된 입력의 후속 사용 차단
-            if official.get("lastFrame") != frame.sample.as_record():
+            if official.get("lastFrame") != frame.sample.record():
                 # 관측 프레임 불일치 오류 알림
                 raise ValueError("OBSERVATION_FRAME_MISMATCH")
             # 연속 구간 식별자의 키에 해당하는 값 및 연속 구간 식별자의 불일치 조건 또는 시각 밀리초의 키에 해당하는 값 및 밀리초의 불일치 조건 또는 연속 지지 조건 충족의 키에 해당하는 값 및 참의 다른 객체 조건 확인
@@ -483,9 +483,9 @@ class IncidentLinker:
                     # 접촉 필드 기록
                     "contact": ContactObservation().state,
                     # 선언된 원심의 확인 상태 필드 기록
-                    "originalDecision": OriginalDecisionObservation().as_record(),
+                    "originalDecision": DecisionObservation().record(),
                     # 재개 필드 기록
-                    "restart": RestartObservation().as_record(),
+                    "restart": RestartObservation().record(),
                     # 사유 목록 필드 기록
                     "reasons": reasons,
                     # 관측 결과를 규정 판단에 사용할 승인된 사실로 승격하지 않도록 상태 기록

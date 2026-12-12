@@ -4,8 +4,13 @@ from pathlib import Path
 from typing import Callable, Mapping
 from .application.pipeline import pipeline
 from .application.ports import PipelinePorts
-from .domain.models import AV_OBSERVER_PIPELINE_VERSION, LOCAL_OBSERVER_PIPELINE_VERSION
-from .infrastructure.probe import probe
+from .domain.models import (
+    AV_OBSERVER_PIPELINE_VERSION,
+    FAST_CUES_PIPELINE_VERSION,
+    LOCAL_OBSERVER_PIPELINE_VERSION,
+    PipelineResult,
+)
+from .infrastructure.probe import videoMeta
 
 
 class JobError(ValueError):
@@ -30,6 +35,27 @@ def operating(*, progress=None, check_cancelled=None) -> PipelinePorts:
     from .infrastructure.ports import operating as factory
     # 기존 운영 조립 함수의 진행과 취소 계약 보존
     return factory(progress=progress, check_cancelled=check_cancelled)
+
+# 1단계 빠른 시각 단서 분석 포트 지연 적재와 조립
+def fastCues(*, progress=None, check_cancelled=None) -> PipelinePorts:
+    # 검증 경로의 영상 처리 의존성 적재를 막는 지연 가져오기
+    from .infrastructure.ports import fastCues as factory
+    # 1단계 빠른 시각 단서 조립 함수 호출 반환
+    return factory(progress=progress, check_cancelled=check_cancelled)
+
+# 2단계 보강 파이프라인 지연 적재와 실행
+def enrichment(
+    source: Path,
+    output: Path,
+    context: Mapping[str, object],
+    *,
+    progress: Callable[[str, int, str], None] | None = None,
+    check_cancelled: Callable[[], None] | None = None,
+) -> PipelineResult:
+    # 검증 경로의 모델 의존성 적재를 막는 지연 가져오기
+    from .infrastructure.enrich import enrichment as enricher
+    # 1단계 문맥 기반 2단계 보강 실행 결과 반환
+    return enricher(source, output, context, progress=progress, check_cancelled=check_cancelled)
 
 # 문자열 입력 확인
 def text(value: object) -> str:
@@ -58,7 +84,7 @@ def job(
     # 영상 검증 작업 분기
     if job_type == "VALIDATE_VIDEO":
         # 영상 메타데이터 조회
-        metadata = probe(source)
+        metadata = videoMeta(source)
         # 검증 결과 반환
         return JobResult(
             job_id=job_id,
@@ -79,22 +105,34 @@ def job(
     if job_type == "ANALYZE_VIDEO":
         # 출력 경로 확인
         output = Path(text(value.get("output_path"))).expanduser()
+        # 단계적 보강 모드 여부 확인
+        progressive = ports is None and value.get("progressive") is True
         # 사용할 영상 처리 기능 묶음 선택
         selected_ports = (
             ports
             if ports is not None
-            else operating(progress=progress, check_cancelled=check_cancelled)
-        )
-        # 운영 기본값은 음향 결합 판본으로 두고 주입된 관측기 계약에 맞춰 선택
-        version = (
-            AV_OBSERVER_PIPELINE_VERSION
-            if ports is None
             else (
-                getattr(
-                    selected_ports.perception, "pipeline_version", LOCAL_OBSERVER_PIPELINE_VERSION
+                fastCues(progress=progress, check_cancelled=check_cancelled)
+                if progressive
+                else operating(progress=progress, check_cancelled=check_cancelled)
+            )
+        )
+        # 단계적 1단계는 빠른 큐 판본을 사용하고 기존 운영 기본값은 음향 결합 판본 유지
+        version = (
+            FAST_CUES_PIPELINE_VERSION
+            if progressive
+            else (
+                AV_OBSERVER_PIPELINE_VERSION
+                if ports is None
+                else (
+                    getattr(
+                        selected_ports.perception,
+                        "pipeline_version",
+                        LOCAL_OBSERVER_PIPELINE_VERSION,
+                    )
+                    if selected_ports.perception is not None
+                    else "video-baseline-v1"
                 )
-                if selected_ports.perception is not None
-                else "video-baseline-v1"
             )
         )
         # 선택한 처리기와 판본으로 원본 영상 분석 실행
@@ -114,5 +152,30 @@ def job(
             },
         )
 
-    # 영상 검증과 분석 이외의 작업 종류 거부
+    # 2단계 백그라운드 모델·음향 보강 작업 분기
+    if job_type == "ENRICH_PERCEPTION":
+        # 출력 경로 확인
+        output = Path(text(value.get("output_path"))).expanduser()
+        # 1단계 샷·후보·증거 문맥 확인
+        context = value.get("enrichment_context")
+        if not isinstance(context, Mapping):
+            raise JobError("job-enrichment-context-invalid")
+        # 1단계 스캔 결과를 재사용해 승인 모델·음향 관측 실행
+        result = enrichment(
+            source, output, context, progress=progress, check_cancelled=check_cancelled
+        )
+        # 보강 결과 반환
+        return JobResult(
+            job_id=job_id,
+            job_type=job_type,
+            status="SUCCEEDED",
+            payload={
+                "kind": "ANALYZED",
+                "report_path": str(result.report_path),
+                "candidate_count": len(result.candidates),
+                "evidence_count": len(result.evidence),
+            },
+        )
+
+    # 영상 검증과 분석 및 보강 이외의 작업 종류 거부
     raise JobError("job-type-unsupported")

@@ -22,7 +22,7 @@ class RoleModel(Protocol):
     # 출처 정보를 보관할 자료형 선언
     provenance: dict[str, Any]
     # 마지막 좌표 변환을 보관할 자료형 선언
-    last_transform: dict[str, Any] | None
+    transform: dict[str, Any] | None
 
     # 고정된 로컬 모델로 현재 삼원색 표본의 관측을 추론
     def predict(self, rgb: np.ndarray) -> tuple[RoleDetection, ...]: ...

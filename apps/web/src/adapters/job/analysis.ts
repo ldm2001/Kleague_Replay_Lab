@@ -2,7 +2,7 @@
 import { sql } from "drizzle-orm";
 // 분석 결과 자료와 결과 제출 계약 및 자동 평가 묶음의 원본 작업 후보 근거 결합 검사 가져옴
 import {
-    validAutomaticBatch,
+    validBatch,
     type AnalysisPayload,
     type JobResult,
     type JobResultCommand
@@ -27,14 +27,17 @@ import {
     completion,
     evidence,
     MAX_PRIVATE_SUMMARY_BYTES,
-    perceptionRun,
+    candidateMerge,
+    evidenceMerge,
+    perceptionRow,
+    fastCompletion,
     privateIndex,
     shots,
     type Write
 } from "./records";
 
 // 저장 거부 결과를 보존하여 트랜잭션 전체를 되돌리는 오류 정의
-class RejectedAnalysisWrite extends Error {
+class WriteRejection extends Error {
     // 되돌릴 저장 거부 결과 보존
     public constructor(public readonly result: JobResult) {
         // 저장 거부 시 트랜잭션 전체를 되돌릴 오류 내용 초기화
@@ -196,7 +199,7 @@ function preparation(command: JobResultCommand, payload: AnalysisPayload): Prepa
     return { kind: "READY", observation: { perception, verification, summary } };
 }
 
-// 기준 시각에 현재 작업자의 분석 작업 임대가 유효한지 확인
+// 기준 시각에 현재 작업자의 분석 또는 보강 작업 임대가 유효한지 확인
 function validLease(
     target: Target,
     command: JobResultCommand,
@@ -205,7 +208,7 @@ function validLease(
 ): target is LeasedTarget {
     // 작업 종류와 판본 및 임대 소유자와 토큰과 기한의 일치 여부 반환
     return (
-        target.job_type === "ANALYZE_VIDEO" &&
+        (target.job_type === "ANALYZE_VIDEO" || target.job_type === "ENRICH_PERCEPTION") &&
         target.analysis_id !== null &&
         target.job_revision === command.jobRevision &&
         target.lease_owner === command.workerId &&
@@ -217,7 +220,7 @@ function validLease(
 }
 
 // 비공개 색인을 저장할 때 원본 자체의 검증 상태와 기준 시각의 보존 기한 확인
-function validPrivateSource(command: JobResultCommand, target: Target, now: string): boolean {
+function privateSource(command: JobResultCommand, target: Target, now: string): boolean {
     // 색인 저장이 없거나 검증된 원본이 기준 시각에 보존 중인지 반환
     return (
         command.privateIndex?.status !== "INDEXED" ||
@@ -242,8 +245,26 @@ function sameSource(target: LeasedTarget, verification: Verification): boolean {
     );
 }
 
-// 후보와 화면 구간 및 증거 경로의 중복이 없고 증거가 현재 작업 경로와 후보만 참조하는지 확인
-function wellFormed(payload: AnalysisPayload, target: LeasedTarget): boolean {
+// 1단계 재사용 증거 행의 잠금 검증 계약 정의
+type ExistingEvidenceRow = Readonly<{
+    id: string;
+    candidate_index: number;
+    kind: string;
+    object_key: string;
+    content_sha256: string;
+    start_ms: number;
+    end_ms: number;
+}>;
+
+// 후보와 화면 구간 및 증거 경로의 중복이 없고 증거가 현재 작업 또는 검증된 1단계 증거만 참조하는지 확인
+function validStructure(
+    payload: AnalysisPayload,
+    target: LeasedTarget,
+    phase1?: Readonly<{
+        jobId: string;
+        evidenceByKey: ReadonlyMap<string, ExistingEvidenceRow>;
+    }>
+): boolean {
     // 중복 검사와 증거 연결 검증에 사용할 후보 순번 집합 생성
     const candidateIndices = new Set(payload.candidates.map((item) => item.index));
     // 화면 구간 순번의 중복 검사 집합 생성
@@ -254,14 +275,28 @@ function wellFormed(payload: AnalysisPayload, target: LeasedTarget): boolean {
     const objectKeys = new Set(items.map((item) => item.objectKey));
     // 현재 분석과 작업에 허용된 증거 경로 앞부분 생성
     const prefix = `evidence/${target.analysis_id}/${target.id}/`;
-    // 순번과 경로의 중복 부재 및 증거의 현재 작업 경로와 후보 참조 여부 반환
+    const phase1Prefix = phase1
+        ? `evidence/${target.analysis_id}/${phase1.jobId}/`
+        : null;
+    // 순번과 경로의 중복 부재 및 증거의 현재 작업 또는 검증된 1단계 증거 참조 여부 반환
     return (
         candidateIndices.size === payload.candidates.length &&
         shotIndices.size === payload.shots.length &&
         objectKeys.size === items.length &&
-        items.every(
-            (item) => item.objectKey.startsWith(prefix) && candidateIndices.has(item.candidateIndex)
-        )
+        items.every((item) => {
+            if (!candidateIndices.has(item.candidateIndex)) return false;
+            if (item.objectKey.startsWith(prefix)) return true;
+            if (!phase1 || !phase1Prefix || !item.objectKey.startsWith(phase1Prefix)) return false;
+            const reused = phase1.evidenceByKey.get(item.objectKey);
+            return (
+                reused !== undefined &&
+                reused.content_sha256.toLowerCase() === item.contentSha256.toLowerCase() &&
+                reused.candidate_index === item.candidateIndex &&
+                reused.kind === item.kind &&
+                reused.start_ms === item.startMs &&
+                reused.end_ms === item.endMs
+            );
+        })
     );
 }
 
@@ -337,7 +372,7 @@ function validReview(
     // 보존 기한은 생존 조건이 확인했으므로 원본 해시와 자동 평가 계약 및 용량 충족 여부 반환
     return (
         target.source_fingerprint.equals(target.content_sha256) &&
-        validAutomaticBatch(automatic, {
+        validBatch(automatic, {
             // 분석 기록의 식별자
             analysisId: target.analysis_id,
             // 처리 작업의 식별자
@@ -369,7 +404,7 @@ function expiry(target: LeasedTarget, command: JobResultCommand, now: number): J
         return { kind: "INVALID_RESULT", reason: "SOURCE" };
     }
     // 비공개 색인을 저장할 때 검사 시각의 원본 보존 기한 확인
-    if (!validPrivateSource(command, target, new Date(now).toISOString())) {
+    if (!privateSource(command, target, new Date(now).toISOString())) {
         // 보존 기한을 넘긴 원본의 비공개 관측 저장 거부 반환
         return { kind: "INVALID_RESULT", reason: "SOURCE" };
     }
@@ -429,7 +464,7 @@ export async function analysis(
             // 보존 규칙을 벗어난 원본의 결과는 기준선 경로를 포함해 저장 거부
             if (!state?.live) return { kind: "INVALID_RESULT", reason: "SOURCE" };
             // 새 비공개 관측은 원본 자체의 상태와 보존 기한도 확인한 뒤 저장
-            if (!validPrivateSource(command, target, lockedNow)) {
+            if (!privateSource(command, target, lockedNow)) {
                 // 검증 상태나 보존 기한을 벗어난 원본의 비공개 관측 저장 거부 반환
                 return { kind: "INVALID_RESULT", reason: "SOURCE" };
             }
@@ -438,8 +473,66 @@ export async function analysis(
                 // 검증한 원본과 저장된 분석 원본이 다른 결과 거부 반환
                 return { kind: "INVALID_RESULT", reason: "SOURCE" };
             }
+            // 2단계 보강 작업이면 성공한 1단계 작업과 실존 후보·증거 행을 공유 잠금으로 대조
+            let phase1Context:
+                | {
+                      jobId: string;
+                      candidateIds: Map<number, string>;
+                      evidenceByKey: Map<string, ExistingEvidenceRow>;
+                  }
+                | undefined;
+            if (target.job_type === "ENRICH_PERCEPTION") {
+                // 2단계 보강 작업은 승인 모델 관측 결과만 접수 허용
+                if (!observation) return { kind: "INVALID_RESULT", reason: "CONTEXT" };
+                const phase1Rows = await transaction.execute(sql`
+                    select id
+                    from processing_jobs
+                    where analysis_id = ${target.analysis_id}
+                      and job_type = 'ANALYZE_VIDEO'
+                      and status = 'SUCCEEDED'
+                    order by updated_at desc, id desc
+                    limit 1
+                    for share
+                  `);
+                const [phase1Job] = phase1Rows as unknown as Array<{ id: string }>;
+                if (!phase1Job) return { kind: "INVALID_RESULT", reason: "CONTEXT" };
+                const existingCandidates = await transaction.execute(sql`
+                    select id, candidate_index
+                    from incident_candidates
+                    where analysis_id = ${target.analysis_id}
+                    for share
+                  `);
+                const existingEvidence = await transaction.execute(sql`
+                    select asset.id, candidate.candidate_index, asset.kind::text as kind,
+                           asset.object_key, encode(asset.content_sha256, 'hex') as content_sha256,
+                           asset.start_ms, asset.end_ms
+                    from evidence_assets as asset
+                    join incident_candidates as candidate on candidate.id = asset.incident_candidate_id
+                    where asset.analysis_id = ${target.analysis_id}
+                      and asset.object_deleted_at is null
+                    for share of asset, candidate
+                  `);
+                const candidateIds = new Map<number, string>();
+                for (const row of existingCandidates as unknown as Array<{
+                    id: string;
+                    candidate_index: number;
+                }>) {
+                    candidateIds.set(row.candidate_index, row.id);
+                }
+                const evidenceByKey = new Map<string, ExistingEvidenceRow>();
+                for (const row of existingEvidence as unknown as ExistingEvidenceRow[]) {
+                    evidenceByKey.set(row.object_key, row);
+                }
+                phase1Context = {
+                    jobId: phase1Job.id,
+                    candidateIds,
+                    evidenceByKey
+                };
+            }
             // 후보와 화면 구간 및 증거의 중복과 다른 작업 증거 참조 차단
-            if (!wellFormed(payload, target)) return { kind: "INVALID_RESULT", reason: "CONTEXT" };
+            if (!validStructure(payload, target, phase1Context)) {
+                return { kind: "INVALID_RESULT", reason: "CONTEXT" };
+            }
             // 자동 평가가 포함된 경우 현재 경기 규정 문맥 조회
             const rule = automatic ? await ruleContext(transaction, target) : null;
             // 자동 평가가 포함된 경우 고정 모델 출처와 평가 계약 및 용량 재검사
@@ -457,39 +550,58 @@ export async function analysis(
             const savedAt = writeAt === undefined ? lockedNow : new Date(writeAt).toISOString();
             // 같은 트랜잭션과 작업 행 및 저장 시각을 공유하는 쓰기 문맥 생성
             const write: Write = { transaction, target, payload, savedAt };
-            // 원본 시간축에 연결한 화면 구간 저장
-            await shots(write);
-            // 원시 관측과 인식 사건을 구분한 후보 장면 저장
-            await candidates(write);
-            // 후보별 증거 자산 저장과 제출 순번별 저장 식별자 연결
-            const bindings = await evidence(write);
+            let bindings;
+            if (phase1Context) {
+                // 2단계 보강은 1단계 샷·후보·증거 식별자를 훼손하지 않고 비파괴 병합
+                await candidateMerge(write, phase1Context.candidateIds);
+                const reusedIds = new Map<string, string>();
+                for (const [key, row] of phase1Context.evidenceByKey.entries()) {
+                    reusedIds.set(key, row.id);
+                }
+                bindings = await evidenceMerge(write, reusedIds);
+            } else {
+                // 원본 시간축에 연결한 화면 구간 저장
+                await shots(write);
+                // 원시 관측과 인식 사건을 구분한 후보 장면 저장
+                await candidates(write);
+                // 후보별 증거 자산 저장과 제출 순번별 저장 식별자 연결
+                bindings = await evidence(write);
+            }
             // 증거가 참조한 후보가 없으면 전체 저장 취소
             if (!bindings) {
                 // 잘못된 후보 증거 연결을 오류로 전달하여 트랜잭션 되돌림
-                throw new RejectedAnalysisWrite({ kind: "INVALID_RESULT", reason: "CONTEXT" });
+                throw new WriteRejection({ kind: "INVALID_RESULT", reason: "CONTEXT" });
             }
             // 자동 평가가 있는 경우 증거 연결과 함께 보존
             if (automatic) await automaticReview(write, automatic, bindings);
             // 관측과 서버 검증이 함께 있는 경우 비공개 실행 이력 보존
             if (observation) {
-                await perceptionRun(write, observation.perception, observation.summary);
+                await perceptionRow(write, observation.perception, observation.summary);
             }
             // 기존 결과와 같은 트랜잭션에서 일반 관측과 유형별 사건을 비공개 저장
             if (command.privateIndex) {
                 await privateIndex(write, command.privateIndex, observation?.perception);
             }
-            // 분석 완료와 작업 성공 및 완료 이벤트 기록
-            await completion(write);
+            // 1단계 빠른 큐 결과는 CANDIDATES_READY 공개와 2단계 보강 큐 등록으로 마감
+            if (
+                target.job_type === "ANALYZE_VIDEO" &&
+                payload.pipelineVersion === "video-cues-fast-v1"
+            ) {
+                await fastCompletion(write);
+            } else {
+                // 분석 완료와 작업 성공 및 완료 이벤트 기록
+                await completion(write);
+            }
             // 완료와 이벤트 저장을 포함한 모든 쓰기 이후의 실제 시각으로 기한 재검사
             const after = clocked ? expiry(target, command, wallClock().getTime()) : null;
             // 모든 쓰기 후 기한이 만료되었으면 전체 트랜잭션 취소
-            if (after) throw new RejectedAnalysisWrite(after);
+            if (after) throw new WriteRejection(after);
             // 모든 검증과 저장을 통과한 접수 결과 반환
             return { kind: "ACCEPTED" };
         })
         .catch((error: unknown) => {
             // 의도된 저장 거부 오류는 보존한 실패 결과로 변환
-            if (error instanceof RejectedAnalysisWrite) return error.result;
+            if (error instanceof WriteRejection) return error.result;
             // 예상하지 못한 저장 오류를 상위 호출로 전달
             throw error;
         });

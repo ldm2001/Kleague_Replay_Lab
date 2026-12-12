@@ -40,7 +40,7 @@ def timeline(source: Path) -> tuple[Fraction, tuple[Fraction, ...]]:
     return origin, tuple(item["pts"] * scale for item in data["frames"])
 
 # 독립 프레임 시각과 실제 저장 화면이 같은 단일 시점으로 기록되는지 확인
-def test_evidence_uses_actual_decoded_pts(tmp_path):
+def test_evidence_pts(tmp_path):
     source = tmp_path / "synthetic.mp4"
     fixture(source)
     origin, timestamps = timeline(source)
@@ -64,7 +64,7 @@ def test_evidence_uses_actual_decoded_pts(tmp_path):
     (0, True, 255, 600),
     (5.3, True, 255, 600),
 ])
-def test_frame_preserves_source_timeline(tmp_path, offset, variable, requested, expected):
+def test_frame_timeline(tmp_path, offset, variable, requested, expected):
     original = tmp_path / "original.mp4"
     source = tmp_path / "source.mkv"
     destination = tmp_path / "frame.jpg"
@@ -93,7 +93,7 @@ def test_frame_preserves_source_timeline(tmp_path, offset, variable, requested, 
 
 # 디코더 결과가 없거나 정수가 아닌 경우 요청 시각으로 대체하지 않는지 확인
 @pytest.mark.parametrize("actual", [None, True, False, 155.0, "155", Mock()])
-def test_evidence_rejects_invalid_frame_timestamp(tmp_path, monkeypatch, actual):
+def test_invalid_timestamp(tmp_path, monkeypatch, actual):
     source = tmp_path / "source.mp4"
     candidate = Candidate(0, "OTHER", 0, 500, 155, 0.5, "MEDIUM", (), (0,))
     metadata = VideoMetadata(source, 1000, 64, 64, 10.0, 10, "test")
@@ -110,7 +110,7 @@ def test_evidence_rejects_invalid_frame_timestamp(tmp_path, monkeypatch, actual)
     (1100, 0, 1200, 1000),
     (154, 0, 500, 1000),
 ])
-def test_evidence_rejects_out_of_bounds_pts(tmp_path, monkeypatch, actual, start, end, duration):
+def test_pts_bounds(tmp_path, monkeypatch, actual, start, end, duration):
     source = tmp_path / "source.mp4"
     candidate = Candidate(0, "OTHER", start, end, 155, 0.5, "MEDIUM", (), (0,))
     metadata = VideoMetadata(source, duration, 64, 64, 10.0, 10, "test")
@@ -124,7 +124,7 @@ def test_evidence_rejects_out_of_bounds_pts(tmp_path, monkeypatch, actual, start
     (0, 200, 155, 200),
     (200, 500, 200, 500),
 ])
-def test_evidence_accepts_inclusive_integer_bounds(
+def test_inclusive_bounds(
     tmp_path, monkeypatch, start, end, anchor, duration
 ):
     source = tmp_path / "source.mp4"
@@ -139,7 +139,7 @@ def test_evidence_accepts_inclusive_integer_bounds(
 
 # 원본 PTS와 밝기 표식이 긴 탐색 뒤에도 일치하는지 확인
 @pytest.mark.parametrize("offset", [0, 5.3])
-def test_frame_seek_keeps_actual_pts_with_b_frames(tmp_path, offset):
+def test_bframe_pts(tmp_path, offset):
     original = tmp_path / "original.mp4"
     source = tmp_path / "source.mkv"
     destination = tmp_path / "frame.jpg"
@@ -183,7 +183,7 @@ def setup(monkeypatch, *, details=None, output_log=None, content=True, code=0):
     calls = []
 
     # 실제 JPEG 저장과 외부 디코더 결과 반환
-    def process(command, **options):
+    def decoderStub(command, **options):
         calls.append((command, options))
         if isinstance(content, bytes):
             Path(command[-1]).write_bytes(content)
@@ -193,11 +193,11 @@ def setup(monkeypatch, *, details=None, output_log=None, content=True, code=0):
             command, code, "", log() if output_log is None else output_log
         )
 
-    monkeypatch.setattr(decoder.subprocess, "run", process)
+    monkeypatch.setattr(decoder.subprocess, "run", decoderStub)
     return calls
 
 # 첫 실제 영상 선택과 안전한 단일 프레임 디코딩 인자 확인
-def test_frame_selects_video_and_binds_timestamp_to_decoder(tmp_path, monkeypatch):
+def test_decoder_binding(tmp_path, monkeypatch):
     calls = setup(monkeypatch, details=[
         {"index": 0, "codec_type": "audio"},
         {"index": 1, "codec_type": "video", "disposition": {"attached_pic": 1}},
@@ -234,7 +234,7 @@ def test_frame_selects_video_and_binds_timestamp_to_decoder(tmp_path, monkeypatc
     ("time_base", None), ("time_base", "0/1"), ("time_base", "1/0"),
     ("time_base", "nan"), ("time_base", "-1/1000"), ("time_base", True),
 ])
-def test_frame_rejects_unknown_origin(tmp_path, monkeypatch, field, value):
+def test_unknown_origin(tmp_path, monkeypatch, field, value):
     details = stream()
     if value is None:
         del details[field]
@@ -248,7 +248,7 @@ def test_frame_rejects_unknown_origin(tmp_path, monkeypatch, field, value):
     assert calls == []
 
 # 화면 표지뿐인 원본에서 실제 영상이 없음을 확인
-def test_frame_rejects_cover_only_stream(tmp_path, monkeypatch):
+def test_cover_stream(tmp_path, monkeypatch):
     calls = setup(monkeypatch, details=[{
         "index": 0, "codec_type": "video", "disposition": {"attached_pic": 1},
     }])
@@ -263,7 +263,7 @@ def test_frame_rejects_cover_only_stream(tmp_path, monkeypatch):
     log().splitlines()[0], log().splitlines()[1], log() + log(),
     log().replace("pts: 5500", "pts: 5500.5"),
 ])
-def test_frame_rejects_missing_or_ambiguous_decoder_pts(tmp_path, monkeypatch, output_log):
+def test_ambiguous_pts(tmp_path, monkeypatch, output_log):
     setup(monkeypatch, output_log=output_log)
     destination = tmp_path / "frame.jpg"
     destination.write_bytes(b"existing evidence")
@@ -275,19 +275,19 @@ def test_frame_rejects_missing_or_ambiguous_decoder_pts(tmp_path, monkeypatch, o
     assert not list(tmp_path.glob(".frame-*"))
 
 # 밀리초 반올림으로 요청 이전 PTS를 정당화하지 않는지 확인
-def test_frame_rejects_pts_before_request_before_rounding(tmp_path, monkeypatch):
+def test_early_pts(tmp_path, monkeypatch):
     setup(monkeypatch, output_log=log("54549", "1/10000"))
     with pytest.raises(RuntimeError, match="frame-timestamp-out-of-bounds"):
         frame(tmp_path / "source.mp4", tmp_path / "frame.jpg", 155)
 
 # 시간 단위가 바뀌거나 원점이 커도 유리수 차이로 시각을 계산하는지 확인
-def test_frame_uses_exact_origin_and_decoder_timebase(tmp_path, monkeypatch):
+def test_exact_timebase(tmp_path, monkeypatch):
     details = {**stream(), "start_pts": 9007199254740993, "time_base": "1/90000"}
     setup(monkeypatch, details=[details], output_log=log("18014398509517986", "1/180000"))
     assert frame(tmp_path / "source.mp4", tmp_path / "frame.jpg", 155) == 200
 
 # 영상 탐색 없이 영이 아닌 음수 원점을 정확히 정규화하는지 확인
-def test_frame_accepts_negative_origin(tmp_path, monkeypatch):
+def test_negative_origin(tmp_path, monkeypatch):
     setup(monkeypatch, details=[{**stream(), "start_pts": -5300}], output_log=log("-5100"))
     assert frame(tmp_path / "source.mp4", tmp_path / "frame.jpg", 155) == 200
 
@@ -300,7 +300,7 @@ def test_frame_accepts_negative_origin(tmp_path, monkeypatch):
     (0, log(), b"not jpeg", "frame-write-failed"),
     (0, log(), b"\xff\xd8broken jpeg", "frame-write-failed"),
 ])
-def test_frame_rejects_failed_output(tmp_path, monkeypatch, code, output_log, content, error):
+def test_invalid_output(tmp_path, monkeypatch, code, output_log, content, error):
     setup(monkeypatch, output_log=output_log, content=content, code=code)
     destination = tmp_path / "frame.jpg"
     destination.write_bytes(b"existing evidence")
@@ -313,12 +313,12 @@ def test_frame_rejects_failed_output(tmp_path, monkeypatch, code, output_log, co
     assert not list(tmp_path.glob(".frame-*"))
 
 # 표지 속성이 비어 있는 실제 영상 스트림 선택 확인
-def test_frame_accepts_video_without_disposition(tmp_path, monkeypatch):
+def test_empty_disposition(tmp_path, monkeypatch):
     setup(monkeypatch, details=[{**stream(), "disposition": None}])
     assert frame(tmp_path / "source.mp4", tmp_path / "frame.jpg", 155) == 200
 
 # 마지막 프레임 이후 요청에 기존 파일을 성공 산출물로 재사용하지 않는지 확인
-def test_frame_rejects_request_after_last_decoded_frame(tmp_path):
+def test_tail_timestamp(tmp_path):
     source = tmp_path / "source.mp4"
     destination = tmp_path / "frame.jpg"
     fixture(source)
@@ -333,14 +333,14 @@ def test_frame_rejects_request_after_last_decoded_frame(tmp_path):
 
 # 음수가 아닌 정수 이외의 요청을 디코더 실행 전에 거부하는지 확인
 @pytest.mark.parametrize("requested", [None, True, -1, 155.0, "155"])
-def test_frame_rejects_invalid_request(tmp_path, monkeypatch, requested):
+def test_invalid_frame_ts(tmp_path, monkeypatch, requested):
     calls = setup(monkeypatch)
     with pytest.raises(ValueError, match="frame-request-invalid"):
         frame(tmp_path / "source.mp4", tmp_path / "frame.jpg", requested)
     assert calls == []
 
 # 디코더 시간 초과 시 부분 파일 정리와 기존 증거 보존 확인
-def test_frame_timeout_is_bounded_and_preserves_destination(tmp_path, monkeypatch):
+def test_frame_timeout(tmp_path, monkeypatch):
     setup(monkeypatch)
     destination = tmp_path / "frame.jpg"
     destination.write_bytes(b"existing evidence")

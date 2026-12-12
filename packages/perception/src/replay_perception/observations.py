@@ -118,7 +118,7 @@ class RoleDetection:
         object.__setattr__(self, "score", score(self.score, "ROLE_SCORE_INVALID"))
 
     # 관측 값을 저장 계약에 맞는 직렬화 레코드로 변환
-    def as_record(self) -> dict[str, Any]:
+    def record(self) -> dict[str, Any]:
         # 필드별로 묶은 기록 반환
         return {
             # 역할 검출 식별자 필드 기록
@@ -181,7 +181,7 @@ class RoleHypothesis:
         object.__setattr__(self, "iou", score(self.iou, "ROLE_IOU_INVALID"))
 
     # 관측 값을 저장 계약에 맞는 직렬화 레코드로 변환
-    def as_record(self) -> dict[str, Any]:
+    def record(self) -> dict[str, Any]:
         # 필드별로 묶은 기록 반환
         return {
             # 검출 식별자 필드 기록
@@ -231,7 +231,7 @@ class Keypoint:
             object.__setattr__(self, field, number(getattr(self, field), "KEYPOINT_VALUE_INVALID"))
 
     # 관측 값을 저장 계약에 맞는 직렬화 레코드로 변환
-    def as_record(self) -> dict[str, Any]:
+    def record(self) -> dict[str, Any]:
         # 필드별로 묶은 기록 반환
         return {
             # 순번 필드 기록
@@ -309,7 +309,7 @@ class PoseObservation:
         object.__setattr__(self, "source_to_input", matrix)
 
     # 관측 값을 저장 계약에 맞는 직렬화 레코드로 변환
-    def as_record(self) -> dict[str, Any]:
+    def record(self) -> dict[str, Any]:
         # 필드별로 묶은 기록 반환
         return {
             # 검출 식별자 필드 기록
@@ -317,7 +317,7 @@ class PoseObservation:
             # 원본 상자 필드 기록
             "sourceBox": list(self.source_box),
             # 관절점 목록 필드 기록
-            "keypoints": [point.as_record() for point in self.keypoints],
+            "keypoints": [point.record() for point in self.keypoints],
             # 원본 좌표에서 입력 좌표로 옮길 행렬 필드 기록
             "sourceToInput": [list(row) for row in self.source_to_input],
             # 입력 크기 필드 기록

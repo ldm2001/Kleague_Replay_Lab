@@ -22,7 +22,7 @@ export type JobApiDependencies = Readonly<{
     // 작업자 요청 인증에 사용하는 비밀 값
     key: string;
     // 작업 선점과 원본 접근 권한 발급
-    claim: (input: ClaimInput) => Promise<ClaimResult>;
+    lease: (input: ClaimInput) => Promise<ClaimResult>;
     // 현재 작업 임대의 진행 상태 갱신
     progress: (input: ProgressInput) => Promise<ProgressResult>;
     // 해당 단계의 처리 결과
@@ -279,7 +279,7 @@ const evidenceStatus = (value: EvidenceResult): number => {
 };
 
 // 작업 선점 요청
-export const claim = async (
+export const jobLease = async (
     request: Request,
     dependencies: JobApiDependencies
 ): Promise<Response> => {
@@ -299,7 +299,7 @@ export const claim = async (
     }
 
     // 작업 선점 유스케이스 호출
-    const result = await dependencies.claim(input);
+    const result = await dependencies.lease(input);
     // 입력 오류 응답
     if (result && "kind" in result && result.kind === "INVALID_INPUT") {
         // 작업 선점 입력 오류를 잘못된 요청 응답으로 반환

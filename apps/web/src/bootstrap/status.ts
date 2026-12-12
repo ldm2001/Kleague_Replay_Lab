@@ -21,11 +21,11 @@ export const mediaStatus = (): StatusApiDependencies => {
     // 상태 저장소 생성
     const repository = statusStore(database);
     // 세션 조회 유스케이스 생성
-    const resolve = record({ clock, hasher: hash(), repository: sessions });
+    const lookup = record({ clock, hasher: hash(), repository: sessions });
     // 상태 의존성 저장
     cached = {
         // 접근 토큰에서 세션 기록을 찾는 기능
-        resolve,
+        lookup,
         // 처리 상태 또는 요청 응답 상태
         status: status({ clock, repository }),
         // 현재 세션의 최근 업로드 조회 기능

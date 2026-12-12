@@ -3,9 +3,9 @@ import type { EvaluationResult, PushFacts, RuleCitation, RuleSet } from "@replay
 // 판정 기준별 설명 가져오기
 import { pushAccounts } from "../../interpreter/accounts";
 // 사실 내용 해시 기능 가져오기
-import { factSignature } from "../../signatures/fact-signature";
+import { factSignature } from "../../signatures/fact";
 // 밀기 적용 조건 검사 가져오기
-import { pushGates } from "../../gates/push-gates";
+import { pushGates } from "../../gates/push";
 
 // 화면 요소 구성
 const ruleCitations = (citations: RuleCitation[]): RuleCitation[] => {

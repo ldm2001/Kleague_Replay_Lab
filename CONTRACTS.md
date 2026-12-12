@@ -30,7 +30,7 @@
 
 | 계약 | 현재 버전 | 운영 경계 |
 |---|---|---|
-| Worker 통신 | `video-observations-v6` | 신규 FRAME의 실측 점 시각 계약이며 서버와 Worker 헤더 일치 필요 |
+| Worker 통신 | `video-observations-v7` | 신규 FRAME 실측 점 시각 및 2단계 보강(`ENRICH_PERCEPTION`) 계약이며 서버와 Worker 헤더 일치 필요 |
 | 시각 인식 요약 | `perception-run-v1` | 기존 저장·조회 호환 |
 | 시각·음향 인식 요약 | `perception-run-v2` | 기본 관측 경로이며 음향은 비공개 자료 |
 | 일반 상호작용 관측 | `interaction-observation-v1` | 기존 압축 산출물을 서버가 읽어 `private-incidents-v1` 비공개 색인으로 저장 |

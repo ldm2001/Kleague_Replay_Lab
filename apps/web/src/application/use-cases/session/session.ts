@@ -9,7 +9,7 @@ import type {
     SessionGrant,
     SessionRecord,
     SessionStore
-} from "../../ports/repositories/session-store";
+} from "../../ports/repositories/session";
 
 // 익명 세션 정책 정의
 export type SessionPolicy = Readonly<{ ttlMs: number }>;

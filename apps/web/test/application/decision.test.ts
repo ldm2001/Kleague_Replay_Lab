@@ -49,7 +49,7 @@ const run = assessment({
 });
 
 // 검증용 실행 구성
-const execute = async (competition?: EvaluationContext["competition"]) => {
+const outcome = async (competition?: EvaluationContext["competition"]) => {
     // 저장결과 시험용 0개 항목 목록 준비
     const saved: DecisionSaveCommand[] = [];
     // 맥락 시험 입력으로 분석 식별자 및 분석상태버전 1 및 후보 식별자 및 사실 개정번호 식별자 자료 생성
@@ -62,7 +62,7 @@ const execute = async (competition?: EvaluationContext["competition"]) => {
     const repository: EvaluationStore = {
         patch: async () => ({ kind: "NOT_FOUND" }),
         context: async () => ({ kind: "READY", value: context }),
-        save: async (command) => {
+        record: async (command) => {
             // 저장결과 추가 결과 처리 수행
             saved.push(command);
             // 종류 생성완료 및 판정 식별자 자료 반환
@@ -78,9 +78,9 @@ const execute = async (competition?: EvaluationContext["competition"]) => {
 };
 
 describe("decision competition context", () => {
-    it("uses a new engine version for competition-composed evaluations", async () => {
+    it("competition evaluation engine version", async () => {
         // 실행 결과를 저장결과에 저장
-        const { saved } = await execute({ competition: "K리그1", season: "2026" });
+        const { saved } = await outcome({ competition: "K리그1", season: "2026" });
 
         // 저장결과 중 선택 항목 규정 버전의 기대값 규정 판정 일치 확인
         expect(saved[0]?.ruleEngineVersion).toBe("rule-engine-v3-judgment-contract");
@@ -94,10 +94,10 @@ describe("decision competition context", () => {
         ["K리그1", "2026", "kleague1-2026"],
         ["K리그2", "2026", "kleague2-2026"]
     ])(
-        "forwards the bound %s %s rule book to assessment",
+        "bound %s %s rule book",
         async (competition, season, versionId) => {
             // 실행 결과를 결과 저장결과에 저장
-            const { result, saved } = await execute({ competition, season });
+            const { result, saved } = await outcome({ competition, season });
 
             // 결과 종류의 기대값 생성완료 일치 확인
             expect(result.kind).toBe("CREATED");
@@ -122,10 +122,10 @@ describe("decision competition context", () => {
         ["unknown", "2026"],
         ["K리그1", "2024"]
     ])(
-        "does not save an evaluation without matching %s %s rule data",
+        "missing %s %s rule data",
         async (competition, season) => {
             // 실행 결과를 결과 저장결과에 저장
-            const { result, saved } = await execute({ competition, season });
+            const { result, saved } = await outcome({ competition, season });
 
             // 규정 버전 미확인 조건을 포함한 기대 결과 일치 확인
             expect(result).toEqual({ kind: "RULE_VERSION_UNKNOWN" });
@@ -134,9 +134,9 @@ describe("decision competition context", () => {
         }
     );
 
-    it("preserves standalone IFAB evaluation without competition context", async () => {
+    it("standalone IFAB evaluation", async () => {
         // 실행 결과를 결과 저장결과에 저장
-        const { result, saved } = await execute();
+        const { result, saved } = await outcome();
 
         // 결과 종류의 기대값 생성완료 일치 확인
         expect(result.kind).toBe("CREATED");

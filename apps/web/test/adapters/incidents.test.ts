@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { PgDialect } from "drizzle-orm/pg-core";
 import type { SQL } from "drizzle-orm";
 import { incidentRows } from "../../src/adapters/incidents";
-import { declaredMatch, planContext, privateBatch } from "../fixtures/private-incident";
+import { declaredMatch, planContext, privateBatch } from "../fixtures/private";
 
 // 선언 경기와 같은 경기와 적용 규정 판본을 담은 잠금 조회 행
 const locked = {
@@ -49,7 +49,7 @@ const context = {
 };
 
 describe("private incident rows", () => {
-    it("stores the observation and the server evaluated record after one locked match read", async () => {
+    it("locked match observation record persistence", async () => {
         // 검증 경기를 선언한 잡기 사건 배치 생성
         const batch = await privateBatch(true, declaredMatch);
         // 잠금 조회와 관측 저장이 성공하는 트랜잭션 생성
@@ -68,7 +68,7 @@ describe("private incident rows", () => {
         expect(database.queries[2]!.params).toEqual(expect.arrayContaining(["observation", "[]"]));
     });
 
-    it("validates every row before the first write", async () => {
+    it("early row validation", async () => {
         // 유형별 사건 없는 배치 생성
         const batch = await privateBatch(false);
         // 모든 질의가 성공하는 트랜잭션 생성
@@ -82,7 +82,7 @@ describe("private incident rows", () => {
         expect(database.execute).not.toHaveBeenCalled();
     });
 
-    it("writes nothing when a later verified row fails after the locked match read", async () => {
+    it("late verified row failure rollback", async () => {
         // 검증 경기를 선언한 잡기 사건 배치 생성
         const batch = await privateBatch(true, declaredMatch);
         // 모든 질의가 성공하는 트랜잭션 생성
@@ -102,7 +102,7 @@ describe("private incident rows", () => {
         expect(database.queries.map((query) => query.sql.includes("for share of m, r"))).toEqual([true]);
     });
 
-    it("rejects a verified record without a locked match and writes nothing", async () => {
+    it("unlocked match verified record rejection", async () => {
         // 검증 경기를 선언한 잡기 사건 배치 생성
         const batch = await privateBatch(true, declaredMatch);
         // 잠금 조회 결과가 없는 트랜잭션 생성
@@ -114,7 +114,7 @@ describe("private incident rows", () => {
         expect(database.execute).toHaveBeenCalledOnce();
     });
 
-    it("cancels the storage when the observation insert returns no row", async () => {
+    it("empty observation insert cancellation", async () => {
         // 검증 경기를 선언한 잡기 사건 배치 생성
         const batch = await privateBatch(true, declaredMatch);
         // 관측 저장 결과가 비어 있는 트랜잭션 생성

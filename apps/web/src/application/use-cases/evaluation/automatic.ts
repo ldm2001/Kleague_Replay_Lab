@@ -14,7 +14,7 @@ import {
     type PushFacts
 } from "@replay/shared-types";
 // 영상 작업의 임대와 결과 처리 계약 가져옴
-import type { AnalysisCandidate } from "../../ports/repositories/job-store";
+import type { AnalysisCandidate } from "../../ports/repositories/job";
 // 후보 사실과 평가 처리 계약 가져옴
 import { pushFactsData } from "./facts";
 
@@ -57,7 +57,7 @@ type AutomaticReviewDependencies = Readonly<{
     // 검증된 사실 생산 방법의 등록 목록
     registry: readonly AutomaticProducer[];
     // 관측에서 지원 가능한 규정 사실을 생산하는 기능
-    produce: (
+    factSource: (
         input: Readonly<{
             // 사실 채택과 구분한 모델 관측 처리 자료
             perception: PerceptionRun;
@@ -75,7 +75,7 @@ const operating: AutomaticReviewDependencies = Object.freeze({
     // 검증된 사실 생산 방법의 등록 목록
     registry: Object.freeze([]),
     // 관측에서 지원 가능한 규정 사실을 생산하는 기능
-    produce: () => ({
+    factSource: () => ({
         // 처리 분기 또는 자료 종류를 구별하는 값
         kind: "UNSUPPORTED" as const,
         // 후보 생성 또는 처리 결과의 근거 사유
@@ -206,7 +206,7 @@ export const automaticReview = (
         // 사실 생산 실패를 후보 보류로 분리하는 예외 경계 설정
         try {
             // 관측에서 지원 가능한 규정 사실을 등록 생산 기능으로 요청
-            produced = dependencies.produce({ perception: run, candidate, incident });
+            produced = dependencies.factSource({ perception: run, candidate, incident });
         } catch {
             // 사실 생산 실패를 규정 판단으로 바꾸지 않고 보류 반환
             return blocked(["FACT_PRODUCER_FAILED"]);

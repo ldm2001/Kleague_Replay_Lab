@@ -7,10 +7,10 @@ import re
 import subprocess
 from tempfile import TemporaryDirectory
 import cv2
-from .streams import mediaStreams
+from .streams import decoderArgs, mediaStreams
 
-# 원본 스트림의 정수 시각과 시간 단위를 읽고 정확한 원점 반환
-def timeline(source: Path) -> tuple[int, Fraction, Fraction]:
+# 원본 스트림의 정수 시각과 시간 단위 및 코덱 이름 반환
+def timelineStream(source: Path) -> tuple[int, Fraction, Fraction, str | None]:
     streams = mediaStreams(source)
     video = next(
         (
@@ -39,7 +39,13 @@ def timeline(source: Path) -> tuple[int, Fraction, Fraction]:
             raise ValueError("time_base")
     except (KeyError, TypeError, ValueError, ZeroDivisionError):
         raise RuntimeError("frame-timeline-origin-unavailable") from None
-    return index, scale, Fraction(start) * scale
+    codec = str(video["codec_name"]) if isinstance(video.get("codec_name"), str) else None
+    return index, scale, Fraction(start) * scale, codec
+
+# 원본 스트림의 정수 시각과 시간 단위를 읽고 정확한 원점 반환
+def timeline(source: Path) -> tuple[int, Fraction, Fraction]:
+    index, scale, origin, _codec = timelineStream(source)
+    return index, scale, origin
 
 # 같은 디코딩 실행에서 나온 단일 프레임의 정확한 시각 반환
 def timestamp(log: str, origin: Fraction, requested_ms: int) -> int:
@@ -71,39 +77,58 @@ def timestamp(log: str, origin: Fraction, requested_ms: int) -> int:
 def frame(source: Path, destination: Path, timestamp_ms: int) -> int:
     if type(timestamp_ms) is not int or timestamp_ms < 0:
         raise ValueError("frame-request-invalid")
-    index, scale, origin = timeline(source)
+    index, scale, origin, codec = timelineStream(source)
     target = origin + Fraction(timestamp_ms, 1000)
     filters = (
         f"trim=start_pts={math.ceil(target / scale)},"
         "trim=end_frame=1,showinfo@evidence=checksum=0"
     )
+    # 다중 코어 환경에서 고해상도 프레임 탐색 대기 축소
+    threads = str(min(8, max(2, os.cpu_count() or 2)))
+
+    # 하드웨어 디코드 사용 여부별 프레임 추출 명령 조립
+    def ffmpegArgs(output: Path, hw_args: list[str]) -> list[str]:
+        return [
+            "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "level+info",
+            "-nostats", "-xerror", "-copyts", "-threads", threads,
+            *hw_args,
+            *(
+                [
+                    "-seek_timestamp", "1", "-ss", str(math.floor(target - 2)),
+                    "-noaccurate_seek",
+                ]
+                if timestamp_ms > 2000 else []
+            ),
+            "-i", str(source), "-map", f"0:{index}", "-an", "-sn", "-dn",
+            "-filter_threads", "1", "-vf", filters,
+            "-frames:v", "1", "-fps_mode", "passthrough",
+            "-c:v", "mjpeg", "-q:v", "2", "-threads", threads,
+            "-f", "image2", "-update", "1", str(output),
+        ]
+
     try:
         with TemporaryDirectory(prefix=".frame-", dir=destination.parent) as directory:
             output = Path(directory) / "frame.jpg"
-            # 다중 코어 환경에서 고해상도 프레임 탐색 대기 축소
-            threads = str(min(8, max(2, os.cpu_count() or 2)))
+            # 지원 환경에서는 하드웨어 디코더를 우선 시도하고 실패 시 소프트웨어로 폴백
+            hw_args = decoderArgs(codec)
             result = subprocess.run(
-                [
-                    "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "level+info",
-                    "-nostats", "-xerror", "-copyts", "-threads", threads,
-                    *(
-                        [
-                            "-seek_timestamp", "1", "-ss", str(math.floor(target - 2)),
-                            "-noaccurate_seek",
-                        ]
-                        if timestamp_ms > 2000 else []
-                    ),
-                    "-i", str(source), "-map", f"0:{index}", "-an", "-sn", "-dn",
-                    "-filter_threads", "1", "-vf", filters,
-                    "-frames:v", "1", "-fps_mode", "passthrough",
-                    "-c:v", "mjpeg", "-q:v", "2", "-threads", threads,
-                    "-f", "image2", "-update", "1", str(output),
-                ],
+                ffmpegArgs(output, hw_args),
                 capture_output=True,
                 text=True,
                 timeout=60,
                 check=False,
             )
+            if hw_args and (
+                result.returncode != 0 or re.search(r"\[(error|fatal|panic)\]", result.stderr)
+            ):
+                output.unlink(missing_ok=True)
+                result = subprocess.run(
+                    ffmpegArgs(output, []),
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
+                )
             if result.returncode != 0 or re.search(r"\[(error|fatal|panic)\]", result.stderr):
                 raise RuntimeError("frame-decode-failed")
             actual_ms = timestamp(result.stderr, origin, timestamp_ms)

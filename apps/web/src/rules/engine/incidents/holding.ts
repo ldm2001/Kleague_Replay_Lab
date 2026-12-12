@@ -136,7 +136,7 @@ export const holdingVerdict = (
     // 규정 출처 확인
     const references = (keys: readonly ConceptKey[]): RuleCitation[] | null => {
         // 요청한 규정별 인용 묶음 구성
-        const groups = keys.map((key) => input.rules.cite(key));
+        const groups = keys.map((key) => input.rules.citations(key));
         // 필요한 조항 중 인용이 없는 항목이 있는지 확인
         if (groups.some((group) => !group.length)) return null;
         // 결론에 연결된 규정 인용 구성
@@ -167,7 +167,7 @@ export const holdingVerdict = (
     );
 
     // 사실별 근거 상태 확인
-    const claimState = (fact: IncidentAssertion, temporal = false) => {
+    const assertionState = (fact: IncidentAssertion, temporal = false) => {
         // 개별 사실에 대한 근거 검사 결과 확인
         const outcome = incidentClaim(record, action, fact, input.admission, { temporal });
         // 같은 사실과 시간 검사 조건이 이미 기록됐는지 확인
@@ -192,15 +192,15 @@ export const holdingVerdict = (
     // 해당 행위에 연결된 경기 문맥 참조
     const context = action.context;
     // 행위 관측의 근거 상태 확인
-    const actionRead = claimState(action.observations.actionObserved);
+    const actionRead = assertionState(action.observations.actionObserved);
     // 행위자 선수 여부의 근거 상태 및 대상이 선수인지에 대한 근거 상태 및 두 선수가 상대 팀인지에 대한 근거 상태 확인
-    const playerRead = claimState(context.actorIsPlayer),
+    const playerRead = assertionState(context.actorIsPlayer),
         // 대상이 선수인지에 대한 근거 상태 확인
-        targetRead = claimState(context.targetIsPlayer),
+        targetRead = assertionState(context.targetIsPlayer),
         // 두 선수가 상대 팀인지에 대한 근거 상태 확인
-        opponentRead = claimState(context.opponents);
+        opponentRead = assertionState(context.opponents);
     // 인플레이 여부의 근거 상태 확인
-    const inPlayRead = claimState(context.ballInPlay, true);
+    const inPlayRead = assertionState(context.ballInPlay, true);
     // 평가 범위를 결정하는 확인 상태 목록 구성
     const applicable = [actionRead, playerRead, targetRead, opponentRead, inPlayRead];
     // 평가 범위에 필요한 원시 사실 구성
@@ -241,9 +241,9 @@ export const holdingVerdict = (
     // 해당 행위의 대상 조회
     const target = record.actors.find((actor) => actor.id === action.targetActorId)!;
     // 행위자 팀 배정의 근거 상태 및 대상 팀 배정의 근거 상태 확인
-    const actorTeam = claimState(actor.teamAssignment),
+    const actorTeam = assertionState(actor.teamAssignment),
         // 대상 팀 배정의 근거 상태 확인
-        targetTeam = claimState(target.teamAssignment);
+        targetTeam = assertionState(target.teamAssignment);
     // 상대 관계와 팀 배정의 상충 시 성립과 재개 보류
     if (
         actorTeam.state === "CONFIRMED" &&
@@ -258,18 +258,18 @@ export const holdingVerdict = (
         ]);
     }
     // 접촉 관측의 확인 상태 확인
-    const contact = claimState(
+    const contact = assertionState(
         action.observations.bodyOrEquipmentContact,
         action.observations.bodyOrEquipmentContact.state === "REFUTED"
     );
     // 해당 접촉에 의한 이동 방해의 근거 상태 확인
-    const impeded = claimState(action.observations.movementImpeded, true);
+    const impeded = assertionState(action.observations.movementImpeded, true);
     // 잡기 유지의 검증된 관측 상태 확인
-    const grip = claimState(action.observations.gripMaintained, true);
+    const grip = assertionState(action.observations.gripMaintained, true);
     // 당김의 검증된 관측 상태 확인
-    const pulling = claimState(action.observations.pulling, true);
+    const pulling = assertionState(action.observations.pulling, true);
     // 행위 주체와 대상 배치를 뒷받침한 방향 관측의 확인 상태 확인
-    const direction = claimState(action.observations.directionObserved);
+    const direction = assertionState(action.observations.directionObserved);
     // 동일 대상에 대한 해당 행위의 접촉 관측
     // 잡기 필수 조건이 아닌 선택적 보조 근거
     const conflicting = [impeded, grip, pulling].filter((item) => item.state === "CONFIRMED");
@@ -379,7 +379,7 @@ export const holdingVerdict = (
     ];
     // 재개 사실의 근거 검사 결과 구성
     const restartReads = restartFacts.map((fact) =>
-        claimState(fact, fact !== target.teamAssignment)
+        assertionState(fact, fact !== target.teamAssignment)
     );
     // 충족되지 않은 입력 목록 구성
     const missing = restartReads.flatMap((read, index) =>

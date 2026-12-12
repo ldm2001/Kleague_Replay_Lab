@@ -2,13 +2,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { env, pool } from "../../src/bootstrap/runtime";
 
-describe("process runtime", () => {
+describe("runtime", () => {
     afterEach(() => {
         // 시험용 환경 변수 원복
         vi.unstubAllEnvs();
     });
 
-    it("reads a required setting and rejects a missing or empty one", () => {
+    it("required env setting validation", () => {
         // 설정된 값 준비
         vi.stubEnv("REPLAY_RUNTIME_SET", "value");
         // 빈 값 준비
@@ -24,7 +24,7 @@ describe("process runtime", () => {
         expect(() => env("REPLAY_RUNTIME_MISSING")).toThrow("REPLAY_RUNTIME_MISSING is required");
     });
 
-    it("opens one lazy pool per process without caching a failed attempt", async () => {
+    it("lazy singleton pool without failure cache", async () => {
         // 주소 없는 실행 환경 준비
         vi.stubEnv("DATABASE_URL", undefined);
 

@@ -10,25 +10,25 @@ const candidateId = "33333333-3333-4333-8333-333333333333";
 
 // 후보 요청 경로 의존성 모형
 const dependencies = (): EvaluationApiDependencies => ({
-    resolve: async () => session,
+    lookup: async () => session,
     facts: async () => ({ kind: "CREATED", factRevisionId: candidateId, revision: 1 }),
     decision: async () => ({ kind: "CREATED", decisionId: candidateId }),
 });
 
 // 후보 사실과 판정 요청 경로 테스트
 describe("candidate API", () => {
-    it("rejects an unscoped facts request", async () => {
+    it("unscoped facts rejection", async () => {
         // 세션 없는 사실 요청 구성
         const response = await facts(
             new Request("http://localhost", { method: "PATCH", body: JSON.stringify({}) }),
             { analysisId, candidateId },
-            { ...dependencies(), resolve: async () => null }
+            { ...dependencies(), lookup: async () => null }
         );
         // 응답 상태의 기대값 401 일치 확인
         expect(response.status).toBe(401);
     });
 
-    it("passes a scoped fact patch to the use case", async () => {
+    it("scoped fact patch", async () => {
         // 세션 있는 사실 수정 요청 구성
         const response = await facts(
             new Request("http://localhost", {
@@ -43,7 +43,7 @@ describe("candidate API", () => {
         expect(response.status).toBe(201);
     });
 
-    it("returns the saved decision", async () => {
+    it("recorded decision response", async () => {
         // 판정 저장 요청 구성
         const response = await decision(
             new Request("http://localhost", {

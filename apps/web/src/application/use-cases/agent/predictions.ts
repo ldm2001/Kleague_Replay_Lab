@@ -122,7 +122,7 @@ const form = (v: unknown): v is Shape =>
 const sequence = (r: Shape) => JSON.stringify(r.trace.map((s) => [s.factKey, s.state]));
 
 // 예측 결합 필드 일곱 종의 비교 문자열 생성
-const join = (p: AgentPrediction) =>
+const rowKey = (p: AgentPrediction) =>
     JSON.stringify([
         p.sourceSha256,
         p.eventId,
@@ -209,7 +209,7 @@ export function agentPredictions(items: readonly Item[]): AgentPredictions {
         e.reviews[0].trace.map((s) => prediction(e.input, s))
     );
     // 결합 필드 일곱 종이 같은 예측 확인
-    if (new Set(predictions.map(join)).size !== predictions.length) {
+    if (new Set(predictions.map(rowKey)).size !== predictions.length) {
         // 중복 예측 거절
         throw new Error("AGENT_PREDICTION_DUPLICATE");
     }

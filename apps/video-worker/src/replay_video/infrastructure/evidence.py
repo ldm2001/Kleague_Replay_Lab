@@ -1,4 +1,6 @@
 from __future__ import annotations
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 import os
 import subprocess
 import time
@@ -6,7 +8,14 @@ from pathlib import Path
 from typing import Callable
 from ..domain.models import Candidate, Evidence, VideoMetadata
 from .frames import frame
-from .streams import ClipAudioResult, clipStreams, outputStreams
+from .streams import (
+    ClipAudioResult,
+    clipStreams,
+    decoderArgs,
+    hwaccel,
+    outputStreams,
+    streamCache,
+)
 
 # 생성된 음향의 전체 디코딩과 실제 표본 출력 확인
 # 거짓은 출력 부재와 디코딩 오류 및 검증 시간 초과 등을 포함하며 원본 손상 확정 아님
@@ -60,11 +69,18 @@ def clip(source: Path, destination: Path, start_ms: int, end_ms: int) -> ClipAud
     if rate <= 0:
         # 길이를 자르는 대신 용량 예산이 성립하지 않는 요청 거부
         raise ValueError("clip-duration-invalid")
+    # 모의 스트림 객체와 실제 스트림 메타데이터 모두에서 선택 영상 속성 안전 조회
+    video_fps = getattr(selected, "video_fps", None)
+    video_width = getattr(selected, "video_width", None) or 0
+    video_height = getattr(selected, "video_height", None) or 0
+    video_codec = getattr(selected, "video_codec", None)
+    # 고프레임 원본은 클립 전송 용량과 인코딩 시간 절감을 위해 30fps로 상한 조정
+    fps_filter = ",fps=30" if video_fps is not None and video_fps > 35.0 else ""
     # 선택한 두 스트림에 동일한 절대 시각 구간을 적용해 원래 간격 보존
     # 음향 재표본화로 원본 패킷 시각의 빈 구간 보충
     video_filter = (
         f"[0:{selected.video_index}]trim=start={source_start:.6f}:end={source_end:.6f},"
-        f"setpts=PTS-{source_start:.6f}/TB,scale=-2:min(720\\,ih)[v]"
+        f"setpts=PTS-{source_start:.6f}/TB{fps_filter},scale=-2:min(720\\,ih)[v]"
     )
     # 음향에도 같은 절대 구간과 시간 원점 이동을 적용하는 필터 생성
     audio_filter = (
@@ -73,9 +89,51 @@ def clip(source: Path, destination: Path, start_ms: int, end_ms: int) -> ClipAud
         if selected.audio_index is not None
         else ""
     )
+    # macOS 하드웨어 인코더는 최소 해상도 이상 실영상에서만 활성화
+    use_videotoolbox = (
+        hwaccel(encoder=True)
+        and video_width >= 128
+        and video_height >= 128
+    )
 
-    # 음향 보존 여부별 미디어 명령 인자 구성
-    def command(include_audio: bool) -> list[str]:
+    # 음향 보존과 하드웨어 가속 여부별 미디어 명령 인자 구성
+    def command(include_audio: bool, *, hardware: bool) -> list[str]:
+        # 입력 디코더 하드웨어 가속 인자 계산
+        hw_in = decoderArgs(video_codec) if hardware else []
+        # 하드웨어 인코더 또는 소프트웨어 x264 인코더 인자 구성
+        encoder_args = (
+            [
+                "-c:v",
+                "h264_videotoolbox",
+                "-b:v",
+                str(min(rate, 4_000_000)),
+                "-maxrate",
+                str(rate),
+                "-bufsize",
+                str(rate * 2),
+                "-profile:v",
+                "high",
+                "-prio_speed",
+                "1",
+                "-allow_sw",
+                "1",
+            ]
+            if hardware
+            else [
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "23",
+                "-maxrate",
+                str(rate),
+                "-bufsize",
+                str(rate * 2),
+                "-threads",
+                str(min(8, max(2, os.cpu_count() or 2))),
+            ]
+        )
         # 시간 보존·크기 제한·호환 코덱을 지정한 인코더 인자 목록 반환
         return [
             "ffmpeg",
@@ -85,6 +143,7 @@ def clip(source: Path, destination: Path, start_ms: int, end_ms: int) -> ClipAud
             "-y",
             "-xerror",
             "-copyts",
+            *hw_in,
             *(
                 ["-ss", f"{source_start - selected.media_origin_seconds - 2.0:.3f}"]
                 if start_ms > 2_000
@@ -101,18 +160,7 @@ def clip(source: Path, destination: Path, start_ms: int, end_ms: int) -> ClipAud
                 if include_audio
                 else ["-an"]
             ),
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-crf",
-            "23",
-            "-maxrate",
-            str(rate),
-            "-bufsize",
-            str(rate * 2),
-            "-threads",
-            str(min(8, max(2, os.cpu_count() or 2))),
+            *encoder_args,
             "-pix_fmt",
             "yuv420p",
             "-movflags",
@@ -128,14 +176,24 @@ def clip(source: Path, destination: Path, start_ms: int, end_ms: int) -> ClipAud
     # 음향 포함 여부별 증거 클립 인코딩
     def encoding(include_audio: bool) -> subprocess.CompletedProcess[str]:
         try:
-            # 남은 전체 기한 안에서 인코더 실행 결과 수집
-            return subprocess.run(
-                command(include_audio),
+            # 하드웨어 가속 가능 시 우선 실행하고 오류면 소프트웨어 x264로 즉시 폴백
+            result = subprocess.run(
+                command(include_audio, hardware=use_videotoolbox),
                 capture_output=True,
                 text=True,
                 timeout=max(0.001, deadline - time.monotonic()),
                 check=False,
             )
+            if use_videotoolbox and (result.returncode != 0 or bool(result.stderr.strip())):
+                destination.unlink(missing_ok=True)
+                result = subprocess.run(
+                    command(include_audio, hardware=False),
+                    capture_output=True,
+                    text=True,
+                    timeout=max(0.001, deadline - time.monotonic()),
+                    check=False,
+                )
+            return result
         # 클립 생성용 외부 미디어 실행 파일 누락 처리
         except FileNotFoundError as error:
             # 도구 누락을 영상 사건 부재와 구별해 알림
@@ -216,6 +274,8 @@ def evidence(
     max_clips: int = 8,
     check_cancelled: Callable[[], None] | None = None,
     progress: Callable[[str, int, str], None] | None = None,
+    clip_frames_only: bool = False,
+    workers: int = 1,
 ) -> tuple[Evidence, ...]:
     # 입력 경로 정규화
     source_path = Path(source).resolve()
@@ -230,8 +290,6 @@ def evidence(
     # 클립 폴더 생성
     clip_root.mkdir(parents=True, exist_ok=True)
 
-    # 모든 후보에 프레임 생성
-    targets = sorted(candidate_list, key=lambda item: item.index)
     # 관측 사건 전후 클립 보장과 일반 후보의 잔여 용량 제한
     clips = {
         item.index
@@ -251,9 +309,18 @@ def evidence(
             reverse=True,
         )[:remaining]
     )
+    # 운영 모드에서는 클립 대상 후보만 프레임을 생성해 미노출 저신호 추출 제거
+    targets = sorted(
+        (
+            item
+            for item in candidate_list
+            if not clip_frames_only or item.index in clips
+        ),
+        key=lambda item: item.index,
+    )
 
     # 단일 후보의 대표 프레임과 선택 클립 생성
-    def build(candidate: Candidate) -> list[Evidence]:
+    def itemEvidence(candidate: Candidate) -> list[Evidence]:
         # 후보 프레임 추출 전 작업 취소 확인
         if check_cancelled is not None:
             # 임대 상실 시 남은 후보의 외부 추출 중단
@@ -318,7 +385,7 @@ def evidence(
     total = len(targets)
 
     # 완료된 후보 수 기준으로 90에서 98 사이 진행률 보고
-    def report(done: int) -> None:
+    def status(done: int) -> None:
         nonlocal last_percent
         if progress is None or total <= 0:
             return
@@ -329,9 +396,27 @@ def evidence(
 
     # 증거 결과 초기화
     result: list[Evidence] = []
-    # 후보 경계 취소 계약을 보존하며 순차 추출과 진행 보고 실행
-    for done, candidate in enumerate(targets, start=1):
-        result.extend(build(candidate))
-        report(done)
+    # 한 작업의 반복 ffprobe 호출을 막기 위해 스트림 조회 캐시 활성화
+    with streamCache(source_path):
+        # 병렬 워커가 지정된 운영 경로에서는 후보별 증거 추출 병렬 실행
+        if workers > 1 and len(targets) > 1:
+            # 후보별 결과를 인덱스 순서로 재조립할 슬롯 준비
+            buckets: list[list[Evidence]] = [[] for _ in targets]
+            with ThreadPoolExecutor(max_workers=min(workers, len(targets))) as pool:
+                # 원본 스트림 캐시 문맥을 스레드마다 안전하게 전달
+                futures = [
+                    (position, pool.submit(copy_context().run, itemEvidence, candidate))
+                    for position, candidate in enumerate(targets)
+                ]
+                for done, (position, future) in enumerate(futures, start=1):
+                    buckets[position] = future.result()
+                    status(done)
+            for bucket in buckets:
+                result.extend(bucket)
+        else:
+            # 후보 경계 취소 계약을 보존하며 순차 추출과 진행 보고 실행
+            for done, candidate in enumerate(targets, start=1):
+                result.extend(itemEvidence(candidate))
+                status(done)
     # 증거 결과 반환
     return tuple(result)

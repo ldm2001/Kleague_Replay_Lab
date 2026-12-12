@@ -11,7 +11,7 @@ describe("SolutionDeck", () => {
         cleanup();
     });
 
-    it("expands the focused solution and updates its content", () => {
+    it("focused solution expansion", () => {
         // 솔루션 패널 렌더링
         render(<SolutionDeck />);
         // 시험자료 시험용 화면 역할요소목록조회 결과 준비

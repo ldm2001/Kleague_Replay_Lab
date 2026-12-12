@@ -13,12 +13,12 @@ import {
     measured,
     prior,
     refuted,
-    runs,
+    streaks,
     side,
     span,
     undecided,
     values,
-    within
+    windowed
 } from "./series";
 
 // 접촉 구간 안 행위자 팔꿈치 각도 최대 감소량의 당기기 판단 반환
@@ -39,7 +39,7 @@ export function pulling(
         return undecided("MEASUREMENT_COVERAGE_LOW");
     }
     // 접촉 구간 안 팔꿈치 측정 최장 연속 구간 참조
-    const best = longest(runs(within(view.samples, touch.range), (s) => measured(s, elbows)));
+    const best = longest(streaks(windowed(view.samples, touch.range), (s) => measured(s, elbows)));
     // 팔꿈치별 최대 감소량 목록 생성
     const drops =
         best === null ? [] : elbows.flatMap((key) => decrease(values(best.samples, key)) ?? []);

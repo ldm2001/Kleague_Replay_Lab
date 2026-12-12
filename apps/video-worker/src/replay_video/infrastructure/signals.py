@@ -118,7 +118,7 @@ def sampler(check_cancelled: Callable[[], None] | None = None) -> Sampling:
     memo: dict[tuple[str, VideoMetadata, float], tuple[Signal, ...]] = {}
 
     # 같은 작업의 같은 표본을 한 번만 디코딩
-    def sample(
+    def series(
         source: Path | str, metadata: VideoMetadata, sample_fps: float = 2.0
     ) -> tuple[Signal, ...]:
         # 경로 표기와 기본값 생략 차이를 없앤 보관 키 생성
@@ -131,4 +131,4 @@ def sampler(check_cancelled: Callable[[], None] | None = None) -> Sampling:
         return memo[key]
 
     # 작업 단위 재사용기 반환
-    return sample
+    return series

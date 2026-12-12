@@ -1,6 +1,6 @@
-import type { AnalysisPayload } from "../../ports/repositories/job-store";
-import { ObjectLimitError, type CompletionStorage } from "../../ports/storage/upload-storage";
-import type { EvidenceBodyStorage } from "../../ports/storage/evidence-storage";
+import type { AnalysisPayload } from "../../ports/repositories/job";
+import { ObjectLimitError, type CompletionStorage } from "../../ports/storage/upload";
+import type { EvidenceBodyStorage } from "../../ports/storage/evidence";
 import type { PrivateIndex } from "@replay/shared-types";
 import { incidentArchive } from "../incidents/archive";
 import { incidentBatch } from "../incidents/batch";
@@ -53,7 +53,8 @@ const storageBody = (body: AsyncIterable<Uint8Array>): AsyncIterable<Uint8Array>
 // 비공개 산출물을 관측 색인으로 검증하고 저장 명령이나 거부 사유 반환
 export const observations = async (
     analysis: AnalysisPayload, preflight: Context, jobId: string, jobRevision: number,
-    privateStorage: EvidenceBodyStorage, storage: CompletionStorage
+    privateStorage: EvidenceBodyStorage, storage: CompletionStorage,
+    cachedHeads?: ReadonlyMap<string, { sizeBytes: number; contentSha256: Uint8Array }>
 ): Promise<Observations> => {
     const perception = analysis.perception!;
     const edition = preflight.ruleEdition;
@@ -68,11 +69,22 @@ export const observations = async (
         });
         const batch = await incidentBatch(archive, analysis, {
             analysisId: preflight.analysisId, jobId, jobRevision,
+            ...(preflight.phase1JobId ? { phase1JobId: preflight.phase1JobId } : {}),
+            ...(preflight.reusableEvidence ? { reusableEvidence: preflight.reusableEvidence } : {}),
             ...(edition?.verificationStatus === "VERIFIED" && edition.competition && edition.season && edition.matchDate
                 ? { match: { matchId: edition.matchId, competition: edition.competition, season: edition.season,
                     matchDate: edition.matchDate, ifabVersionId: `ifab-${edition.ifabEdition}`, verification: "VERIFIED" as const } }
                 : {})
-        }, { head: (key, limit) => storageCall(() => storage.head(key, limit)) });
+        }, {
+            head: (key, limit) => {
+                // 직전 객체 검증에서 확인한 증거 메타데이터가 있으면 중복 저장소 조회 생략
+                const cached = cachedHeads?.get(key);
+                if (cached && (limit === undefined || cached.sizeBytes <= limit)) {
+                    return Promise.resolve(cached);
+                }
+                return storageCall(() => storage.head(key, limit));
+            }
+        });
         // 저장 경계와 같은 상한을 먼저 적용해 용량 초과가 결과 전체 실패로 번지지 않게 함
         if (!boundedBatch(batch)) {
             return { status: "SKIPPED", reason: "PRIVATE_INDEX_CAPACITY" };

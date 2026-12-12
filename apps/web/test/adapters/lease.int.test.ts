@@ -23,7 +23,7 @@ describe.skipIf(!process.env.DATABASE_URL)("작업 수명", () => {
     const successor = createHash("sha256").update("new-worker-lease").digest();
 
     // 새 작업자가 고정 시각에 다른 임대 해시로 작업 선점
-    const claim = (jobType: "VALIDATE_VIDEO" | "ANALYZE_VIDEO") => store.claim({
+    const jobLease = (jobType: "VALIDATE_VIDEO" | "ANALYZE_VIDEO") => store.lease({
         workerId: "new-worker",
         jobType,
         now,
@@ -146,7 +146,7 @@ describe.skipIf(!process.env.DATABASE_URL)("작업 수명", () => {
         // 시험자료 결과를 대상에 저장
         const target = await fixture(kind, "2026-09-04T23:59:00Z", 3);
         // 저장소 작업선점 결과 처리 수행
-        await claim(kind);
+        await jobLease(kind);
         // 영상 처리 작업 조회
         const [job] =
             await database.sql`select status, failure_code, lease_owner from processing_jobs where id = ${target.job}`;
@@ -176,7 +176,7 @@ describe.skipIf(!process.env.DATABASE_URL)("작업 수명", () => {
             expect(video).toEqual({ status: "REJECTED", validation_error_code: "WORKER_TIMEOUT" });
         }
         // 다음 조회에서도 실패 로그를 중복 생성하지 않음
-        await claim(kind);
+        await jobLease(kind);
         // 작업 처리 이력 조회 결과의 행 수가 1개임 확인
         expect(
             await database.sql`select id from processing_job_events where job_id = ${target.job}`
@@ -187,7 +187,7 @@ describe.skipIf(!process.env.DATABASE_URL)("작업 수명", () => {
         // 시험자료 결과를 작업에 저장
         const { job } = await fixture("ANALYZE_VIDEO", lease, 3);
         // 저장소 작업선점 결과 처리 수행
-        await claim("ANALYZE_VIDEO");
+        await jobLease("ANALYZE_VIDEO");
         // 영상 처리 작업 조회
         const [row] = await database.sql`select status from processing_jobs where id = ${job}`;
         // 행 상태의 기대값 지정 문자열 일치 확인
@@ -198,7 +198,7 @@ describe.skipIf(!process.env.DATABASE_URL)("작업 수명", () => {
         // 첫 시도의 임대가 현재 시각에 끝나는 분석 작업 준비
         const { job } = await fixture("ANALYZE_VIDEO", now, 1);
         // 새 작업자가 주어진 시각과 기한으로 분석 작업 선점
-        const takeover = (at: string, until: string) => store.claim({
+        const takeover = (at: string, until: string) => store.lease({
             workerId: "new-worker",
             jobType: "ANALYZE_VIDEO",
             now: at,
@@ -288,7 +288,7 @@ describe.skipIf(!process.env.DATABASE_URL)("작업 수명", () => {
             // 작업 행 잠금
             await holder`select id from processing_jobs where id = ${job} for update`;
             // 잠긴 행을 건너뛴 선점 결과 반환
-            return claim("ANALYZE_VIDEO");
+            return jobLease("ANALYZE_VIDEO");
         });
         // 잠긴 만료 작업을 넘겨받지 않음 확인
         expect(skipped).toBeNull();
@@ -297,7 +297,7 @@ describe.skipIf(!process.env.DATABASE_URL)("작업 수명", () => {
             await database.sql`select id from processing_job_events where job_id = ${job}`
         ).toHaveLength(0);
         // 잠금 해제 뒤 선점이 다음 판본과 시도로 넘겨받음 확인
-        expect(await claim("ANALYZE_VIDEO")).toMatchObject({
+        expect(await jobLease("ANALYZE_VIDEO")).toMatchObject({
             jobId: job,
             jobRevision: 2,
             attempt: 2
@@ -331,7 +331,7 @@ describe.skipIf(!process.env.DATABASE_URL)("작업 수명", () => {
         // 작업 대상이나 소유 세션을 보존 규칙 밖으로 보냄
         await lapses[lapse](target);
         // 저장소 작업선점 결과 처리 수행
-        await claim(kind);
+        await jobLease(kind);
         // 영상 처리 작업 조회
         const [job] = await database.sql`
             select status, failure_code, retryable, lease_owner
@@ -373,7 +373,7 @@ describe.skipIf(!process.env.DATABASE_URL)("작업 수명", () => {
             { event_type: "FAILED", job_revision: 1, attempt: 0, message: "SOURCE_UNAVAILABLE" }
         ]);
         // 다시 선점해도 종료 이력을 중복 기록하지 않음
-        await claim(kind);
+        await jobLease(kind);
         // 작업 처리 이력 조회 결과의 행 수가 1개임 확인
         expect(
             await database.sql`select id from processing_job_events where job_id = ${target.job}`
@@ -392,7 +392,7 @@ describe.skipIf(!process.env.DATABASE_URL)("작업 수명", () => {
         // 보존 규칙 안의 대기 작업 준비
         const live = await fixture("ANALYZE_VIDEO", null, 0);
         // 저장소 작업선점 결과를 선점결과에 저장
-        const claimed = await claim("ANALYZE_VIDEO");
+        const claimed = await jobLease("ANALYZE_VIDEO");
         // 생존 작업만 선점됨 확인
         expect(claimed).toMatchObject({
             jobId: live.job,
@@ -415,7 +415,7 @@ describe.skipIf(!process.env.DATABASE_URL)("작업 수명", () => {
             // 원본 영상 객체 삭제
             await lapses["원본 삭제"](target);
             // 저장소 작업선점 결과 처리 수행
-            await claim(kind);
+            await jobLease(kind);
             // 영상 처리 작업 조회
             const [job] = await database.sql`
                 select status, lease_owner from processing_jobs where id = ${target.job}
@@ -440,7 +440,7 @@ describe.skipIf(!process.env.DATABASE_URL)("작업 수명", () => {
         // 소유 세션 폐기
         await lapses["세션 폐기"](target);
         // 저장소 작업선점 결과 처리 수행
-        await claim("ANALYZE_VIDEO");
+        await jobLease("ANALYZE_VIDEO");
         // 영상 처리 작업 조회
         const [job] = await database.sql`
             select status, failure_code, lease_owner from processing_jobs where id = ${target.job}
@@ -492,7 +492,7 @@ describe.skipIf(!process.env.DATABASE_URL)("작업 수명", () => {
         await lapses["세션 폐기"](target);
         // 재선점 시각 전의 선점이 넘겨받을 작업 없이 보존 이탈 작업을 닫음 확인
         expect(
-            await store.claim({
+            await store.lease({
                 workerId: "new-worker",
                 jobType: "ANALYZE_VIDEO",
                 now: "2026-09-05T00:00:30.000Z",

@@ -49,7 +49,7 @@ def proposition(entry):
 
 
 # 사실 단위 정답의 분할과 출처 확인 및 결합 키 반환
-def casecheck(case):
+def caseKey(case):
     fields(case, (
         "id", "sourceSha256", "matchId", "eventId", "split", "actorId",
         "targetId", "startMs", "endMs", "factKey", "expected", "provenance",
@@ -70,7 +70,7 @@ def casecheck(case):
 
 
 # 예측 항목의 상태 확인 및 결합 키 반환
-def guesscheck(entry):
+def predictionKey(entry):
     fields(entry, JOIN + ("predicted",))
     if entry["predicted"] not in STATES:
         raise ValueError("invalid state")
@@ -88,7 +88,7 @@ def answers(data):
     found = {}
     partitions = {key: {} for key in ("sourceSha256", "matchId", "eventId")}
     for case in data["cases"]:
-        key = casecheck(case)
+        key = caseKey(case)
         if case["id"] in ids:
             raise ValueError("duplicate case id")
         ids.add(case["id"])
@@ -114,7 +114,7 @@ def guesses(data, found):
         raise ValueError("invalid predictions")
     result = {}
     for entry in data["predictions"]:
-        key = guesscheck(entry)
+        key = predictionKey(entry)
         if key in result:
             raise ValueError("duplicate prediction")
         if key not in found:
@@ -165,7 +165,7 @@ def metrics(pairs):
 
 
 # 정답과 예측의 분리 결합 수치 반환 및 의미 승인 제외
-def evaluate(label, prediction):
+def evaluation(label, prediction):
     found = answers(label)
     state = guesses(prediction, found)
     cases = [case for case in label["cases"] if case["split"] == "EVALUATION"]
@@ -201,7 +201,7 @@ def main():
     try:
         label = json.loads(args.labels.read_text(encoding="utf-8"))
         prediction = json.loads(args.predictions.read_text(encoding="utf-8"))
-        result = evaluate(label, prediction)
+        result = evaluation(label, prediction)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print(json.dumps(result, ensure_ascii=False, allow_nan=False))

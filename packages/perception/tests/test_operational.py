@@ -92,7 +92,7 @@ class Roles:
         "files": {"yolo-football-player-detection.pt": "b" * 64},
     }
     # 마지막 입력 좌표 변환의 값 없음 설정
-    last_transform = None
+    transform = None
 
     # 초기 상태와 입력 계약 구성
     def __init__(self):
@@ -159,7 +159,7 @@ def records(result):
         return [json.loads(line) for line in stream]
 
 # 동일 원본 시각의 세 관측기와 비공개 산출물 연결 확인
-def test_same_pts_stream_runs_three_existing_observer_ports_and_private_artifact(tmp_path):
+def test_full_pipeline(tmp_path):
     # 원본 입력 준비
     source = tmp_path / "source.mkv"
     # 디코더 검사용 합성 영상 실행
@@ -214,7 +214,7 @@ def test_same_pts_stream_runs_three_existing_observer_ports_and_private_artifact
     assert json.loads((tmp_path / "output" / "summary.json").read_text()) == result
 
 # 모델 단계 실패 시 이전 행과 명시적 누락 범위 보존 확인
-def test_model_stage_failure_preserves_prior_rows_and_explicit_missing_coverage(tmp_path):
+def test_phase_failure(tmp_path):
     # 원본 입력 준비
     source = tmp_path / "source.mkv"
     # 디코더 검사용 합성 영상 실행
@@ -243,7 +243,7 @@ def test_model_stage_failure_preserves_prior_rows_and_explicit_missing_coverage(
     assert models.detector.calls == models.role.calls == 3
 
 # 임대 상실 시 다음 추론 중단과 부분 결과 보존 확인
-def test_lease_loss_check_stops_before_next_inference_and_preserves_partial(tmp_path):
+def test_lease_cancellation(tmp_path):
     # 원본 입력 준비
     source = tmp_path / "source.mkv"
     # 디코더 검사용 합성 영상 실행
@@ -279,7 +279,7 @@ def test_lease_loss_check_stops_before_next_inference_and_preserves_partial(tmp_
     assert records(result)[0]["kind"] == "HEADER"
 
 # 희소 영상의 전체 표본 범위 완료 주장 방지 확인
-def test_sparse_video_cannot_claim_complete_sampling_coverage(tmp_path):
+def test_sparse_coverage(tmp_path):
     # 원본 입력 준비
     source = tmp_path / "source.mkv"
     # 디코더 검사용 합성 영상 실행
@@ -300,7 +300,7 @@ def test_sparse_video_cannot_claim_complete_sampling_coverage(tmp_path):
     assert "SAMPLING_COVERAGE_INCOMPLETE" in result["summary"]["reasons"]
 
 # 빈 검출의 유효 처리와 반칙 부정 사실 분리 확인
-def test_empty_detection_is_valid_processing_not_a_negative_foul_fact(tmp_path):
+def test_empty_detections(tmp_path):
     # 원본 입력 준비
     source = tmp_path / "source.mkv"
     # 디코더 검사용 합성 영상 실행
@@ -321,7 +321,7 @@ def test_empty_detection_is_valid_processing_not_a_negative_foul_fact(tmp_path):
     assert not {"facts", "judgment", "contactDetected"}.intersection(result)
 
 # 모델 호출 전 기존 출력 거부 확인
-def test_existing_output_rejected_before_model_calls(tmp_path):
+def test_prior_output(tmp_path):
     # 원본 입력 준비
     source = tmp_path / "source.mkv"
     # 디코더 검사용 합성 영상 실행
@@ -346,7 +346,7 @@ def test_existing_output_rejected_before_model_calls(tmp_path):
     assert models.detector.calls == 0
 
 # 실행 시간 초과의 부분 상태와 추가 표본 추론 방지 확인
-def test_runtime_limit_is_partial_and_does_not_infer_extra_sample(tmp_path, monkeypatch):
+def test_runtime_limit(tmp_path, monkeypatch):
     # 원본 입력 준비
     source = tmp_path / "source.mkv"
     # 디코더 검사용 합성 영상 실행
@@ -365,14 +365,14 @@ def test_runtime_limit_is_partial_and_does_not_infer_extra_sample(tmp_path, monk
     assert "OBSERVATION_RUNTIME_LIMIT" in result["summary"]["reasons"]
 
 # 관측 중 원본 변경 결과의 원본 귀속 반환 방지 확인
-def test_source_change_during_observation_is_not_returned_as_source_bound_result(tmp_path):
+def test_source_mutation(tmp_path):
     # 원본 입력 준비
     source = tmp_path / "source.mkv"
     # 디코더 검사용 합성 영상 실행
     video(source)
 
     # 원본 변경 모사
-    def changed(event):
+    def source_hook(event):
         # 처리한 표본 수의 비교 결과별 분기
         if event["processedSamples"] == 1:
             # 파일 또는 연결 자원의 사용 구간 시작
@@ -383,43 +383,43 @@ def test_source_change_during_observation_is_not_returned_as_source_bound_result
     with pytest.raises(ValueError, match="VIDEO_SOURCE_CHANGED"):
         # 시험 프레임의 관측 결과 실행
         operational.observations(
-            source, tmp_path / "output", bundle(), duration_ms=500, progress=changed
+            source, tmp_path / "output", bundle(), duration_ms=500, progress=source_hook
         )
 
 # 재등장 연결 식별자의 단일 사건 집계 확인
-def test_reappearing_link_id_is_counted_once_not_as_another_episode():
+def test_duplicate_link():
     # 보존한 관측 기록 생성
-    retained = operational._Retained()
+    retained = operational._SummaryStore()
     # 보존한 자료에 현재 입력 반영
-    retained.update([{"id": "link-one", "endMs": 300}])
+    retained.entries([{"id": "link-one", "endMs": 300}])
     # 보존한 자료에 현재 입력 반영
-    retained.update([])
+    retained.entries([])
     # 보존한 자료에 현재 입력 반영
-    retained.update([{"id": "link-one", "endMs": 500}])
+    retained.entries([{"id": "link-one", "endMs": 500}])
     # 항목 수 값이 1인지 확인
     assert retained.count == 1
     # 구간 종료 시각 값이 500인지 확인
     assert retained.rows["link-one"]["endMs"] == 500
 
 # 사건 식별 색인의 크기 제한과 변경 전 거부 확인
-def test_episode_identity_index_is_bounded_and_rejects_before_mutation(monkeypatch):
+def test_index_limit(monkeypatch):
     # 사건 식별 색인의 크기 제한과 변경 전 거부 의존성의 시험 대역 주입
     monkeypatch.setattr(operational, "MAX_INDEXED_EPISODES", 1)
     # 보존한 관측 기록 생성
-    retained = operational._Retained()
+    retained = operational._SummaryStore()
     # 보존한 자료에 현재 입력 반영
-    retained.update([{"id": "one"}])
+    retained.entries([{"id": "one"}])
     # 입력값 오류 발생 기대
     with pytest.raises(ValueError, match="EPISODE_INDEX_LIMIT"):
         # 보존한 자료에 현재 입력 반영
-        retained.update([{"id": "two"}])
+        retained.entries([{"id": "two"}])
     # 항목 수 값이 1인지 확인
     assert retained.count == 1
     # 기록 행 목록의 비교 자료의 기대 자료 일치 확인
     assert list(retained.rows) == ["one"]
 
 # 헤더의 간접 동작 소스 지문 기록 확인
-def test_header_fingerprints_transitive_behavior_sources(tmp_path):
+def test_source_fingerprints(tmp_path):
     # 원본 입력 준비
     source = tmp_path / "source.mkv"
     # 디코더 검사용 합성 영상 실행
@@ -441,7 +441,7 @@ def test_header_fingerprints_transitive_behavior_sources(tmp_path):
         )
 
 # 후속 디코딩 실패 시 이전 성공 프레임 상태 보존 확인
-def test_next_decode_failure_does_not_relabel_previously_successful_frame(tmp_path, monkeypatch):
+def test_decoder_failure(tmp_path, monkeypatch):
     # 원본 입력 준비
     source = tmp_path / "source.mkv"
     # 디코더 검사용 합성 영상 실행
@@ -449,7 +449,7 @@ def test_next_decode_failure_does_not_relabel_previously_successful_frame(tmp_pa
     # 실제 영상 읽기 객체 준비
     actual_reader = operational.VideoReader
     # 실제 외부 실행을 대신할 시험 객체 정의
-    class FailedReader:
+    class ErrorReader:
 
         # 초기 상태와 입력 계약 구성
         def __init__(self, *args, **kwargs):
@@ -475,7 +475,7 @@ def test_next_decode_failure_does_not_relabel_previously_successful_frame(tmp_pa
             # 사용 자원의 종료 처리 실행
             self.actual.__exit__(*args)
     # 원본 표시 시각을 보존할 영상 읽기 객체의 시험 대역 주입
-    monkeypatch.setattr(operational, "VideoReader", FailedReader)
+    monkeypatch.setattr(operational, "VideoReader", ErrorReader)
     # 시험 프레임의 관측 결과 생성
     result = operational.observations(
         source, tmp_path / "output", bundle(empty=True), duration_ms=500
@@ -496,7 +496,7 @@ def test_next_decode_failure_does_not_relabel_previously_successful_frame(tmp_pa
     assert "frame" not in rows[-1]
 
 # 산출물 마감 동시 실패 시 추론 오류 보존 확인
-def test_inference_error_survives_simultaneous_artifact_finalize_error(tmp_path, monkeypatch):
+def test_finalization_failure(tmp_path, monkeypatch):
     # 원본 입력 준비
     source = tmp_path / "source.mkv"
     # 디코더 검사용 합성 영상 실행
@@ -504,23 +504,23 @@ def test_inference_error_survives_simultaneous_artifact_finalize_error(tmp_path,
     # 실제 진단 파일 기록기 준비
     actual_artifact = operational.DiagnosticArtifact
     # 실제 외부 실행을 대신할 시험 객체 정의
-    class BrokenArtifact(actual_artifact):
+    class FaultyArtifact(actual_artifact):
 
         # 처리 자원 정리
         def __exit__(self, *args):
             # 실제 외부 실행을 대신할 시험 객체 정의
-            class BrokenCompressor:
+            class FaultyCompressor:
 
                 # 버퍼 내보내기
                 def flush(self, mode):
                     # 버퍼 내보내기의 예외 상황 재현
                     raise OSError("FINALIZE_FAILED")
             # 압축 기록기 준비
-            self._compressor = BrokenCompressor()
+            self._compressor = FaultyCompressor()
             # 사용 자원의 종료 처리 반환
             return super().__exit__(*args)
     # 내부 진단을 저장할 기록기의 시험 대역 주입
-    monkeypatch.setattr(operational, "DiagnosticArtifact", BrokenArtifact)
+    monkeypatch.setattr(operational, "DiagnosticArtifact", FaultyArtifact)
     # 자세 관측 오류 발생 기대
     with pytest.raises(RuntimeError, match="POSE_INFERENCE_FAILED") as caught:
         # 시험 프레임의 관측 결과 실행
@@ -531,7 +531,7 @@ def test_inference_error_survives_simultaneous_artifact_finalize_error(tmp_path,
     assert str(caught.value.__cause__) == "FINALIZE_FAILED"
 
 # 마지막 관측 단계 시간 초과의 완료 보고 방지 확인
-def test_final_observation_stage_over_deadline_cannot_report_complete(tmp_path, monkeypatch):
+def test_late_deadline(tmp_path, monkeypatch):
     # 원본 입력 준비
     source = tmp_path / "source.mkv"
     # 디코더 검사용 합성 영상 실행
@@ -544,7 +544,7 @@ def test_final_observation_stage_over_deadline_cannot_report_complete(tmp_path, 
     class SlowLinker:
 
         # 모의 갱신 결과 반환
-        def update(self, *args):
+        def links(self, *args):
             # 제어 가능한 시험 시계의 첫 항목의 1801점0 설정
             clock[0] = 1801.
             # 빈 목록 반환
@@ -561,7 +561,7 @@ def test_final_observation_stage_over_deadline_cannot_report_complete(tmp_path, 
     assert "OBSERVATION_RUNTIME_LIMIT" in result["summary"]["reasons"]
 
 # 추가 표본 시도 없는 정확한 표본 상한의 성공 확인
-def test_exact_sample_cap_is_successful_when_no_extra_sample_is_attempted(tmp_path, monkeypatch):
+def test_exact_cap(tmp_path, monkeypatch):
     # 원본 입력 준비
     source = tmp_path / "source.mkv"
     # 디코더 검사용 합성 영상 실행
@@ -578,7 +578,7 @@ def test_exact_sample_cap_is_successful_when_no_extra_sample_is_attempted(tmp_pa
     assert result["coverage"]["processedSamples"] == 1
 
 # 후보 구간 한정 관측의 표본 제한과 연속성 분리 및 계약 정합 확인
-def test_windowed_observations_run_only_candidate_windows_and_split_continuity(tmp_path):
+def test_candidate_windows(tmp_path):
     # 1초 합성 영상 준비
     source = tmp_path / "windowed-op.mkv"
     video(source, "1.0")

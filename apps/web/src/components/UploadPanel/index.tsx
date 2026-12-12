@@ -142,7 +142,7 @@ const attempts = 3;
 const ceiling = 4000;
 
 // 재시도 대기 밀리초 계산
-const pause = (attempt: number, response: Response | null): number => {
+const backoff = (attempt: number, response: Response | null): number => {
     // 서버가 알려준 재시도 대기 초 읽음
     const header = response?.headers.get("retry-after");
     // 숫자 초 값 변환
@@ -154,7 +154,7 @@ const pause = (attempt: number, response: Response | null): number => {
 };
 
 // 일시 장애와 연결 실패의 제한 재시도 요청
-const retry = async (url: string, init: RequestInit): Promise<Response> => {
+const httpCall = async (url: string, init: RequestInit): Promise<Response> => {
     // 최대 시도 횟수까지 요청 반복
     for (let attempt = 1; ; attempt += 1) {
         // 연결 실패를 빈 응답으로 바꾸고 마지막 시도에서는 오류 전달
@@ -167,7 +167,7 @@ const retry = async (url: string, init: RequestInit): Promise<Response> => {
         // 성공과 재시도 불가 응답 반환
         if (response && !transient.has(response.status)) return response;
         // 다음 시도 대기 시간 계산
-        const wait = pause(attempt, response);
+        const wait = backoff(attempt, response);
         // 마지막 시도와 상한을 넘는 서버 대기 요구의 응답 반환
         if (response && (attempt >= attempts || wait > ceiling)) return response;
         // 다음 시도 전 대기
@@ -274,7 +274,7 @@ export function UploadPanel({ onView }: UploadPanelProps = {}) {
         // 영상 상태 조회
         try {
             // 상태 요청 경로 호출
-            const response = await retry(`/api/uploads/${videoAssetId}`, { cache: "no-store" });
+            const response = await httpCall(`/api/uploads/${videoAssetId}`, { cache: "no-store" });
             // 서버 응답이 성공 조건과 기대 형식을 충족하는지 확인
             if (!response.ok) throw new Error("status-failed");
             // 상태 본문 변환
@@ -408,7 +408,7 @@ export function UploadPanel({ onView }: UploadPanelProps = {}) {
             setPhase("completing");
 
             // 업로드 완료 등록과 같은 의도 식별자의 일시 장애 재시도
-            const completedResponse = await retry(
+            const completedResponse = await httpCall(
                 `/api/uploads/${created.uploadIntentId}/complete`,
                 { method: "POST" }
             );

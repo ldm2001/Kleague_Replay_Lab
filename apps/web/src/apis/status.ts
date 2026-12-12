@@ -12,7 +12,7 @@ import { token } from "./cookie";
 // 상태 요청 처리 의존 기능 계약 정의
 export type StatusApiDependencies = Readonly<{
     // 접근 토큰에서 세션 기록을 찾는 기능
-    resolve: (token: string) => Promise<SessionRecord | null>;
+    lookup: (token: string) => Promise<SessionRecord | null>;
     // 처리 상태 또는 요청 응답 상태
     status: (input: StatusInput) => Promise<StatusResult>;
     // 현재 세션의 최근 업로드 조회 기능
@@ -40,7 +40,7 @@ export const media = async (
     dependencies: StatusApiDependencies,
 ): Promise<Response> => {
     // 세션 쿠키로 익명 세션 조회
-    const record = await dependencies.resolve(token(request) ?? "");
+    const record = await dependencies.lookup(token(request) ?? "");
     // 세션이 없으면 상태 조회 차단
     if (!record) return json({ kind: "UNAUTHORIZED" }, 401);
     // 영상 상태 조회 유스케이스 호출
@@ -64,7 +64,7 @@ export const recent = async (
     dependencies: StatusApiDependencies,
 ): Promise<Response> => {
     // 세션 쿠키로 익명 세션 조회
-    const record = await dependencies.resolve(token(request) ?? "");
+    const record = await dependencies.lookup(token(request) ?? "");
     // 세션이 없으면 최근 결과 조회 차단
     if (!record) return json({ kind: "UNAUTHORIZED" }, 401);
     // 최근 결과 조회 유스케이스 호출

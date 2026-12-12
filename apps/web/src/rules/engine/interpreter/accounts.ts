@@ -80,11 +80,11 @@ const requirement = (
 // 규정 요구사항과 차단 사실
 export const pushAccounts = (facts: PushFacts, rules: RuleSet): PushAccountView => {
     // 밀기 판정 조항 조회
-    const offenceCitations = rules.cite("LAW_12_DIRECT_FREE_KICK");
+    const offenceCitations = rules.citations("LAW_12_DIRECT_FREE_KICK");
     // 징계 구분을 설명하는 규정 인용 확인
-    const disciplineCitations = rules.cite("LAW_12_DISCIPLINE");
+    const disciplineCitations = rules.citations("LAW_12_DISCIPLINE");
     // 정상 속도 확인을 요구하는 규정 인용 확인
-    const speedCitations = rules.cite("VAR_REVIEW_PROCESS");
+    const speedCitations = rules.citations("VAR_REVIEW_PROCESS");
     // 징계 설명에 사용할 첫 인용 계산
     const disciplineEntry = disciplineCitations[0] ?? null;
 

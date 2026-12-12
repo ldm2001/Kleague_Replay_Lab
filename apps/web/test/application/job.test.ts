@@ -8,7 +8,7 @@ import { result as response } from "../../src/apis/job";
 // 작업자 통신 계약 가져옴
 import { WORKER_PROTOCOL } from "@replay/shared-types";
 import {
-    claim,
+    jobLease,
     progress,
     result,
     ObjectLimitError,
@@ -41,7 +41,7 @@ const NOW = new Date("2026-08-29T00:00:00.000Z");
 const clock: Clock = { now: () => NOW };
 
 // 작업 선점 저장소 모형
-class JobStoreFake implements JobStore {
+class JobFake implements JobStore {
     readonly commands: JobClaimCommand[] = [];
     result: JobLease | null = {
         jobId: "11111111-1111-4111-8111-111111111111",
@@ -58,7 +58,7 @@ class JobStoreFake implements JobStore {
     };
 
     // 검증용 선점 구성
-    async claim(command: JobClaimCommand): Promise<JobLease | null> {
+    async lease(command: JobClaimCommand): Promise<JobLease | null> {
         // 입력 조건 명령목록 추가 결과 처리 수행
         this.commands.push(command);
         // 입력 조건 결과 반환
@@ -66,14 +66,14 @@ class JobStoreFake implements JobStore {
     }
 }
 
-describe("claim", () => {
-    it("creates a bounded lease command for a supported job type", async () => {
+describe("jobLease", () => {
+    it("supported job bounded lease", async () => {
         // 지원 작업 선점 실행
-        const repository = new JobStoreFake();
+        const repository = new JobFake();
         // 해시 계산기에 넘긴 원문 토큰 기록 목록 준비
         const hashed: string[] = [];
         // 작업선점 결과를 결과에 저장
-        const result = await claim({
+        const result = await jobLease({
             clock,
             hasher: {
                 // 입력 토큰을 기록하고 고정 해시 반환
@@ -87,7 +87,7 @@ describe("claim", () => {
             repository,
             secret: { token: () => "lease-token" },
             leaseMs: 30_000,
-            source: { read: async () => "http://minio.test/source" }
+            source: { sourceUrl: async () => "http://minio.test/source" }
         })({
             workerId: "video-worker-1",
             jobType: "ANALYZE_VIDEO"
@@ -113,15 +113,15 @@ describe("claim", () => {
         ]);
     });
 
-    it("returns no claim without reading the source when nothing is claimable", async () => {
+    it("empty queue null lease", async () => {
         // 선점할 작업이 없는 저장소 모형 준비
-        const repository = new JobStoreFake();
+        const repository = new JobFake();
         // 선점 결과 없음 설정
         repository.result = null;
         // 원본 주소 발급 호출 기록 목록 준비
         const reads: string[] = [];
         // 작업 선점 결과 조회
-        const result = await claim({
+        const result = await jobLease({
             clock,
             hasher: { sha256: async () => Uint8Array.from([4, 5, 6]) },
             repository,
@@ -129,7 +129,7 @@ describe("claim", () => {
             leaseMs: 30_000,
             source: {
                 // 원본 주소 발급 요청 기록
-                read: async (key) => {
+                sourceUrl: async (key) => {
                     // 발급 요청 객체 경로 기록
                     reads.push(key);
                     // 시험용 원본 주소 반환
@@ -144,17 +144,17 @@ describe("claim", () => {
         expect(reads).toEqual([]);
     });
 
-    it("rejects an unsupported worker or job type before the repository", async () => {
+    it("invalid worker job type rejection", async () => {
         // 잘못된 작업 선점 실행
-        const repository = new JobStoreFake();
+        const repository = new JobFake();
         // 작업 시험용 작업선점 결과 준비
-        const operation = claim({
+        const operation = jobLease({
             clock,
             hasher: { sha256: async () => Uint8Array.from([4, 5, 6]) },
             repository,
             secret: { token: () => "lease-token" },
             leaseMs: 30_000,
-            source: { read: async () => "http://minio.test/source" }
+            source: { sourceUrl: async () => "http://minio.test/source" }
         });
 
         // 입력 오류 내용을 포함한 기대 결과 일치 확인
@@ -172,9 +172,39 @@ describe("claim", () => {
         // 저장소 명령목록의 항목 수 0 확인
         expect(repository.commands).toHaveLength(0);
     });
+
+    it("ENRICH_PERCEPTION lease enrichmentContext", async () => {
+        const repository = new JobFake();
+        const enrichmentContext = {
+            phase1JobId: "44444444-4444-4444-8444-444444444444",
+            shots: [],
+            candidates: [],
+            evidence: []
+        };
+        repository.result = {
+            ...repository.result!,
+            jobType: "ENRICH_PERCEPTION",
+            stage: "EXTRACTING_FACTS",
+            enrichmentContext
+        };
+        const lease = await jobLease({
+            clock,
+            hasher: { sha256: async () => Uint8Array.from([4, 5, 6]) },
+            repository,
+            secret: { token: () => "lease-token" },
+            leaseMs: 30_000,
+            source: { sourceUrl: async () => "http://minio.test/source" }
+        })({ workerId: "enrich-worker-1", jobType: "ENRICH_PERCEPTION" });
+        expect(lease).toMatchObject({
+            jobType: "ENRICH_PERCEPTION",
+            stage: "EXTRACTING_FACTS",
+            enrichmentContext,
+            sourceUrl: "http://minio.test/source"
+        });
+    });
 });
 
-class ProgressStoreFake implements JobProgressStore {
+class ProgressFake implements JobProgressStore {
     readonly commands: JobProgressCommand[] = [];
     result: JobProgress = {
         kind: "UPDATED",
@@ -194,9 +224,9 @@ class ProgressStoreFake implements JobProgressStore {
 }
 
 describe("progress", () => {
-    it("hashes the lease token and records a bounded progress update", async () => {
+    it("hashed token bounded progress", async () => {
         // 진행 상태 저장 실행
-        const repository = new ProgressStoreFake();
+        const repository = new ProgressFake();
         // 해시계산기 시험 입력으로 해시 자료 생성
         const hasher = { sha256: async () => Uint8Array.from([1, 2, 3]) };
         // 진행률 결과를 결과에 저장
@@ -226,9 +256,9 @@ describe("progress", () => {
         }]);
     });
 
-    it("rejects an invalid lease or progress before the repository", async () => {
+    it("invalid lease progress rejection", async () => {
         // 잘못된 진행 상태 실행
-        const repository = new ProgressStoreFake();
+        const repository = new ProgressFake();
         // 작업 시험용 진행률 결과 준비
         const operation = progress({
             clock,
@@ -260,7 +290,7 @@ describe("progress", () => {
     });
 });
 
-class ResultStoreFake implements JobResultStore {
+class ResultFake implements JobResultStore {
     readonly commands: JobResultCommand[] = [];
     response: JobResult = { kind: "ACCEPTED" };
 
@@ -273,7 +303,7 @@ class ResultStoreFake implements JobResultStore {
     }
 }
 
-class PerceptionResultStore extends ResultStoreFake {
+class PerceptionFake extends ResultFake {
     readonly preflightCommands: JobResultPreflightCommand[] = [];
     preflightResponse: JobResultPreflight = {
         kind: "AUTHORIZED",
@@ -352,8 +382,8 @@ const baselinePayload = () => ({
 });
 
 describe("result", () => {
-    it("rejects a newly submitted FRAME interval before preflight or storage reads", async () => {
-        const repository = new PerceptionResultStore();
+    it("new FRAME interval early rejection", async () => {
+        const repository = new PerceptionFake();
         const storage = new ResultStorage();
         const payload = perceptionPayload();
         const changed = {
@@ -372,8 +402,8 @@ describe("result", () => {
         expect(storage.calls).toEqual([]);
     });
 
-    it("accepts the valid baseline payload used by the malformed input cases", async () => {
-        const repository = new ResultStoreFake();
+    it("valid baseline payload", async () => {
+        const repository = new ResultFake();
         await expect(result({
             clock, repository, hasher: { sha256: async () => Uint8Array.from([1]) }
         })({
@@ -398,8 +428,8 @@ describe("result", () => {
         ["array failure code", () => ({
             kind: "FAILED", failureCode: ["WORKER_ERROR"], retryable: false
         })]
-    ])("answers a malformed %s with invalid input instead of an exception", async (_name, build) => {
-        const repository = new PerceptionResultStore();
+    ])("malformed %s INVALID_INPUT", async (_name, build) => {
+        const repository = new PerceptionFake();
         const storage = new ResultStorage();
         const diagnostic = vi.fn();
         // 실제 요청 변환과 유스케이스 검증을 거친 응답 생성
@@ -416,7 +446,7 @@ describe("result", () => {
                 hasher: { sha256: async () => Uint8Array.from([1]) },
                 diagnostic
             }),
-            claim: async () => null,
+            lease: async () => null,
             progress: async () => ({ kind: "NOT_FOUND" }),
             evidence: async () => ({ kind: "NOT_FOUND" })
         });
@@ -428,8 +458,8 @@ describe("result", () => {
         expect(diagnostic).not.toHaveBeenCalled();
     });
 
-    it.each([[null], [undefined], [[]], ["FAILED"], [7]])("rejects a non-object payload %j inside the use case", async (value) => {
-        const repository = new ResultStoreFake();
+    it.each([[null], [undefined], [[]], ["FAILED"], [7]])("non-object payload %j rejection", async (value) => {
+        const repository = new ResultFake();
         await expect(result({
             clock, repository, hasher: { sha256: async () => Uint8Array.from([1]) }
         })({
@@ -439,7 +469,7 @@ describe("result", () => {
         expect(repository.commands).toEqual([]);
     });
 
-    it.each(["ARTIFACT", "REFERENCE"])("does not record a normal %s rejection as an exception", async (reason) => {
+    it.each(["ARTIFACT", "REFERENCE"])("normal %s non-exception", async (reason) => {
         // 정상 파일 검증 거부와 진단 수집 준비
         const storage = new ResultStorage();
         const payload = perceptionPayload();
@@ -452,7 +482,7 @@ describe("result", () => {
         await expect(result({
             clock,
             storage,
-            repository: new PerceptionResultStore(),
+            repository: new PerceptionFake(),
             hasher: { sha256: async () => new Uint8Array(32) },
             diagnostic
         })({
@@ -467,7 +497,7 @@ describe("result", () => {
     });
 
     it.each(["success", "throw", "reject", "pending"])(
-        "records only safe metadata for storage exceptions when the diagnostic sink ends with %s",
+        "safe storage exception metadata %s",
         async (mode) => {
             // 실제 객체 읽기 예외와 진단 기능 준비
             const storage = new ResultStorage();
@@ -483,7 +513,7 @@ describe("result", () => {
             await expect(result({
                 clock,
                 storage,
-                repository: new PerceptionResultStore(),
+                repository: new PerceptionFake(),
                 hasher: { sha256: async () => new Uint8Array(32) },
                 diagnostic
             })({
@@ -503,11 +533,11 @@ describe("result", () => {
     );
 
     it.each(["PREFLIGHT", "ADMISSION", "EVALUATION", "PERSISTENCE", "ASYNC_PERSISTENCE"])(
-        "preserves the original %s exception and records only private stage metadata",
+        "original %s exception stage metadata",
         async (stage) => {
             // 단계별 실패와 비공개 진단 수집 준비
             const error = new Error("private token object key payload");
-            const repository = new PerceptionResultStore();
+            const repository = new PerceptionFake();
             const storage = new ResultStorage();
             const diagnostic = vi.fn();
             const save = vi.spyOn(repository, "result");
@@ -555,10 +585,10 @@ describe("result", () => {
         }
     );
 
-    it.each([false, true])("does not mask persistence errors when diagnostics fail asynchronously %s", async (asyncFailure) => {
+    it.each([false, true])("async diagnostic failure non-masking %s", async (asyncFailure) => {
         // 저장 실패와 진단 실패의 독립 예외 준비
         const error = new Error("persistence");
-        const repository = new PerceptionResultStore();
+        const repository = new PerceptionFake();
         repository.result = async () => { throw error; };
         const diagnostic = vi.fn(() => {
             // 진단 전송 실패를 동기 및 비동기 형태로 재현
@@ -583,9 +613,9 @@ describe("result", () => {
         expect(diagnostic).toHaveBeenCalledOnce();
     });
 
-    it.each([perceptionPayload, avPerceptionPayload])("keeps successful commands and API responses private for %s", async (build) => {
+    it.each([perceptionPayload, avPerceptionPayload])("private success response %s", async (build) => {
         // 실제 유스케이스와 응답 계층을 연결할 자료 준비
-        const repository = new PerceptionResultStore();
+        const repository = new PerceptionFake();
         const diagnostic = vi.fn();
         const payload = build();
         const original = structuredClone(payload);
@@ -604,7 +634,7 @@ describe("result", () => {
         }), { jobId: PERCEPTION_JOB_ID }, {
             key: "key",
             result: operation,
-            claim: async () => null,
+            lease: async () => null,
             progress: async () => ({ kind: "NOT_FOUND" }),
             evidence: async () => ({ kind: "NOT_FOUND" })
         });
@@ -627,9 +657,9 @@ describe("result", () => {
         expect(payload).toEqual(original);
     });
 
-    it("automatically reviews verified local output without trusting Worker facts or completion claims", async () => {
+    it("verified local output automatic review", async () => {
         // 저장소 시험용 인식 결과 저장소 준비
-        const repository = new PerceptionResultStore();
+        const repository = new PerceptionFake();
         // 전송자료 시험용 인식전송자료 결과 준비
         const payload = perceptionPayload();
         // 작업 시험용 결과 준비
@@ -664,9 +694,9 @@ describe("result", () => {
             }
         });
     });
-    it("preflights and verifies both visual and audio-associated references for a v2 run", async () => {
+    it("v2 visual audio reference verification", async () => {
         // 저장소 시험용 인식 결과 저장소 준비
-        const repository = new PerceptionResultStore();
+        const repository = new PerceptionFake();
         // 저장공간 시험용 결과 저장공간 준비
         const storage = new ResultStorage();
         // 전송자료 시험용 인식 전송자료 결과 준비
@@ -720,9 +750,9 @@ describe("result", () => {
                 return payload;
             }
         ]
-    ])("rejects %s before preflight", async (_name, build) => {
+    ])("pre-preflight %s rejection", async (_name, build) => {
         // 저장소 시험용 인식 결과 저장소 준비
-        const repository = new PerceptionResultStore();
+        const repository = new PerceptionFake();
         // 입력 오류 내용을 포함한 기대 결과 일치 확인
         await expect(
             result({
@@ -742,9 +772,9 @@ describe("result", () => {
         expect(repository.preflightCommands).toHaveLength(0);
     });
 
-    it("rejects a wrong-hash audio clip before repository write", async () => {
+    it("wrong-hash audio clip rejection", async () => {
         // 저장소 시험용 인식 결과 저장소 준비
-        const repository = new PerceptionResultStore();
+        const repository = new PerceptionFake();
         // 저장공간 시험용 결과 저장공간 준비
         const storage = new ResultStorage();
         // 저장공간 메타정보목록 묶음 결과 처리 수행
@@ -770,9 +800,9 @@ describe("result", () => {
         // 저장소 명령목록의 항목 수 0 확인
         expect(repository.commands).toHaveLength(0);
     });
-    it("hashes the lease token and submits validated video metadata", async () => {
+    it("hashed token validated video metadata", async () => {
         // 검증 결과 저장 실행
-        const repository = new ResultStoreFake();
+        const repository = new ResultFake();
         // 작업 시험용 결과 준비
         const operation = result({
             clock,
@@ -814,9 +844,9 @@ describe("result", () => {
         ]);
     });
 
-    it("submits a nonretryable worker failure", async () => {
+    it("nonretryable worker failure", async () => {
         // 저장소 시험용 결과 저장소 모의 준비
-        const repository = new ResultStoreFake();
+        const repository = new ResultFake();
         // 작업 시험용 결과 준비
         const operation = result({
             clock,
@@ -872,9 +902,9 @@ describe("result", () => {
             30_000,
             undefined
         ]
-    ])("passes a retry time only for %s that allows it", async (_name, body, retryMs, retryAt) => {
+    ])("conditional retry window %s", async (_name, body, retryMs, retryAt) => {
         // 저장소 시험용 결과 저장소 모의 준비
-        const repository = new ResultStoreFake();
+        const repository = new ResultFake();
         // 재시도 대기 정책 유무를 바꾼 결과 처리 준비
         const operation = result({
             clock,
@@ -902,9 +932,9 @@ describe("result", () => {
         expect(Object.hasOwn(repository.commands[0] ?? {}, "retryAt")).toBe(retryAt !== undefined);
     });
 
-    it("submits baseline analysis shots and candidates", async () => {
+    it("baseline shots candidates submission", async () => {
         // 저장소 시험용 결과 저장소 모의 준비
-        const repository = new ResultStoreFake();
+        const repository = new ResultFake();
         // 작업 시험용 결과 준비
         const operation = result({
             clock,
@@ -955,9 +985,9 @@ describe("result", () => {
         expect(repository.commands[0]?.payload).toEqual(payload);
     });
 
-    it("requires a perception run from the local observers pipeline", async () => {
+    it("local observers perception requirement", async () => {
         // 저장소 시험용 결과 저장소 모의 준비
-        const repository = new ResultStoreFake();
+        const repository = new ResultFake();
         // 작업 시험용 결과 준비
         const operation = result({
             clock,
@@ -1008,9 +1038,9 @@ describe("result", () => {
                 payload.evidence.push({ ...payload.evidence[0] });
             }
         ]
-    ])("rejects duplicate %s values before perception preflight", (_name, duplicate) => {
+    ])("duplicate %s pre-preflight rejection", (_name, duplicate) => {
         // 저장소 시험용 인식 결과 저장소 준비
-        const repository = new PerceptionResultStore();
+        const repository = new PerceptionFake();
         // 전송자료 시험용 깊은복사 결과 준비
         const payload = structuredClone(perceptionPayload()) as any;
         // 중복 제출 조건을 만들도록 전송자료 변경
@@ -1040,9 +1070,9 @@ describe("result", () => {
     it.each([
         { expectedSamples: 0, processedSamples: 0, failedSamples: 0 },
         { expectedSamples: 3, processedSamples: 3, failedSamples: 0 }
-    ])("rejects invalid observer sampling arithmetic before preflight %j", async (coverage) => {
+    ])("invalid sampling arithmetic %j", async (coverage) => {
         // 저장소 시험용 인식 결과 저장소 준비
-        const repository = new PerceptionResultStore();
+        const repository = new PerceptionFake();
         // 전송자료 시험용 깊은복사 결과 준비
         const payload = structuredClone(perceptionPayload()) as any;
         // 객체 결과 처리 수행
@@ -1066,9 +1096,9 @@ describe("result", () => {
         expect(repository.preflightCommands).toHaveLength(0);
     });
 
-    it("preflights the lease and source, verifies private objects, refreshes the clock and submits no facts", async () => {
+    it("verified perception factless submission", async () => {
         // 저장소 시험용 인식 결과 저장소 준비
-        const repository = new PerceptionResultStore();
+        const repository = new PerceptionFake();
         // 저장공간 시험용 결과 저장공간 준비
         const storage = new ResultStorage();
         // 시험자료 시험용 2개 항목 목록 준비
@@ -1126,14 +1156,14 @@ describe("result", () => {
         expect(repository.commands[0]).not.toHaveProperty("facts");
     });
 
-    it("returns INVALID_RESULT without object access when the authoritative source is unavailable or different", async () => {
+    it("source mismatch INVALID_RESULT", async () => {
         // 2개 항목 목록의 각 사례 순회
         for (const sourceSha256 of [
             Uint8Array.from([1]),
             Uint8Array.from(Buffer.from("d".repeat(64), "hex"))
         ]) {
             // 저장소 시험용 인식 결과 저장소 준비
-            const repository = new PerceptionResultStore();
+            const repository = new PerceptionFake();
             // 저장소 사전점검 응답객체를 기존 항목 및 원본 해시 자료로 설정
             repository.preflightResponse = {
                 ...repository.preflightResponse,
@@ -1165,7 +1195,7 @@ describe("result", () => {
         }
     });
 
-    it("rejects missing, oversized, size-mismatched or hash-mismatched private objects without throwing", async () => {
+    it("invalid private object rejection", async () => {
         // 시험자료 시험용 6개 항목 목록 준비
         const cases = [
             [
@@ -1216,7 +1246,7 @@ describe("result", () => {
         // 시험자료의 각 사례 순회
         for (const [_name, change] of cases) {
             // 저장소 시험용 인식 결과 저장소 준비
-            const repository = new PerceptionResultStore();
+            const repository = new PerceptionFake();
             // 저장공간 시험용 결과 저장공간 준비
             const storage = new ResultStorage();
             // 변경 결과 처리 수행
@@ -1243,7 +1273,7 @@ describe("result", () => {
         }
 
         // 저장소 시험용 인식 결과 저장소 준비
-        const repository = new PerceptionResultStore();
+        const repository = new PerceptionFake();
         // 저장공간 시험용 결과 저장공간 준비
         const storage = new ResultStorage();
         // 저장공간 메타정보를 시험 동작 함수 값으로 설정
@@ -1271,9 +1301,9 @@ describe("result", () => {
     it.each([
         ["perception/", "ARTIFACT"],
         ["evidence/", "REFERENCE"]
-    ])("classifies an over-limit %s object as unverifiable instead of a storage fault", async (prefix, reason) => {
+    ])("over-limit %s unverifiable classification", async (prefix, reason) => {
         // 저장소 시험용 인식 결과 저장소 준비
-        const repository = new PerceptionResultStore();
+        const repository = new PerceptionFake();
         // 저장공간 시험용 결과 저장공간 준비
         const storage = new ResultStorage();
         // 지정 경로의 객체만 검증 상한 초과로 응답하는 메타정보 설정
@@ -1303,9 +1333,9 @@ describe("result", () => {
         expect(repository.commands).toHaveLength(0);
     });
 
-    it("returns lease preflight failures before private object verification", async () => {
+    it("lease preflight failure short-circuit", async () => {
         // 저장소 시험용 인식 결과 저장소 준비
-        const repository = new PerceptionResultStore();
+        const repository = new PerceptionFake();
         // 저장소 사전점검 응답객체를 종류 임대 자료로 설정
         repository.preflightResponse = { kind: "STALE_LEASE" };
         // 저장공간 시험용 결과 저장공간 준비
@@ -1329,9 +1359,9 @@ describe("result", () => {
         expect(storage.calls).toHaveLength(0);
     });
 
-    it("rejects a run whose private retention expires during object verification", async () => {
+    it("mid-verification retention expiry", async () => {
         // 저장소 시험용 인식 결과 저장소 준비
-        const repository = new PerceptionResultStore();
+        const repository = new PerceptionFake();
         // 저장소 사전점검 응답객체를 기존 항목 및 만료시각 시점 2026 09 00 04 자료로 설정
         repository.preflightResponse = {
             ...repository.preflightResponse,
@@ -1360,9 +1390,9 @@ describe("result", () => {
         expect(repository.commands).toHaveLength(0);
     });
 
-    it("rejects malformed completion data before the repository", async () => {
+    it("malformed completion early rejection", async () => {
         // 저장소 시험용 결과 저장소 모의 준비
-        const repository = new ResultStoreFake();
+        const repository = new ResultFake();
         // 작업 시험용 결과 준비
         const operation = result({
             clock,
@@ -1404,5 +1434,72 @@ describe("result", () => {
 
         // 저장소 명령목록의 항목 수 0 확인
         expect(repository.commands).toHaveLength(0);
+    });
+
+    it("ENRICH_PERCEPTION Phase 1 evidence reuse", async () => {
+        const phase1JobId = "99999999-9999-4999-8999-999999999999";
+        const reusedKey = `evidence/${PERCEPTION_ANALYSIS_ID}/${phase1JobId}/candidate-0001.jpg`;
+        const payload = perceptionPayload();
+        const reusedEvidence = {
+            ...payload.evidence![0]!,
+            objectKey: reusedKey
+        };
+        const reusedPayload = {
+            ...payload,
+            evidence: [reusedEvidence]
+        };
+        const repository = new PerceptionFake();
+        repository.preflightResponse = {
+            ...(repository.preflightResponse as Extract<JobResultPreflight, { kind: "AUTHORIZED" }>),
+            jobType: "ENRICH_PERCEPTION",
+            phase1JobId,
+            reusableEvidence: [reusedEvidence]
+        };
+        const storage = new ResultStorage();
+        storage.heads.set(reusedKey, {
+            sizeBytes: 2_048,
+            contentSha256: Uint8Array.from(Buffer.from(PERCEPTION_EVIDENCE_SHA256, "hex"))
+        });
+        await expect(
+            result({
+                clock,
+                hasher: { sha256: async () => Uint8Array.from([1]) },
+                repository,
+                storage
+            })({
+                jobId: PERCEPTION_JOB_ID,
+                workerId: "enrich-worker-1",
+                jobRevision: 2,
+                leaseToken: "lease-token",
+                payload: reusedPayload
+            })
+        ).resolves.toEqual({ kind: "ACCEPTED" });
+
+        // 1단계 DB 기록과 일치하지 않는 타 작업 객체 키의 재사용 거부 확인
+        const foreignKey = `evidence/${PERCEPTION_ANALYSIS_ID}/88888888-8888-4888-8888-888888888888/candidate-0001.jpg`;
+        storage.heads.set(foreignKey, {
+            sizeBytes: 2_048,
+            contentSha256: Uint8Array.from(Buffer.from(PERCEPTION_EVIDENCE_SHA256, "hex"))
+        });
+        const foreignRepo = new PerceptionFake();
+        foreignRepo.preflightResponse = repository.preflightResponse;
+        await expect(
+            result({
+                clock,
+                hasher: { sha256: async () => Uint8Array.from([1]) },
+                repository: foreignRepo,
+                storage
+            })({
+                jobId: PERCEPTION_JOB_ID,
+                workerId: "enrich-worker-1",
+                jobRevision: 2,
+                leaseToken: "lease-token",
+                payload: {
+                    ...payload,
+                    evidence: [{ ...reusedEvidence, objectKey: foreignKey }]
+                }
+            })
+        ).resolves.toEqual({ kind: "INVALID_RESULT", reason: "REFERENCE" });
+        expect(foreignRepo.commands).toHaveLength(0);
     });
 });

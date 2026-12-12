@@ -15,7 +15,7 @@ from typing import Any
 # 승인 모델 목록과 명세 조회와 오류 코드 접두사 함수 읽음
 from .catalog import approvedModel, codePrefix, manifestModel
 # 자산 전송 관련 함수와 자료형 읽음
-from .transport import boundedDownload
+from .transport import boundedStream
 
 
 # 읽기 묶음 크기에 1024 및 1024의 곱 저장
@@ -52,18 +52,18 @@ def verification(model_key: str, directory: Path | str) -> dict[str, Any]:
     return provenance(model_key, model, verified)
 
 # 관측 모델 자산 내려받음
-def download(model_key: str, directory: Path | str) -> dict[str, Any]:
+def modelCache(model_key: str, directory: Path | str) -> dict[str, Any]:
     # 승인된 모델으로 모델 키의 계약 확인
     approvedModel(model_key)
     # 모델에 자산 명세 모델 처리 결과 저장
     model = manifestModel(model_key)
     # 모델 폴더에 명세의 모든 파일을 내려받은 폴더 저장
-    model_dir = cacheDownload(model_key, directory, model["files"])
+    model_dir = cachedDirectory(model_key, directory, model["files"])
     # 고정 판본과 해시의 무결성 확인 결과 반환
     return verification(model_key, model_dir)
 
 # 승인 모델의 명세 파일을 캐시 폴더에 채워 폴더 반환
-def cacheDownload(model_key: str, directory: Path | str, entries: list[dict[str, Any]]) -> Path:
+def cachedDirectory(model_key: str, directory: Path | str, entries: list[dict[str, Any]]) -> Path:
     # 모델 폴더에 외부 폴더 처리 결과 저장
     model_dir = externalDirectory(directory, model_key)
     # 모델 폴더에 필요한 출력 폴더 생성
@@ -84,7 +84,7 @@ def cacheDownload(model_key: str, directory: Path | str, entries: list[dict[str,
             # 현재 항목의 남은 처리를 생략하고 다음 항목 확인
             continue
         # 명세 항목 내려받기에 필요한 입력을 전달해 처리
-        entryDownload(destination, model_key, entry)
+        cachedEntry(destination, model_key, entry)
     # 내려받기를 마친 모델 폴더 반환
     return model_dir
 
@@ -121,7 +121,7 @@ def entryValidation(path: Path, entry: dict[str, Any], model_key: str) -> None:
         )
 
 # 자산 항목 내려받음
-def entryDownload(destination: Path, model_key: str, entry: dict[str, Any]) -> None:
+def cachedEntry(destination: Path, model_key: str, entry: dict[str, Any]) -> None:
     # 저장소 보호 검사으로 대상 파일의 계약 확인
     repositoryGuard(destination, model_key)
     # 파일 핸들 번호·임시 파일 이름에 고유 임시 파일 생성 처리 결과 저장
@@ -136,11 +136,11 @@ def entryDownload(destination: Path, model_key: str, entry: dict[str, Any]) -> N
     # 실패 시 아래 예외 처리로 정리할 작업 시작
     try:
         # 상한 적용 내려받기에 필요한 입력을 전달해 처리
-        boundedDownload(
+        boundedStream(
             model_key,
             entry["name"],
             descriptor,
-            remainingTime(started, entry, model_key),
+            timeBudget(started, entry, model_key),
         )
         # 운영체제 도구의 열린 자원 정리
         os.close(descriptor)
@@ -173,7 +173,7 @@ def entryDownload(destination: Path, model_key: str, entry: dict[str, Any]) -> N
         temporary.unlink(missing_ok=True)
 
 # 남은 내려받기 시간 계산
-def remainingTime(started: float, entry: dict[str, Any], model_key: str) -> float:
+def timeBudget(started: float, entry: dict[str, Any], model_key: str) -> float:
     # 전체 내려받기 한도에서 실제 경과 시간을 빼 남은 시간 계산
     remaining = MAX_DOWNLOAD_SECONDS - (time.monotonic() - started)
     # 모델 내려받기 제한 시간을 감지해 잘못된 입력의 후속 사용 차단
@@ -188,7 +188,7 @@ def remainingTime(started: float, entry: dict[str, Any], model_key: str) -> floa
 # 내려받기 기한 초과 알림
 def deadline(started: float, entry: dict[str, Any], model_key: str) -> None:
     # 남은 시간에 필요한 입력을 전달해 처리
-    remainingTime(started, entry, model_key)
+    timeBudget(started, entry, model_key)
 
 # 모델 경로를 해석하고 저장소 밖의 안전한 위치인지 확인
 def externalDirectory(directory: Path | str, model_key: str) -> Path:

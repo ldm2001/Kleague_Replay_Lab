@@ -99,7 +99,7 @@ class CompletionDouble implements UploadCompletionStore {
         season: "2026",
         expiresAt: "2026-08-24T00:15:00.000Z",
     };
-    readonly commands: Array<Parameters<UploadCompletionStore["complete"]>[0]> = [];
+    readonly commands: Array<Parameters<UploadCompletionStore["completion"]>[0]> = [];
     replayed: string | null = null;
 
     // 검증용 소유권 구성
@@ -115,7 +115,7 @@ class CompletionDouble implements UploadCompletionStore {
     }
 
     // 검증용 완료 구성
-    async complete(command: Parameters<UploadCompletionStore["complete"]>[0]) {
+    async completion(command: Parameters<UploadCompletionStore["completion"]>[0]) {
         // 입력 조건 명령목록 추가 결과 처리 수행
         this.commands.push(command);
         // 종류 및 영상 자산 식별자 자료 반환
@@ -124,7 +124,7 @@ class CompletionDouble implements UploadCompletionStore {
 }
 
 describe("upload", () => {
-    it("creates a short-lived private upload grant and intent command", async () => {
+    it("private upload grant intent command", async () => {
         // 저장공간 시험용 저장공간 준비
         const storage = new StorageDouble();
         // 저장소 시험용 의도 준비
@@ -164,7 +164,7 @@ describe("upload", () => {
         expect(storage.requests[0]?.expiresAt).toBe("2026-08-24T00:15:00.000Z");
     });
 
-    it("keeps the selected competition context in the intent command", async () => {
+    it("intent competition context", async () => {
         // 저장공간 시험용 저장공간 준비
         const storage = new StorageDouble();
         // 저장소 시험용 의도 준비
@@ -186,7 +186,7 @@ describe("upload", () => {
         expect(repository.commands[0]).toMatchObject({ competition: "K리그2", season: "2026" });
     });
 
-    it("cleans up the grant when the session cannot be persisted", async () => {
+    it("session failure grant cleanup", async () => {
         // 저장공간 시험용 저장공간 준비
         const storage = new StorageDouble();
         // 저장소 시험용 의도 준비
@@ -208,7 +208,7 @@ describe("upload", () => {
         expect(storage.cleaned).toEqual(["temporary/session/video.mp4"]);
     });
 
-    it("rejects invalid size, content type, rights, and session before external ports", async () => {
+    it("invalid upload input rejection", async () => {
         // 저장공간 시험용 저장공간 준비
         const storage = new StorageDouble();
         // 저장소 시험용 의도 준비
@@ -279,8 +279,8 @@ describe("upload", () => {
     });
 });
 
-describe("completeUpload", () => {
-    it("heads the private object and creates a validating video asset command", async () => {
+describe("completion", () => {
+    it("object head pending asset command", async () => {
         // 저장공간 시험용 객체 준비
         const storage = new ObjectDouble();
         // 저장소 시험용 완료처리 준비
@@ -312,7 +312,7 @@ describe("completeUpload", () => {
         });
     });
 
-    it("replays the existing video asset when the same intent was already completed", async () => {
+    it("completed intent asset replay", async () => {
         // 저장공간 시험용 객체 준비
         const storage = new ObjectDouble();
         // 저장소 시험용 완료처리 준비
@@ -334,7 +334,7 @@ describe("completeUpload", () => {
         expect(repository.commands).toHaveLength(0);
     });
 
-    it("rejects missing intent, missing object, and size mismatch without completing", async () => {
+    it("missing intent object size mismatch", async () => {
         // 저장공간 시험용 객체 준비
         const storage = new ObjectDouble();
         // 저장소 시험용 완료처리 준비

@@ -1,0 +1,284 @@
+from __future__ import annotations
+from dataclasses import replace
+import json
+import os
+from pathlib import Path
+from typing import Any, Callable, Mapping
+from ..application.pipeline import candidate, entry, shot, video
+from ..domain.audio import association
+from ..domain.models import (
+    AV_OBSERVER_PIPELINE_VERSION,
+    Candidate,
+    Evidence,
+    PipelineResult,
+    Shot,
+    VideoMetadata,
+)
+from .evidence import evidence
+from .interactions import enrichment as interactionEnrichment
+from .perception import PerceptionAdapter
+from .probe import videoMeta
+from .streams import clipStreams, streamCache
+
+# 1단계 샷 목록을 도메인 모델로 복원
+def savedShots(raw: object) -> tuple[Shot, ...]:
+    if not isinstance(raw, list):
+        raise ValueError("ENRICHMENT_SHOTS_INVALID")
+    items: list[Shot] = []
+    for value in raw:
+        if not isinstance(value, Mapping):
+            raise ValueError("ENRICHMENT_SHOTS_INVALID")
+        items.append(
+            Shot(
+                index=int(value["index"]),
+                start_ms=int(value["startMs"]),
+                end_ms=int(value["endMs"]),
+                playback_speed=str(value.get("playbackSpeed") or "UNKNOWN"),
+                is_replay=value.get("isReplay"),
+                camera_angle=value.get("cameraAngle"),
+            )
+        )
+    return tuple(items)
+
+# 1단계 후보 목록을 도메인 모델로 복원
+def savedCandidates(raw: object) -> tuple[Candidate, ...]:
+    if not isinstance(raw, list):
+        raise ValueError("ENRICHMENT_CANDIDATES_INVALID")
+    items: list[Candidate] = []
+    for value in raw:
+        if not isinstance(value, Mapping):
+            raise ValueError("ENRICHMENT_CANDIDATES_INVALID")
+        reasons = value.get("reasons") or ()
+        shot_indices = value.get("shotIndices") or ()
+        items.append(
+            Candidate(
+                index=int(value["index"]),
+                category=str(value.get("category") or "OTHER"),
+                start_ms=int(value["startMs"]),
+                end_ms=int(value["endMs"]),
+                anchor_ms=int(value["anchorMs"]),
+                confidence=float(value.get("confidence", 0.0)),
+                camera_sufficiency=str(value.get("cameraSufficiency") or "LOW"),
+                reasons=tuple(str(item) for item in reasons),
+                shot_indices=tuple(int(item) for item in shot_indices),
+                tracking=value.get("tracking"),
+                scene_event=value.get("sceneEvent"),
+                broadcast_cue=value.get("broadcastCue"),
+            )
+        )
+    return tuple(items)
+
+# 1단계 저장 증거 목록을 재사용 모델로 복원
+def savedEvidence(raw: object, *, source_has_audio: bool) -> tuple[Evidence, ...]:
+    if not isinstance(raw, list):
+        raise ValueError("ENRICHMENT_EVIDENCE_INVALID")
+    items: list[Evidence] = []
+    for value in raw:
+        if not isinstance(value, Mapping):
+            raise ValueError("ENRICHMENT_EVIDENCE_INVALID")
+        kind = str(value["kind"])
+        object_key = str(value["objectKey"])
+        content_sha256 = str(value["contentSha256"])
+        start_ms = int(value["startMs"])
+        end_ms = int(value["endMs"])
+        items.append(
+            Evidence(
+                candidate_index=int(value["candidateIndex"]),
+                kind=kind,
+                path=Path("evidence") / Path(object_key).name,
+                timestamp_ms=start_ms,
+                start_ms=start_ms,
+                end_ms=end_ms,
+                audio_status=(
+                    ("PRESERVED" if source_has_audio else "OMITTED_NO_SOURCE_AUDIO")
+                    if kind == "CLIP"
+                    else None
+                ),
+                audio_reason=None,
+                object_key=object_key,
+                content_sha256=content_sha256,
+            )
+        )
+    return tuple(items)
+
+# 재사용 증거와 신규 로컬 증거를 보고서 형식으로 직렬화
+def evidenceEntry(item: Evidence, root: Path) -> dict[str, Any]:
+    if item.object_key is not None and item.content_sha256 is not None:
+        return {
+            "candidate_index": item.candidate_index,
+            "kind": item.kind,
+            "reused": True,
+            "object_key": item.object_key,
+            "content_sha256": item.content_sha256,
+            "timestamp_ms": item.timestamp_ms,
+            "start_ms": item.start_ms,
+            "end_ms": item.end_ms,
+            "audio_status": item.audio_status,
+            "audio_reason": item.audio_reason,
+        }
+    return entry(item, root)
+
+# 1단계 스캔을 재사용하고 승인 모델·음향 관측과 부족 증거만 보강 실행
+def enrichment(
+    source: Path | str,
+    output: Path | str,
+    context: Mapping[str, object],
+    *,
+    progress: Callable[[str, int, str], None] | None = None,
+    check_cancelled: Callable[[], None] | None = None,
+    probe_fn: Callable[[Path | str], VideoMetadata] | None = None,
+    perception_adapter: Any | None = None,
+    evidence_builder: Any | None = None,
+    private_observations: Callable[..., dict[str, Any]] | None = None,
+    source_has_audio: bool | None = None,
+) -> PipelineResult:
+    if not isinstance(context, Mapping):
+        raise ValueError("ENRICHMENT_CONTEXT_REQUIRED")
+    # 원본 메타데이터 확인과 출력 디렉터리 준비
+    metadata = (probe_fn or videoMeta)(source)
+    root = Path(output).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    # 1단계 재사용 클립의 음향 보존 여부를 원본 스트림 기준으로 확인
+    with streamCache(metadata.source):
+        if source_has_audio is None:
+            has_audio = clipStreams(metadata.source).audio_index is not None
+        else:
+            has_audio = source_has_audio
+        shot_list = savedShots(context.get("shots"))
+        candidate_list = savedCandidates(context.get("candidates"))
+        reused_evidence = savedEvidence(context.get("evidence"), source_has_audio=has_audio)
+        # 2단계 보강 시작 진행률 보고
+        if progress:
+            progress("EXTRACTING_FACTS", 20, "enrichment-perception")
+        # 1단계 추적 요약을 유지한 채 승인 모델과 음향 DSP 관측 실행
+        adapter = perception_adapter or PerceptionAdapter(
+            progress=progress,
+            check_cancelled=check_cancelled,
+            audio_enabled=True,
+            preserve_existing_tracking=True,
+        )
+        observed = adapter(metadata.source, root, metadata, candidate_list, shot_list)
+        candidate_list, perception = observed.candidates, observed.perception
+        # 음향 결합 실행 판본의 필수 음향 자료 확인
+        if perception.get("schemaVersion") != "perception-run-v2" or not isinstance(
+            perception.get("audio"), dict
+        ):
+            raise ValueError("PERCEPTION_AUDIO_REQUIRED")
+        # 관측으로 확장·추가된 후보의 샷 중첩 관계 재계산
+        candidate_list = tuple(
+            replace(
+                item,
+                shot_indices=tuple(
+                    item_shot.index
+                    for item_shot in shot_list
+                    if item_shot.end_ms >= item.start_ms and item_shot.start_ms <= item.end_ms
+                ),
+            )
+            for item in candidate_list
+        )
+        # 1단계 재사용 클립으로 덮이지 않는 확장·신규 후보만 선별해 증거 생성
+        missing_candidates = tuple(
+            item
+            for item in candidate_list
+            if (
+                item.scene_event is not None
+                or item.broadcast_cue is not None
+                or "LOCAL_OBSERVER_EVIDENCE_REQUIRED" in item.reasons
+            )
+            and not any(
+                existing.kind == "CLIP"
+                and existing.candidate_index == item.index
+                and existing.start_ms <= item.start_ms
+                and existing.end_ms >= item.end_ms
+                for existing in reused_evidence
+            )
+        )
+        if missing_candidates:
+            if progress:
+                progress("BUILDING_EVIDENCE", 90, "candidate-evidence")
+            evidence_workers = min(3, max(1, (os.cpu_count() or 2) // 4))
+            builder = evidence_builder or evidence
+            new_evidence = builder(
+                metadata.source,
+                root,
+                metadata,
+                missing_candidates,
+                check_cancelled=check_cancelled,
+                progress=progress,
+                clip_frames_only=True,
+                workers=evidence_workers,
+            )
+        else:
+            new_evidence = ()
+        # 1단계 재사용 증거 뒤에 2단계 신규 증거를 이어 붙여 전체 목록 구성
+        evidence_list = (*reused_evidence, *new_evidence)
+    # 각 관측 사건에 대응하는 증거 클립 순번 연결
+    for incident in perception["incidents"]:
+        incident["evidenceIndices"] = [
+            index
+            for index, item in enumerate(evidence_list)
+            if item.kind == "CLIP"
+            and item.candidate_index == incident["candidateIndex"]
+            and item.start_ms <= incident["startMs"]
+            and item.end_ms >= incident["endMs"]
+        ][:16]
+        if not incident["evidenceIndices"]:
+            incident["reasons"].append("EVIDENCE_CLIP_MISSING")
+    # 음향 단서와 후보·클립의 시간 중첩 연결
+    perception["audio"] = association(perception["audio"], candidate_list, evidence_list)
+    # 비공개 상호작용 측정 확장 파일 생성
+    enricher = private_observations if private_observations is not None else interactionEnrichment
+    perception["artifact"] = enricher(
+        root,
+        perception["artifact"],
+        perception["sourceSha256"],
+        shot_list,
+        evidence_list,
+        check_cancelled=check_cancelled,
+    )
+    # 보강 파이프라인 결과와 보고서 구성
+    result = PipelineResult(
+        2,
+        AV_OBSERVER_PIPELINE_VERSION,
+        metadata,
+        shot_list,
+        candidate_list,
+        evidence_list,
+        root / "report.json",
+    )
+    limitations = [
+        "replay_detection_pending",
+        "incident_category_classification_pending",
+        "pose_and_role_methods_unvalidated",
+        "contact_fact_extraction_unverified",
+        "referee_decision_interpretation_unverified",
+        "restart_fact_linking_unverified",
+    ]
+    if perception["processingStatus"] != "COMPLETE":
+        limitations.append("perception_processing_partial")
+    limitations.extend(
+        [
+            "speech_not_analyzed",
+            "audio_cue_method_unverified",
+            "audiovisual_association_temporal_only",
+        ]
+    )
+    if any(
+        item.audio_status and item.audio_status.startswith("OMITTED_")
+        for item in evidence_list
+    ):
+        limitations.append("audio_evidence_incomplete")
+    payload = {
+        "schema_version": result.schema_version,
+        "pipeline_version": result.pipeline_version,
+        "limitations": limitations,
+        "video": video(metadata),
+        "shots": [shot(item) for item in shot_list],
+        "candidates": [candidate(item) for item in candidate_list],
+        "evidence": [evidenceEntry(item, root) for item in evidence_list],
+        "perception": perception,
+    }
+    result.report_path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return result

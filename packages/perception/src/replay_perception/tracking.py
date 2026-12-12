@@ -127,7 +127,7 @@ class TrackAssociator:
         self._trackers = self.trackers()
 
     # 현재 표본을 기존 연속 관측과 연결해 추적 상태를 갱신
-    def update(
+    def tracks(
         self,
         detections: tuple[Detection, ...],
         timestamp_ms: int,

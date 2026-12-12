@@ -10,7 +10,7 @@ const preview = vi.fn((file: File) => `blob:${file.name}`);
 // 시험자료 호출 여부와 전달 인자를 기록할 모의함수 생성
 const release = vi.fn();
 
-class FakeUploadRequest {
+class UploadRequest {
     onprogress: ((event: { loaded: number; total: number }) => void) | null = null;
     onload: (() => void) | null = null;
     onerror: (() => void) | null = null;
@@ -60,11 +60,11 @@ describe("UploadPanel", () => {
     });
 
     // 선택과 업로드 분리 확인
-    it("uploads only after the analysis button is pressed", async () => {
+    it("button triggered upload", async () => {
         // 화면자료 호출 여부와 전달 인자를 기록할 모의함수 생성
         const onView = vi.fn();
         // 시험도구 전역값대체 결과 처리 수행
-        vi.stubGlobal("XMLHttpRequest", FakeUploadRequest);
+        vi.stubGlobal("XMLHttpRequest", UploadRequest);
         // 시험도구 호출감시 결과 일회응답설정 결과 일회응답설정 결과 일회응답설정 결과 처리 수행
         vi.spyOn(globalThis, "fetch")
             .mockResolvedValueOnce(
@@ -179,9 +179,9 @@ describe("UploadPanel", () => {
     });
 
     // 일시 장애 재시도와 완료 재응답 수용 확인
-    it("retries transient failures with the same intent and accepts a replayed completion", async () => {
+    it("transient failure replay completion", async () => {
         // 영상 전송 대역 연결
-        vi.stubGlobal("XMLHttpRequest", FakeUploadRequest);
+        vi.stubGlobal("XMLHttpRequest", UploadRequest);
         // 재시도 대기를 없애도록 흔들림 값 고정
         vi.spyOn(Math, "random").mockReturnValue(0);
         // 의도 생성과 완료 일시 장애와 재응답 및 상태 일시 장애와 후보 준비 응답 구성
@@ -245,9 +245,9 @@ describe("UploadPanel", () => {
     });
 
     // 재시도 불가 완료 거부의 단일 요청 확인
-    it("does not retry a non-transient completion rejection", async () => {
+    it("non-transient completion rejection", async () => {
         // 영상 전송 대역 연결
-        vi.stubGlobal("XMLHttpRequest", FakeUploadRequest);
+        vi.stubGlobal("XMLHttpRequest", UploadRequest);
         // 의도 생성과 준비 미완료 거부 응답 구성
         vi.spyOn(globalThis, "fetch")
             .mockResolvedValueOnce(
@@ -282,7 +282,7 @@ describe("UploadPanel", () => {
     });
 
     // 초기 화면 확인
-    it("renders the upload controls used by the landing page", () => {
+    it("landing upload controls", () => {
         // 현재 시험자료로 화면 컴포넌트 렌더링
         render(<UploadPanel />);
 
@@ -297,7 +297,7 @@ describe("UploadPanel", () => {
     });
 
     // 미리보기 해제 확인
-    it("releases previews when the file changes and the component closes", () => {
+    it("preview URL cleanup", () => {
         // 화면자료 시험용 화면렌더링 결과 준비
         const view = render(<UploadPanel />);
         // 입력 시험용 화면의 영상 파일 요소 준비
@@ -321,7 +321,7 @@ describe("UploadPanel", () => {
     });
 
     // 이전 결과 복원 없음 확인
-    it("starts without a previous analysis after remount", () => {
+    it("fresh state after remount", () => {
         // 현재 시험자료로 화면 컴포넌트 렌더링
         render(
             <React.StrictMode>
@@ -371,9 +371,9 @@ describe("UploadPanel", () => {
     });
 
     // 분석 진행 단계별 안내 문구와 백분율 표시 확인
-    it("shows stage label and percentage while analyzing", async () => {
+    it("analysis stage progress label", async () => {
         // 영상 전송 대역 연결
-        vi.stubGlobal("XMLHttpRequest", FakeUploadRequest);
+        vi.stubGlobal("XMLHttpRequest", UploadRequest);
         // 의도 생성과 완료 및 진행 중 분석 상태 응답 구성
         vi.spyOn(globalThis, "fetch")
             .mockResolvedValueOnce(

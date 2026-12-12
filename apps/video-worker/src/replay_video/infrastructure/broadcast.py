@@ -124,7 +124,7 @@ def joinedWord(mask: np.ndarray, letters: str = "GOAL") -> bool:
     divisions = [sum(weights[:index]) / sum(weights) for index in range(1, len(letters))]
 
     # 목표 단어에 맞는 글자 순서·간격 탐색
-    def match(index: int, left: int, previous_height: int | None) -> bool:
+    def sequence(index: int, left: int, previous_height: int | None) -> bool:
         # 마지막 글자는 끝까지 쓰고 나머지는 예상 경계 주변만 탐색
         candidates = (
             [width]
@@ -156,7 +156,7 @@ def joinedWord(mask: np.ndarray, letters: str = "GOAL") -> bool:
                 continue
             # 현재 글자 모양과 이어지는 나머지 글자 순서가 모두 맞는지 확인
             if glyphMatch(part, letters[index]) and (
-                index == len(letters) - 1 or match(index + 1, right, h)
+                index == len(letters) - 1 or sequence(index + 1, right, h)
             ):
                 # 모든 필요한 글자의 모양과 배치가 맞음을 반환
                 return True
@@ -164,13 +164,13 @@ def joinedWord(mask: np.ndarray, letters: str = "GOAL") -> bool:
         return False
 
     # 첫 글자부터 예상 단어 전체의 제한된 분할 탐색 시작
-    return match(0, 0, None)
+    return sequence(0, 0, None)
 
 # 연결 성분의 글자 배치가 득점 표시 형태에 맞는지 확인
 def componentWord(components: list[tuple[int, int, int, int, int]], labels: np.ndarray) -> bool:
 
     # 목표 단어에 맞는 글자 순서·간격 탐색
-    def match(index: int, offset: int) -> bool:
+    def sequence(index: int, offset: int) -> bool:
         # 모든 실제 연결 성분을 검사했는지 확인
         if index == len(components):
             # 네 글자를 빠짐없이 소비했을 때만 단어 일치 반환
@@ -193,14 +193,14 @@ def componentWord(components: list[tuple[int, int, int, int, int]], labels: np.n
             # 단일 글자는 직접 비교하고 붙은 글자는 제한된 분할로 비교
             accepted = glyphMatch(mask, letters) if count == 1 else joinedWord(mask, letters)
             # 현재 성분과 뒤 성분의 문자 순서가 모두 맞는지 확인
-            if accepted and match(index + 1, offset + count):
+            if accepted and sequence(index + 1, offset + count):
                 # 모든 필요한 글자의 모양과 배치가 맞음을 반환
                 return True
         # 목표 글자·단어의 형태 조건을 만족하지 않음을 반환
         return False
 
     # 첫 연결 성분과 첫 글자부터 단어 전체 대응 시작
-    return match(0, 0)
+    return sequence(0, 0)
 
 # 화면에서 지속성 검사의 대상이 될 득점 표시 표시 상자를 검색
 def goalBox(frame: np.ndarray) -> tuple[int, int, int, int] | None:
@@ -347,7 +347,7 @@ class BroadcastCueRecognizer:
         self._evidence = []
 
     # 득점 표시 위치·지속 누적으로 반복 출력 방지
-    def update(self, frame: np.ndarray, timestamp_ms: int, continuity_id: int) -> dict | None:
+    def frame(self, frame: np.ndarray, timestamp_ms: int, continuity_id: int) -> dict | None:
         # 음수·중복·역행 시각의 표본인지 확인
         if timestamp_ms < 0 or (self._last_ms is not None and timestamp_ms <= self._last_ms):
             # 지원하는 방송 표시를 확인할 근거가 없어 관측 보류
@@ -422,7 +422,7 @@ class BroadcastCueRecognizer:
         return None
 
     # 남은 연속 관측을 마감하고 최종 결과를 반환
-    def finish(self) -> dict | None:
+    def finalCue(self) -> dict | None:
         """확인된 구간은 이미 반환됐으므로 지연 출력 없음"""
         # 이미 확인된 구간은 즉시 반환했으므로 추가 지연 결과 없음
         return None

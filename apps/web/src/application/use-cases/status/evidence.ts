@@ -1,7 +1,7 @@
 // 유효 기한 계산에 필요한 시계 계약 가져옴
 import type { Clock } from "../../ports/clock/clock";
 // 영상과 분석 진행 상태 조회 계약 가져옴
-import type { EvidenceMedia, EvidenceMediaStore } from "../../ports/repositories/status-store";
+import type { EvidenceMedia, EvidenceMediaStore } from "../../ports/repositories/status";
 
 // 외부 식별자의 고유 식별자 형식 검사 패턴 생성
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createHash as digest } from "node:crypto";
 import { s3, type S3ObjectClient } from "@replay/adapters";
-import { RangeNotSatisfiableError } from "@replay/application";
+import { ByteRangeError } from "@replay/application";
 import { S3Client } from "@aws-sdk/client-s3";
 
 class TrackedBody implements AsyncIterable<Uint8Array> {
@@ -77,7 +77,7 @@ class FakeS3 implements S3ObjectClient {
 }
 
 describe("s3 upload storage", () => {
-    it("binds new media evidence to a revision, checksum and first-write-only PUT", async () => {
+    it("immutable media revision checksum PUT", async () => {
         // 서명결과 보관 변수 생성
         let signed: any;
         // 저장공간 시험용 객체저장소 결과 준비
@@ -116,7 +116,7 @@ describe("s3 upload storage", () => {
             "if-none-match": "*"
         });
     });
-    it("grants a private put URL and returns the object head", async () => {
+    it("private upload grant object head", async () => {
         // 클라이언트 시험용 모의객체저장소 준비
         const client = new FakeS3();
         // 저장공간 시험용 객체저장소 결과 준비
@@ -154,7 +154,7 @@ describe("s3 upload storage", () => {
         expect((client.commands[0] as any).input).toMatchObject({ ChecksumMode: "ENABLED" });
     });
 
-    it("cleans up a staged object", async () => {
+    it("staged object cleanup", async () => {
         // 클라이언트 시험용 모의객체저장소 준비
         const client = new FakeS3();
         // 저장공간 시험용 객체저장소 결과 준비
@@ -169,7 +169,7 @@ describe("s3 upload storage", () => {
         expect(client.commands[0]?.constructor?.name).toBe("DeleteObjectCommand");
     });
 
-    it("grants a private read URL for a claimed worker job", async () => {
+    it("private worker source URL", async () => {
         // 클라이언트 시험용 모의객체저장소 준비
         const client = new FakeS3();
         // 명령목록 시험용 0개 항목 목록 준비
@@ -187,14 +187,14 @@ describe("s3 upload storage", () => {
         });
 
         // 저장공간 읽기 결과의 기대값 읽기 토큰 일치 확인
-        await expect(storage.read("uploads/session/object.upload")).resolves.toBe(
+        await expect(storage.sourceUrl("uploads/session/object.upload")).resolves.toBe(
             "http://minio.test/read-token"
         );
         // 명령목록의 1개 항목 목록 기준 구조 일치 확인
         expect(commands).toEqual(["GetObjectCommand"]);
     });
 
-    it("grants a scoped evidence put URL", async () => {
+    it("scoped evidence PUT URL", async () => {
         // 클라이언트 시험용 모의객체저장소 준비
         const client = new FakeS3();
         // 명령목록 시험용 0개 항목 목록 준비
@@ -229,7 +229,7 @@ describe("s3 upload storage", () => {
         expect(commands).toEqual(["PutObjectCommand"]);
     });
 
-    it("signs an immutable checksum-bound perception put", async () => {
+    it("checksum-bound perception PUT", async () => {
         // 클라이언트 시험용 모의객체저장소 준비
         const client = new FakeS3();
         // 서명결과 보관 변수 생성
@@ -275,7 +275,7 @@ describe("s3 upload storage", () => {
         });
     });
 
-    it("includes the checksum and conditional write headers in the AWS signature", async () => {
+    it("signed checksum conditional headers", async () => {
         // 클라이언트 시험용 의존성 모의객체 준비
         const client = new S3Client({
             endpoint: "http://127.0.0.1:9000",
@@ -312,7 +312,7 @@ describe("s3 upload storage", () => {
         }
     });
 
-    it("returns no head for a missing object and hashes a head without checksum", async () => {
+    it("missing head fallback digest", async () => {
         // 클라이언트 시험용 모의객체저장소 준비
         const client = new FakeS3();
         // 저장공간 시험용 객체저장소 결과 준비
@@ -340,7 +340,7 @@ describe("s3 upload storage", () => {
         });
     });
 
-    it("preserves a canonical short checksum for a legacy upload head", async () => {
+    it("legacy upload canonical checksum", async () => {
         // 클라이언트 시험용 모의객체저장소 준비
         const client = new FakeS3();
         // 저장공간 시험용 객체저장소 결과 준비
@@ -353,7 +353,7 @@ describe("s3 upload storage", () => {
         });
     });
 
-    it("rejects malformed HEAD checksum metadata without downloading the object", async () => {
+    it("malformed HEAD checksum rejection", async () => {
         // 클라이언트 시험용 모의객체저장소 준비
         const client = new FakeS3();
         // 클라이언트 메타정보 결과를 내용 길이 3 및 체크섬 해시 지정 문자열 자료로 설정
@@ -380,7 +380,7 @@ describe("s3 upload storage", () => {
             chunks: [Uint8Array.from([1, 2, 3]), Uint8Array.from([4, 5, 6])],
             max: 1_024
         }
-    ])("bounds checksum fallback bytes for $name", async ({ declared, chunks, max }) => {
+    ])("checksum fallback byte bound $name", async ({ declared, chunks, max }) => {
         // 클라이언트 시험용 모의객체저장소 준비
         const client = new FakeS3();
         // 본문 시험용 본문 준비
@@ -400,7 +400,7 @@ describe("s3 upload storage", () => {
         expect(body.destroyed || body.returned || body.exhausted).toBe(true);
     });
 
-    it("rejects a GET content length that differs from HEAD and releases the body", async () => {
+    it("body HEAD length mismatch disposal", async () => {
         // 클라이언트 시험용 모의객체저장소 준비
         const client = new FakeS3();
         // 본문 시험용 본문 준비
@@ -422,7 +422,7 @@ describe("s3 upload storage", () => {
         expect(body.destroyed || body.returned).toBe(true);
     });
 
-    it("rejects an oversized checksum fallback before downloading its body", async () => {
+    it("oversized checksum fallback rejection", async () => {
         // 클라이언트 시험용 모의객체저장소 준비
         const client = new FakeS3();
         // 클라이언트 메타정보 결과를 내용 길이 자료로 설정
@@ -440,7 +440,7 @@ describe("s3 upload storage", () => {
         ]);
     });
 
-    it("returns a private evidence body", async () => {
+    it("private evidence body", async () => {
         // 클라이언트 시험용 모의객체저장소 준비
         const client = new FakeS3();
         // 저장공간 시험용 객체저장소 결과 준비
@@ -459,7 +459,7 @@ describe("s3 upload storage", () => {
         expect(client.commands[0]?.constructor?.name).toBe("GetObjectCommand");
     });
 
-    it("reads only a requested evidence range and returns the applied range", async () => {
+    it("requested evidence byte range", async () => {
         // 저장소에 전달된 명령 보관 목록 준비
         const commands: any[] = [];
         // 요청 구간의 본문과 적용 구간을 돌려주는 저장소 대역 구성
@@ -483,7 +483,7 @@ describe("s3 upload storage", () => {
         expect(object).toMatchObject({ sizeBytes: 1, contentRange: "bytes 1-1/3" });
     });
 
-    it("separates an unsatisfiable evidence range from storage failures", async () => {
+    it("unsatisfiable range error separation", async () => {
         // 객체 크기 밖 구간에 대한 저장소 오류 구성
         const failure = Object.assign(new Error("range"), { name: "InvalidRange", $metadata: { httpStatusCode: 416 } });
         // 항상 같은 오류를 내는 저장소 대역 구성
@@ -493,7 +493,7 @@ describe("s3 upload storage", () => {
             sign: async () => "unused"
         });
         // 구간 요청의 불충족을 전용 오류로 구분하는지 확인
-        await expect(storage.body("evidence/a.mp4", "bytes=9-")).rejects.toBeInstanceOf(RangeNotSatisfiableError);
+        await expect(storage.body("evidence/a.mp4", "bytes=9-")).rejects.toBeInstanceOf(ByteRangeError);
         // 구간 없는 내부 읽기의 같은 오류는 저장소 장애로 유지되는지 확인
         await expect(storage.body("evidence/a.mp4")).rejects.toBe(failure);
     });

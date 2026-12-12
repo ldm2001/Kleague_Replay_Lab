@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import type { AnalysisPayload } from "../../ports/repositories/job-store";
-import type { CompletionStorage } from "../../ports/storage/upload-storage";
+import type { AnalysisEvidence, AnalysisPayload } from "../../ports/repositories/job";
+import type { CompletionStorage } from "../../ports/storage/upload";
 import type { IncidentArchive } from "./archive";
 import { incidentDigest } from "@replay/rule-engine";
 import type { IncidentMatch, PrivateIncidentBatch, PrivateIncidentRow } from "@replay/shared-types";
@@ -14,7 +14,14 @@ export const observationDigest = (value: unknown): string =>
 // 일반 관측의 모든 미디어 참조를 현재 작업의 실제 저장 파일과 대조
 export async function incidentBatch(
     archive: IncidentArchive, payload: AnalysisPayload,
-    context: { analysisId: string; jobId: string; jobRevision: number; match?: IncidentMatch },
+    context: {
+        analysisId: string;
+        jobId: string;
+        jobRevision: number;
+        phase1JobId?: string | null;
+        reusableEvidence?: readonly AnalysisEvidence[];
+        match?: IncidentMatch;
+    },
     storage: CompletionStorage
 ): Promise<PrivateIncidentBatch> {
     const verified = new Set<number>();
@@ -33,10 +40,30 @@ export async function incidentBatch(
             ) {
                 throw new Error("INCIDENT_EVIDENCE_REFERENCE_MISMATCH");
             }
-            // 다른 작업과 다른 판본의 파일을 근거로 승인하지 않음
+            // 현재 작업 경로 또는 서버가 검증한 1단계 재사용 증거 경로만 허용
             const prefix = `evidence/${context.analysisId}/${context.jobId}/${context.jobRevision}/${entry.contentSha256}/`;
-            if (!entry.objectKey.startsWith(prefix)
-                || entry.objectKey.slice(prefix.length) !== reference.path.split("/").at(-1)) {
+            const basename = reference.path.split("/").at(-1) ?? "";
+            const currentPathOk =
+                entry.objectKey.startsWith(prefix) &&
+                entry.objectKey.slice(prefix.length) === basename;
+            const phase1PathOk =
+                !currentPathOk &&
+                Boolean(context.phase1JobId) &&
+                Boolean(context.reusableEvidence?.length) &&
+                entry.objectKey.startsWith(
+                    `evidence/${context.analysisId}/${context.phase1JobId!.toLowerCase()}/`
+                ) &&
+                entry.objectKey.endsWith(`/${entry.contentSha256}/${basename}`) &&
+                context.reusableEvidence!.some(
+                    (existing) =>
+                        existing.objectKey === entry.objectKey &&
+                        existing.contentSha256.toLowerCase() === entry.contentSha256.toLowerCase() &&
+                        existing.candidateIndex === entry.candidateIndex &&
+                        existing.kind === entry.kind &&
+                        existing.startMs === entry.startMs &&
+                        existing.endMs === entry.endMs
+                );
+            if (!currentPathOk && !phase1PathOk) {
                 throw new Error("INCIDENT_EVIDENCE_PATH_MISMATCH");
             }
             if (!verified.has(reference.evidenceIndex)) {

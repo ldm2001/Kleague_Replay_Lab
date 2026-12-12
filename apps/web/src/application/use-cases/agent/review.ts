@@ -15,7 +15,7 @@ import type { IncidentArchive } from "../incidents/archive";
 // 보정 내용 해시 함수 가져오기
 import { calibrationSha256 } from "./calibration";
 // 기술 실행 함수와 결합 결과와 실행 결과 자료형 가져오기
-import { agentRun, type AgentBound, type AgentRun } from "./controller";
+import { agentSession, type AgentBound, type AgentRun } from "./controller";
 // 진단 평가 함수와 검증 방법 목록 자료형 가져오기
 import { agentEvaluation, type AgentMethods } from "./evaluation";
 // 진단 설명 생성 함수 가져오기
@@ -81,7 +81,7 @@ export function agentDraft(args: Readonly<{
         ? { view: null, reasons: ["BOUND_VIEW_INCOMPLETE"] }
         : agentView(archive.observations, input);
     // 결합 결과의 기술 실행 결과 생성
-    const run = agentRun(bound, calibration);
+    const run = agentSession(bound, calibration);
     // 결합 실패의 사건 기록과 근거 경로 없는 초안 반환
     if (bound.view === null) {
         // 사건 기록 없음과 빈 근거 경로 대응의 초안 반환

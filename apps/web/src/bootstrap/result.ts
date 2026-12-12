@@ -23,7 +23,7 @@ export const resultView = (): ResultApiDependencies => {
     // 결과 의존성 저장
     cached = {
         // 접근 토큰에서 세션 기록을 찾는 기능
-        resolve: record({ clock, hasher: hash(), repository: sessions }),
+        lookup: record({ clock, hasher: hash(), repository: sessions }),
         // 소유권 확인 후 공개 결과 조회 기능
         report: report({ clock, repository }),
     };

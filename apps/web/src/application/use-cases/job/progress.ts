@@ -3,7 +3,7 @@ import type { Clock } from "../../ports/clock/clock";
 // 내용 동일성 확인에 필요한 해시 계약 가져옴
 import type { Hasher } from "../../ports/hashing/hasher";
 // 영상 작업의 임대와 결과 처리 계약 가져옴
-import type { JobProgress, JobProgressStore, JobStage } from "../../ports/repositories/job-store";
+import type { JobProgress, JobProgressStore, JobStage } from "../../ports/repositories/job";
 
 // 외부 식별자의 고유 식별자 형식 검사 패턴 생성
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;

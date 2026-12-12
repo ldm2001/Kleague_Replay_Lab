@@ -20,7 +20,7 @@ from replay_perception.preview import preview
 from replay_perception.report import ReportWriter
 
 # 표본 생성
-def sample(index: int, *, width: int = 2000, height: int = 1000) -> VideoSample:
+def video_frame(index: int, *, width: int = 2000, height: int = 1000) -> VideoSample:
     # 관측 조건을 주입할 영 배열 생성
     rgb = np.zeros((height, width, 3), dtype=np.uint8)
     # 원본 표시 시각과 픽셀을 가진 표본 반환
@@ -55,9 +55,9 @@ def metadata(source):
     }
 
 # 선언된 배율·원본 주석을 갖춘 실제 이미지 출력 확인
-def test_renderer_outputs_real_jpeg_with_declared_scaling_and_source_annotations():
+def test_jpeg_scaling():
     # 원본 시간축을 가진 표본 생성
-    frame = sample(0)
+    frame = video_frame(0)
     # 상자와 점수를 가진 원시 검출 생성
     detection = Detection(0, "sports ball", (1000, 400, 1500, 800), 0.88, "0:sports ball:2")
 
@@ -107,39 +107,39 @@ def test_renderer_outputs_real_jpeg_with_declared_scaling_and_source_annotations
     assert int(edge_patch.max()) > 100
 
 # 미추적 주석의 프레임별 검출 식별자 포함 확인
-def test_untracked_annotation_includes_frame_local_detection_id(monkeypatch):
+def test_untracked_label(monkeypatch):
     # 허용 분류명 목록의 빈 누적 공간 생성
     labels = []
     # 교체 전 글자 그리기 함수 준비
     original_put_text = cv2.putText
 
     # 출력 문자 기록
-    def capture_text(image, text, *args, **kwargs):
+    def text_hook(image, text, *args, **kwargs):
         # 허용 분류명 목록에 현재 관측 추가
         labels.append(text)
         # 기존 함수로 그린 시험 문자열 반환
         return original_put_text(image, text, *args, **kwargs)
 
     # 미추적 주석의 프레임별 검출 식별자 포함 의존성의 시험 대역 주입
-    monkeypatch.setattr(cv2, "putText", capture_text)
+    monkeypatch.setattr(cv2, "putText", text_hook)
     # 상자와 점수를 가진 원시 검출 생성
     detection = Detection(17, "sports ball", (40, 40, 80, 80), 0.88)
 
     # 시험 관측을 그린 미리보기 실행
-    preview(sample(0, width=160, height=90), (detection,))
+    preview(video_frame(0, width=160, height=90), (detection,))
 
     # 허용 분류명 목록에 지정한 항목 포함 확인
     assert "d17 sports ball 0.88" in labels
 
 # 오른쪽 경계 주석의 전체 라벨 원본 프레임 내부 이동 확인
-def test_right_edge_annotation_shifts_full_label_inside_source_frame(monkeypatch):
+def test_edge_label(monkeypatch):
     # 글자 배치 위치의 빈 누적 공간 생성
     placements = []
     # 교체 전 글자 그리기 함수 준비
     original_put_text = cv2.putText
 
     # 주석 배치 기록
-    def capture_placement(
+    def placement_hook(
         image, text, origin, font_face, font_scale, color, thickness, *args, **kwargs
     ):
         # 글자 배치 위치에 현재 관측 추가
@@ -158,12 +158,12 @@ def test_right_edge_annotation_shifts_full_label_inside_source_frame(monkeypatch
         )
 
     # 오른쪽 경계 주석의 전체 라벨 원본 프레임 내부 이동 의존성의 시험 대역 주입
-    monkeypatch.setattr(cv2, "putText", capture_placement)
+    monkeypatch.setattr(cv2, "putText", placement_hook)
     # 상자와 점수를 가진 원시 검출 생성
     detection = Detection(17, "sports ball", (620, 100, 638, 130), 0.88, "0:sports ball:137")
 
     # 시험 관측을 그린 미리보기 실행
-    preview(sample(0, width=640, height=360), (detection,))
+    preview(video_frame(0, width=640, height=360), (detection,))
 
     # 조건에 맞는 다음 항목 생성
     text, origin, font_face, font_scale, thickness = next(
@@ -177,7 +177,7 @@ def test_right_edge_annotation_shifts_full_label_inside_source_frame(monkeypatch
     assert origin[0] + text_width <= 640
 
 # 개수 제한과 첫·마지막 프레임을 포함한 미리보기 선택 확인
-def test_preview_selection_is_bounded_and_spans_first_to_last_frame(tmp_path):
+def test_preview_span(tmp_path):
     # 원본 입력 준비
     source = tmp_path / "source.mp4"
     # 원본 입력에 시험 바이트 기록
@@ -190,11 +190,11 @@ def test_preview_selection_is_bounded_and_spans_first_to_last_frame(tmp_path):
         # 반복할 순번 범위의 항목별 순회
         for index in range(101):
             # 보고서 기록기에 현재 관측 추가
-            writer.append(
-                sample(index, width=160, height=90), (), continuity_id=0, inference_seconds=0.001
+            writer.entry(
+                video_frame(index, width=160, height=90), (), continuity_id=0, inference_seconds=0.001
             )
         # 종료 시점까지 정리한 관측 결과 생성
-        summary = writer.finish(
+        summary = writer.completion(
             # 원본 표본 수의 101 시험값 지정
             "COMPLETE", video={"sampleCount": 101}, timings={"totalSeconds": 1.0}
         )
@@ -233,7 +233,7 @@ def test_preview_selection_is_bounded_and_spans_first_to_last_frame(tmp_path):
     assert json.loads((output / "summary.json").read_text(encoding="utf-8"))["previews"] == previews
 
 # 동시 생성 미리보기의 덮어쓰기 방지 확인
-def test_concurrently_created_preview_is_not_overwritten(tmp_path):
+def test_preview_collision(tmp_path):
     # 원본 입력 준비
     source = tmp_path / "source.mp4"
     # 원본 입력에 시험 바이트 기록
@@ -244,7 +244,7 @@ def test_concurrently_created_preview_is_not_overwritten(tmp_path):
     # 원본 검출을 보존할 보고서 기록기의 사용 구간 시작
     with ReportWriter(output, **metadata(source), max_previews=2) as writer:
         # 보고서 기록기에 현재 관측 추가
-        writer.append(sample(0, width=160, height=90), (), continuity_id=0, inference_seconds=0.001)
+        writer.entry(video_frame(0, width=160, height=90), (), continuity_id=0, inference_seconds=0.001)
         # 기존 파일 충돌 경로 준비
         collision = output / "frames" / "preview-0000-frame-00000000.jpg"
         # 기존 파일 충돌 경로에 시험 바이트 기록
@@ -252,7 +252,7 @@ def test_concurrently_created_preview_is_not_overwritten(tmp_path):
         # 동시 생성 미리보기의 덮어쓰기 방지의 실패 가능 구간 처리
         try:
             # 보고서 기록기의 종료 상태 기록
-            writer.finish("COMPLETE", video={}, timings={})
+            writer.completion("COMPLETE", video={}, timings={})
         except FileExistsError:
             # 추가 동작 없는 모의 구현 유지
             pass

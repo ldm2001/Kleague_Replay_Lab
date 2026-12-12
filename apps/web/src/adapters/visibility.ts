@@ -40,5 +40,11 @@ export const liveJob = (now: string) =>
             where analysis.id = job.analysis_id
                 and ${liveAnalysis(now)} and ${liveSource(now)} and ${activeSession(now)}
         )
+        when 'ENRICH_PERCEPTION' then exists (
+            select 1 from analyses as analysis
+            join anonymous_sessions as session on session.id = analysis.anonymous_session_id
+            where analysis.id = job.analysis_id
+                and ${liveAnalysis(now)} and ${liveSource(now)} and ${activeSession(now)}
+        )
         else true
     end)`;

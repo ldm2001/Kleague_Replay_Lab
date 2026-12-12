@@ -13,10 +13,10 @@ import { diagnostic as boundary, notice, type Diagnostic, type ResultDiagnostic 
 // 내용 동일성 확인에 필요한 해시 계약 가져옴
 import type { Hasher } from "../../ports/hashing/hasher";
 // 영상 작업의 임대와 결과 처리 계약 가져옴
-import type { JobResult, JobResultStore } from "../../ports/repositories/job-store";
+import type { JobResult, JobResultStore } from "../../ports/repositories/job";
 // 영상 업로드의 허가와 완료 계약 가져옴
-import type { CompletionStorage } from "../../ports/storage/upload-storage";
-import type { EvidenceBodyStorage } from "../../ports/storage/evidence-storage";
+import type { CompletionStorage } from "../../ports/storage/upload";
+import type { EvidenceBodyStorage } from "../../ports/storage/evidence";
 import { observations } from "./observations";
 
 // 외부 식별자의 고유 식별자 형식 검사 패턴 생성
@@ -221,7 +221,8 @@ export const result =
             }));
             // 기존 비공개 산출물을 별도 판본의 관측 색인으로 검증하며 사실 승인은 수행하지 않음
             const privateIndex = privateStorage ? await step("OBSERVATIONS", () => observations(
-                analysis, preflight, input.jobId.toLowerCase(), input.jobRevision, privateStorage, storage
+                analysis, preflight, input.jobId.toLowerCase(), input.jobRevision,
+                privateStorage, storage, verified.verifiedObjects
             )) : undefined;
             // 실제 저장소 읽기 실패만 비공개 기록
             if (privateIndex && "kind" in privateIndex && privateIndex.reason === "STORAGE") {

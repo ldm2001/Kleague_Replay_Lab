@@ -65,7 +65,7 @@ function order(x: IncidentEvidence, y: IncidentEvidence): number {
 }
 
 // 지정 구간을 덮는 클립 확인
-const covers = (e: IncidentEvidence, a: number, b: number) =>
+const clipSpan = (e: IncidentEvidence, a: number, b: number) =>
     e.kind === "CLIP" && e.startMs <= a && e.endMs >= b;
 
 // 지정 구간 안 프레임 확인
@@ -83,7 +83,7 @@ function choice(stages: IncidentEvidence[][]): string[] {
 // 판례 구간을 덮는 클립 또는 구간 안 프레임의 공통 근거 식별자 목록 생성
 function basis(pool: IncidentEvidence[], input: AgentCaseInput): string[] {
     // 판례 구간을 덮는 클립 목록 생성
-    const clips = pool.filter((e) => covers(e, input.startMs, input.endMs));
+    const clips = pool.filter((e) => clipSpan(e, input.startMs, input.endMs));
     // 판례 구간 안 프레임 대체 목록 생성
     const frames = pool.filter((e) => inside(e, input.startMs, input.endMs));
     // 클립 우선의 근거 식별자 목록 반환
@@ -98,11 +98,11 @@ function proof(
     endMs: number
 ): string[] {
     // 판례 구간을 덮는 클립 확인 함수 정의
-    const whole = (e: IncidentEvidence) => covers(e, input.startMs, input.endMs);
+    const whole = (e: IncidentEvidence) => clipSpan(e, input.startMs, input.endMs);
     // 세 단계 근거의 상한 식별자 목록 반환
     return choice([
         pool.filter(whole),
-        pool.filter((e) => covers(e, startMs, endMs) && !whole(e)),
+        pool.filter((e) => clipSpan(e, startMs, endMs) && !whole(e)),
         pool.filter((e) => inside(e, startMs, endMs))
     ]);
 }
@@ -144,7 +144,7 @@ function estimate(
 }
 
 // 식별자와 출처와 방법과 주장 상태의 주장 생성
-function claim(
+function assertion(
     id: string,
     origin: IncidentAssertion["origin"],
     method: IncidentAssertion["method"],
@@ -242,14 +242,14 @@ export function agentRecord(args: Readonly<{
     const context = Object.fromEntries(
         INCIDENT_CONTEXT_KEYS.map((k) => [
             k,
-            claim(id(`context:${k}`), "EVENT_LINK", ARCHIVE, fact(input.facts[k].state, shared))
+            assertion(id(`context:${k}`), "EVENT_LINK", ARCHIVE, fact(input.facts[k].state, shared))
         ])
     ) as IncidentContext;
     // 잡기 관측 여섯 종의 모델 추정 주장 생성
     const observations = Object.fromEntries(
         INCIDENT_OBSERVATION_KEYS.HOLDING_MOTION.map((k) => [
             k,
-            claim(
+            assertion(
                 id(`observation:${k}`),
                 "MODEL_ESTIMATE",
                 method,
@@ -264,7 +264,7 @@ export function agentRecord(args: Readonly<{
         // 판례 팀 소속 참조
         const team = input.teams[role];
         // 공통 판례 근거의 팀 소속 주장 생성
-        const assignment = claim(
+        const assignment = assertion(
             id(`team:${i}`),
             "EVENT_LINK",
             ARCHIVE,

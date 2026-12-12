@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { python } from "../../../../scripts/python.mjs";
 
 describe("cross-language Python environment", () => {
-    it("records media tool versions before Python assertions", () => {
+    it("pre-test ffmpeg ffprobe versions", () => {
         // 로컬 실행기와 지속 통합 단계가 모두 도구 버전을 남기는지 확인
         const launcher = readFileSync("scripts/tests.mjs", "utf8");
         const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
@@ -16,7 +16,7 @@ describe("cross-language Python environment", () => {
         expect(workflow.indexOf("ffprobe -version")).toBeLessThan(workflow.indexOf("npm run check"));
     });
 
-    it("prepares pinned Python dependencies before CI assertions", () => {
+    it("pinned CI Python dependencies", () => {
         // 실제 지속 통합 설정을 읽어 실행 환경 준비 순서 확인
         const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
         // 파이썬 준비 단계와 검증된 패치 판본 고정 확인
@@ -36,7 +36,7 @@ describe("cross-language Python environment", () => {
         expect(requirements.every((line) => /^[A-Za-z0-9-]+==\d+(\.\d+)+$/.test(line))).toBe(true);
     });
 
-    it("fails instead of falling back when the explicit executable is missing", () => {
+    it("missing explicit executable error", () => {
         // 존재하지 않는 명시 경로를 실제 시험 실행기에 전달
         const result = spawnSync(process.execPath, ["scripts/tests.mjs", "--version"], {
             env: { ...process.env, TEST_PYTHON: resolve("missing-python/bin/python") },
@@ -47,7 +47,7 @@ describe("cross-language Python environment", () => {
         expect(result.stderr).toContain("ENOENT");
     });
 
-    it("loads the shared frame without installed site packages", () => {
+    it("site-package-free shared frame", () => {
         // 외부 패키지 검색을 차단한 실제 파이썬 프로세스 실행
         const result = spawnSync(python(), ["-S", "-c", `
 import json
@@ -77,7 +77,7 @@ print(json.dumps(row))
         expect(row.contact.value).toBeNull();
     });
 
-    it("shares explicit interpreter selection with the Python test launcher", () => {
+    it("shared explicit interpreter selection", () => {
         // 별도 노드 프로세스에서 공통 실행기 선택 계약 확인
         const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
 import assert from 'node:assert/strict';

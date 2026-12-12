@@ -169,7 +169,7 @@ def strictJson(data: bytes) -> Any:
         raise ValueError("JSON_INVALID") from error
 
 # 직렬화 자료 직렬화를 통해 입력과 독립된 기록 사본을 생성
-def jsonClone(value: dict[str, Any]) -> dict[str, Any]:
+def jsonSnapshot(value: dict[str, Any]) -> dict[str, Any]:
     # 직렬화 문자열을 해석한 자료 반환
     return json.loads(json.dumps(value, ensure_ascii=False, allow_nan=False))
 
@@ -235,7 +235,7 @@ def labelCounts(value: object) -> bool:
     )
 
 # 값이 유한한 0 이상의 수인지 확인
-def finiteNonnegative(value: object) -> bool:
+def nonnegativeReal(value: object) -> bool:
     # 값의 자료형 일치 여부 및 부정 조건 값의 자료형 일치 여부 및 값의 유한 수치 여부 반환
     return (
         isinstance(value, Real) and not isinstance(value, bool) and isfinite(value) and value >= 0
@@ -348,7 +348,7 @@ def validatedRow(value: object, source_sha256: str) -> _ValidatedRow:
         # 상위 단계 행 유효하지 않음 오류 알림
         raise ValueError("UPSTREAM_ROW_INVALID")
     # 상위 단계 행의 자료 형식과 허용 조건 확인
-    if not finiteNonnegative(value["inferenceSeconds"]):
+    if not nonnegativeReal(value["inferenceSeconds"]):
         # 상위 단계 행 유효하지 않음 오류 알림
         raise ValueError("UPSTREAM_ROW_INVALID")
     # 원시 검출 목록에 값의 검출 목록 저장
@@ -432,7 +432,7 @@ class RecordedFrames:
             # 기록된 프레임 목록 아닌 진입 여부 오류 알림
             raise RuntimeError("RECORDED_FRAMES_NOT_ENTERED")
         # 직렬화로 원본과 분리한 기록 사본 반환
-        return jsonClone(self._provenance)
+        return jsonSnapshot(self._provenance)
 
     # 요약 읽음
     def summaryData(self) -> dict[str, Any]:
@@ -582,7 +582,7 @@ class RecordedFrames:
         return source, replay_settings, recorded_count
 
     # 원시 행 전체의 구조와 원본 해시 및 예상 수량을 검증
-    def rowScan(self, summary: dict[str, Any], source_sha256: str, expected_count: int) -> None:
+    def rowAudit(self, summary: dict[str, Any], source_sha256: str, expected_count: int) -> None:
         # 집계 기준 레이블에 레이블 목록의 항목별 변환 결과 저장
         counts_by_label = {label: 0 for label in LABELS}
         # 프레임 목록 기준 레이블에 레이블 목록의 항목별 변환 결과 저장
@@ -697,7 +697,7 @@ class RecordedFrames:
             # 원본 크기 불일치 오류 알림
             raise ValueError("SOURCE_SIZE_MISMATCH")
         # 행 검사에 필요한 입력을 전달해 처리
-        self.rowScan(summary, source["sha256"], selected_count)
+        self.rowAudit(summary, source["sha256"], selected_count)
         # 입력 보호 검사으로 의 계약 확인
         self.inputGuard()
 
@@ -719,7 +719,7 @@ class RecordedFrames:
         # 출처 정보를 다음 항목으로 구성
         self._provenance = {
             # 원본 필드 기록
-            "source": jsonClone(source),
+            "source": jsonSnapshot(source),
             # 상위 단계 필드 기록
             "upstream": {
                 # 계약 버전 필드 기록
@@ -773,12 +773,12 @@ class RecordedFrames:
         # 반복 사용 여부를 참 값으로 설정
         self._iterated = True
         # 반복자에 재생 처리 결과 저장
-        self._iterator = self.replay()
+        self._iterator = self.sequence()
         # 반복자 반환
         return self._iterator
 
     # 리플레이 행 읽음
-    def replayRow(self, source: BinaryIO, index: int) -> _ValidatedRow:
+    def frameRow(self, source: BinaryIO, index: int) -> _ValidatedRow:
         # 이 단계의 필수 전제인 요약이 있는지 확인
         assert self._summary is not None
         # 줄에 한도 적용 줄 처리 결과 저장
@@ -794,7 +794,7 @@ class RecordedFrames:
 
     # 디코딩한 표본의 원본 시각과 크기가 기록된 행과 일치하는지 확인
     @staticmethod
-    def matches(sample: VideoSample, row: dict[str, Any]) -> bool:
+    def sampleMatch(sample: VideoSample, row: dict[str, Any]) -> bool:
         # 눈금당 초 단위 시간에 유리수 처리 결과 저장
         time_base = fraction(row["timeBase"])
         # 시작점 눈금당 초 단위 시간에 유리수 처리 결과 저장
@@ -813,7 +813,7 @@ class RecordedFrames:
         )
 
     # 원본 영상을 다시 읽으며 저장된 검출과 동일 시각의 표본을 연결
-    def replay(self) -> Iterator[RecordedFrame]:
+    def sequence(self) -> Iterator[RecordedFrame]:
         # 이 단계의 필수 전제인 설정이 있는지 확인
         assert self._settings is not None
         # 입력 보호 검사으로 의 계약 확인
@@ -836,7 +836,7 @@ class RecordedFrames:
                     # 반복할 순번 범위에서 순번을 하나씩 읽음
                     for index in range(self._selected_record_count):
                         # 행에 재생 행 처리 결과 저장
-                        row = self.replayRow(records, index)
+                        row = self.frameRow(records, index)
                         # 실패 시 아래 예외 처리로 정리할 작업 시작
                         try:
                             # 표본에 다음 항목 저장
@@ -846,7 +846,7 @@ class RecordedFrames:
                             # 재생 원본 예정보다 이른 파일 끝 오류 알림
                             raise ValueError("REPLAY_SOURCE_EARLY_EOF") from error
                         # 저장 행과 다시 복호화한 영상의 시각 및 해상도가 다르면 잘못된 표본 결합 차단
-                        if not self.matches(sample, row.value):
+                        if not self.sampleMatch(sample, row.value):
                             # 재생 프레임 불일치 오류 알림
                             raise ValueError("REPLAY_FRAME_MISMATCH")
                         # 다시 읽은 프레임 수량에 1을 더해 누적
@@ -876,12 +876,12 @@ class RecordedFrames:
             # 읽기 객체가 있는지 확인
             if reader is not None:
                 # 영상 기록에 저장용 관측 기록 저장
-                self._video_record = reader.as_record()
+                self._video_record = reader.record()
         # 입력 보호 검사으로 의 계약 확인
         self.inputGuard()
 
     # 관측 값을 저장 계약에 맞는 직렬화 레코드로 변환
-    def as_record(self) -> dict[str, Any]:
+    def record(self) -> dict[str, Any]:
         # 진입 여부가 비어 있거나 조건을 충족하지 않는지 확인
         if not self._entered:
             # 기록된 프레임 목록 아닌 진입 여부 오류 알림
@@ -895,7 +895,7 @@ class RecordedFrames:
             # 원본 필드 기록
             "source": dict(self._source_record),
             # 영상 필드 기록
-            "video": jsonClone(self._video_record),
+            "video": jsonSnapshot(self._video_record),
         }
 
     # 처리 자원 정리

@@ -9,7 +9,7 @@ const candidate = {
 };
 
 describe("pipeline rule filter", () => {
-    it("never turns a visual change score into contact or a foul", () => {
+    it("visual change score non-foul", () => {
         // 결과 시험용 시험자료 파이프라인 필터 결과 준비
         const result = engine.pipelineFilter(candidate, null);
         // 결과가 미확정 상태로 유지됨 확인
@@ -26,7 +26,7 @@ describe("pipeline rule filter", () => {
         expect(result).not.toHaveProperty("decision");
     });
 
-    it("checks requirements even when a verified rule set is available", () => {
+    it("verified ruleset requirement gates", () => {
         // 결과 시험용 시험자료 파이프라인 필터 결과 준비
         const result = engine.pipelineFilter(candidate, ruleSet("ifab-2026-27"));
         // 결과가 미확정 상태로 유지됨 확인
@@ -46,14 +46,14 @@ describe("pipeline rule filter", () => {
         { ...candidate, endMs: 0 },
         { ...candidate, anchorMs: 3000 },
         { ...candidate, startMs: Number.NaN },
-    ])("excludes invalid timeline metadata without a football decision", (value) => {
+    ])("invalid timeline metadata exclusion", (value) => {
         // 시간 구간 오류 내용을 포함한 기대 결과 일치 확인
         expect(engine.pipelineFilter(value, null)).toMatchObject({
             status: "EXCLUDED", reasonCodes: ["INVALID_INTERVAL"], ruleReferences: [],
         });
     });
 
-    it("keeps a valid candidate with unavailable evidence as undetermined", () => {
+    it("unavailable evidence undetermined state", () => {
         // 근거 사용 불가 내용을 포함한 기대 결과 일치 확인
         expect(engine.pipelineFilter({ ...candidate, evidenceIds: [] }, null)).toMatchObject({
             status: "UNDETERMINED", reasonCodes: expect.arrayContaining(["EVIDENCE_UNAVAILABLE"]),

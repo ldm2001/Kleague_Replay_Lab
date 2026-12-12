@@ -53,33 +53,49 @@ export async function incidentRows(
     };
     // 모든 행의 검증과 서버 평가를 첫 쓰기 전에 완료한 저장 계획
     const plan = await incidentPlan(batch, context, currentMatch);
-    // 검증을 마친 계획 행을 순서대로 저장
-    for (const row of plan) {
-        // 비공개 관측 행 저장
+    if (plan.length === 0) return;
+    // 비공개 관측과 유형별 사건의 다중 행 일괄 삽입 묶음 크기 지정
+    const chunkSize = 200;
+    const sourceHash = Buffer.from(context.sourceSha256, "hex");
+    const artifactHash = Buffer.from(context.artifactSha256, "hex");
+    // 검증을 마친 계획 행을 묶음 단위로 일괄 저장
+    for (let offset = 0; offset < plan.length; offset += chunkSize) {
+        const chunk = plan.slice(offset, offset + chunkSize);
+        const observationValues = chunk.map((row) => sql`(
+                ${context.analysisId}, ${context.jobId}, ${context.jobRevision},
+                ${sourceHash}, ${artifactHash},
+                ${batch.schemaVersion}, ${row.observation.observationId}, ${row.observation.candidateId},
+                ${Buffer.from(row.observationSha256, "hex")}, ${JSON.stringify(row.observation)}::jsonb,
+                ${JSON.stringify(row.reasons)}::jsonb, ${context.now}, ${context.expiresAt}
+            )`);
         const inserted = await transaction.execute(sql`
             insert into analysis_incident_observations
                 (analysis_id, job_id, job_revision, source_sha256, artifact_sha256, schema_version,
                  observation_id, candidate_id, content_sha256, observation, reasons, created_at, expires_at)
-            values (${context.analysisId}, ${context.jobId}, ${context.jobRevision},
-                ${Buffer.from(context.sourceSha256, "hex")}, ${Buffer.from(context.artifactSha256, "hex")},
-                ${batch.schemaVersion}, ${row.observation.observationId}, ${row.observation.candidateId},
-                ${Buffer.from(row.observationSha256, "hex")}, ${JSON.stringify(row.observation)}::jsonb,
-                ${JSON.stringify(row.reasons)}::jsonb, ${context.now}, ${context.expiresAt}) returning id
+            values ${sql.join(observationValues, sql`, `)}
+            returning id
         `);
-        // 유형별 사건이 없는 관측은 관측 행만 저장
-        if (!row.record) continue;
-        // 방금 저장한 관측 행 식별자 읽음
-        const [saved] = inserted as unknown as Array<{ id: string }>;
-        // 관측 행 저장 결과가 없으면 전체 저장 취소
-        if (!saved) throw new Error("INCIDENT_ROW_NOT_SAVED");
-        // 서버가 다시 계산한 승인과 평가를 담은 유형별 사건 저장
-        await transaction.execute(sql`
-            insert into analysis_incident_records
-                (observation_id, incident_id, content_sha256, record, lineage, admitted_fact_ids, evaluations)
-            values (${saved.id}, ${row.record.value.incidentId}, ${Buffer.from(row.record.recordSha256, "hex")},
-                ${JSON.stringify(row.record.value)}::jsonb, ${JSON.stringify(row.record.link)}::jsonb,
-                ${JSON.stringify(row.record.factIds)}::jsonb, ${JSON.stringify(row.record.evaluations)}::jsonb)
-        `);
+        const savedIds = inserted as unknown as Array<{ id: string }>;
+        if (savedIds.length !== chunk.length) {
+            throw new Error("INCIDENT_ROW_NOT_SAVED");
+        }
+        // 유형별 사건이 있는 행만 모아 일괄 삽입
+        const recordValues = chunk
+            .map((row, index) => ({ row, saved: savedIds[index]! }))
+            .filter((entry) => entry.row.record !== null)
+            .map(({ row, saved }) => sql`(
+                ${saved.id}, ${row.record!.value.incidentId},
+                ${Buffer.from(row.record!.recordSha256, "hex")},
+                ${JSON.stringify(row.record!.value)}::jsonb, ${JSON.stringify(row.record!.link)}::jsonb,
+                ${JSON.stringify(row.record!.factIds)}::jsonb, ${JSON.stringify(row.record!.evaluations)}::jsonb
+            )`);
+        if (recordValues.length > 0) {
+            await transaction.execute(sql`
+                insert into analysis_incident_records
+                    (observation_id, incident_id, content_sha256, record, lineage, admitted_fact_ids, evaluations)
+                values ${sql.join(recordValues, sql`, `)}
+            `);
+        }
     }
 }
 

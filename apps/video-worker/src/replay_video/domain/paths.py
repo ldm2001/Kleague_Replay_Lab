@@ -60,7 +60,7 @@ class BallPaths:
         self.selected: int | None = None
 
     # 현재 후보와 이전 경로 연결 및 모호한 선택의 미확인 상태 유지
-    def update(
+    def frame(
         self,
         timestamp_ms: int,
         continuity_id: int,

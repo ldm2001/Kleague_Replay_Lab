@@ -1,11 +1,20 @@
 """영상·음향 증거 클립의 최소 스트림·시간축 계약"""
 
 from __future__ import annotations
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from functools import lru_cache
 import json
 import math
-import subprocess
-from dataclasses import dataclass
+import os
 from pathlib import Path
+import subprocess
+import sys
+from typing import Iterator
+
+# 한 증거 생성 호출 안에서 원본 스트림 조회를 공유할 문맥 캐시 선언
+_STREAM_CACHE: ContextVar[dict[Path, list[dict]] | None] = ContextVar("stream_cache", default=None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,6 +31,14 @@ class ClipStreams:
     audio_channels: int | None
     # 음향 스트림을 선택하지 못한 지원 제한 사유 보존
     audio_issue: str | None = None
+    # 원본 영상 스트림의 코덱 이름 보존
+    video_codec: str | None = None
+    # 원본 영상 스트림의 가로 픽셀 수 보존
+    video_width: int | None = None
+    # 원본 영상 스트림의 세로 픽셀 수 보존
+    video_height: int | None = None
+    # 원본 영상 스트림의 초당 프레임 수 보존
+    video_fps: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,8 +48,98 @@ class ClipAudioResult:
     # 음향이 보존되지 못한 구체적인 사유 보존
     reason: str | None = None
 
+# 분수 또는 숫자 문자열의 초당 프레임 수 계산
+def frameRate(value: object) -> float | None:
+    # 빈 문자열이나 비문자열 형식 제외
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        # 분수 표기의 분자와 분모 분리
+        if "/" in value:
+            numerator, denominator = value.split("/", 1)
+            denom = float(denominator)
+            rate = float(numerator) / denom if denom else 0.0
+        else:
+            rate = float(value)
+    except ValueError:
+        return None
+    # 유한한 양수 프레임 속도만 반환
+    return rate if math.isfinite(rate) and rate > 0 else None
+
+# 양수 정수 스트림 크기 파싱
+def positiveInt(value: object) -> int | None:
+    try:
+        parsed = int(value) if isinstance(value, (int, float, str)) else 0
+    except ValueError:
+        return None
+    return parsed if parsed > 0 else None
+
+# macOS 하드웨어 가속 인코더·디코더의 현재 실행 환경 사용 가능 여부 확인
+@lru_cache(maxsize=2)
+def hwaccel(encoder: bool = False) -> bool:
+    # 비맥 환경이거나 명시적으로 가속을 끈 경우 소프트웨어 경로 유지
+    if sys.platform != "darwin" or os.environ.get("WORKER_DISABLE_HWACCEL") == "1":
+        return False
+    # 짧은 합성 화면 인코딩으로 실제 하드웨어 가속 권한과 장치 동작 검증
+    command = [
+        "ffmpeg",
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=128x128:r=10:d=0.1",
+        "-frames:v",
+        "1",
+        "-c:v",
+        "h264_videotoolbox",
+        "-pix_fmt",
+        "yuv420p",
+        "-f",
+        "null",
+        "-",
+    ]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+# 지원 코덱과 환경에 맞는 FFmpeg 입력 하드웨어 디코드 인자 반환
+def decoderArgs(codec: str | None) -> list[str]:
+    # 하드웨어 가속이 사용 불가능하면 추가 인자 없이 반환
+    if not hwaccel(encoder=False):
+        return []
+    # AV1은 소프트웨어 libdav1d 우선 선택을 우회해 네이티브 av1 디코더 명시
+    if codec == "av1":
+        return ["-hwaccel", "videotoolbox", "-c:v", "av1"]
+    # H264와 HEVC는 기본 VideoToolbox 하드웨어 디코더 사용
+    if codec in {"h264", "hevc"}:
+        return ["-hwaccel", "videotoolbox"]
+    return []
+
+# 한 작업 구간 동안 지정 원본의 스트림 조회 결과를 캐시하는 문맥 제공
+@contextmanager
+def streamCache(path: Path) -> Iterator[None]:
+    # 기존 캐시를 보존하고 현재 경로 전용 사전 연결
+    current = _STREAM_CACHE.get()
+    merged = dict(current) if current is not None else {}
+    token = _STREAM_CACHE.set(merged)
+    try:
+        yield
+    finally:
+        # 문맥 종료 시 이전 캐시 상태 복원
+        _STREAM_CACHE.reset(token)
+
 # 영상·음향 스트림 메타데이터 읽음
 def mediaStreams(path: Path) -> list[dict]:
+    # 활성 문맥 캐시에 같은 원본 경로의 스트림 목록이 있는지 확인
+    cache = _STREAM_CACHE.get()
+    key = path.resolve() if cache is not None else None
+    if cache is not None and key is not None and key in cache:
+        return cache[key]
     try:
         # 제한된 시간 안에 원본 스트림 메타데이터 조회
         result = subprocess.run(
@@ -65,6 +172,9 @@ def mediaStreams(path: Path) -> list[dict]:
     if not isinstance(streams, list):
         # 해석할 수 없는 스트림 목록 거부
         raise RuntimeError("media-probe-invalid")
+    # 활성 문맥 캐시에 스트림 목록 저장
+    if cache is not None and key is not None:
+        cache[key] = streams
     # 검사기에서 확인한 원본 스트림 목록 반환
     return streams
 
@@ -115,10 +225,26 @@ def clipStreams(path: Path) -> ClipStreams:
         raise RuntimeError("clip-stream-metadata-invalid") from error
     # 원본 영상의 절대 시간 원점 확인
     video_origin = origin(video)
+    # 원본 영상의 코덱과 해상도 및 초당 프레임 수 추출
+    video_codec = str(video["codec_name"]) if isinstance(video.get("codec_name"), str) else None
+    video_width = positiveInt(video.get("width"))
+    video_height = positiveInt(video.get("height"))
+    video_fps = frameRate(video.get("avg_frame_rate")) or frameRate(video.get("r_frame_rate"))
     # 음향 스트림이 없는 원본인지 확인
     if audio is None:
         # 영상 원점만 사용하며 원본 음향 없음 상태 반환
-        return ClipStreams(video_index, video_origin, video_origin, None, None)
+        return ClipStreams(
+            video_index,
+            video_origin,
+            video_origin,
+            None,
+            None,
+            None,
+            video_codec,
+            video_width,
+            video_height,
+            video_fps,
+        )
     try:
         # 원본 음향 스트림의 정수 번호 읽음
         audio_index = int(audio["index"])
@@ -128,13 +254,31 @@ def clipStreams(path: Path) -> ClipStreams:
     except (KeyError, TypeError, ValueError):
         # 음향 형식 정보가 부족한 경우 영상만 선택하고 미지원 사유 반환
         return ClipStreams(
-            video_index, video_origin, video_origin, None, None, "AUDIO_METADATA_UNSUPPORTED"
+            video_index,
+            video_origin,
+            video_origin,
+            None,
+            None,
+            "AUDIO_METADATA_UNSUPPORTED",
+            video_codec,
+            video_width,
+            video_height,
+            video_fps,
         )
     # 강제 혼합 없이 보존할 수 있는 음향 채널 범위 확인
     if not 1 <= channels <= 8:
         # 원본 근거 상쇄나 재배치를 유발할 강제 채널 혼합 금지
         return ClipStreams(
-            video_index, video_origin, video_origin, None, None, "CHANNEL_COUNT_UNSUPPORTED"
+            video_index,
+            video_origin,
+            video_origin,
+            None,
+            None,
+            "CHANNEL_COUNT_UNSUPPORTED",
+            video_codec,
+            video_width,
+            video_height,
+            video_fps,
         )
     try:
         # 음향의 원본 시작 시각을 영상과 독립적으로 확인
@@ -143,12 +287,32 @@ def clipStreams(path: Path) -> ClipStreams:
     except RuntimeError:
         # 음향 원점을 알 수 없으면 임의 정렬하지 않고 영상만 선택
         return ClipStreams(
-            video_index, video_origin, video_origin, None, None, "AUDIO_TIMELINE_ORIGIN_UNAVAILABLE"
+            video_index,
+            video_origin,
+            video_origin,
+            None,
+            None,
+            "AUDIO_TIMELINE_ORIGIN_UNAVAILABLE",
+            video_codec,
+            video_width,
+            video_height,
+            video_fps,
         )
     # 두 스트림의 실제 선후 간격을 유지할 공통 탐색 원점 계산
     media_origin = min(video_origin, audio_origin)
     # 원본 시간 간격과 음향 채널을 보존할 추출 정보 반환
-    return ClipStreams(video_index, video_origin, media_origin, audio_index, channels)
+    return ClipStreams(
+        video_index,
+        video_origin,
+        media_origin,
+        audio_index,
+        channels,
+        None,
+        video_codec,
+        video_width,
+        video_height,
+        video_fps,
+    )
 
 # 생성된 클립의 길이와 음향 스트림 존재 여부를 확인
 def outputStreams(path: Path) -> tuple[float, bool]:

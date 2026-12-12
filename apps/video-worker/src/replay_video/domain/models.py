@@ -7,6 +7,8 @@ from pathlib import Path
 LOCAL_OBSERVER_PIPELINE_VERSION = "video-local-observers-v1"
 # 시각·음향 결합 관측 실행 계약의 판본 정의
 AV_OBSERVER_PIPELINE_VERSION = "video-local-observers-av-v1"
+# 1단계 빠른 시각 단서 실행 계약의 판본 정의
+FAST_CUES_PIPELINE_VERSION = "video-cues-fast-v1"
 
 # 실측 프레임의 정수 시각과 점 구간 일치 확인
 def frameTime(timestamp: object, start: object, end: object) -> bool:
@@ -98,6 +100,10 @@ class Evidence:
     audio_status: str | None = None
     # 증거 클립 음향 누락 또는 처리 제한 사유 보존
     audio_reason: str | None = None
+    # 2단계 보강에서 재사용하는 1단계 저장소 객체 경로 보존
+    object_key: str | None = None
+    # 2단계 보강에서 재사용하는 1단계 증거 내용 해시 보존
+    content_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

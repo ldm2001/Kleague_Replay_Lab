@@ -1,4 +1,5 @@
 from __future__ import annotations
+from concurrent.futures import ThreadPoolExecutor
 import os
 import json
 import hashlib
@@ -12,6 +13,7 @@ import re
 from pathlib import Path
 from typing import Callable, Mapping, Protocol
 from .http import Api, HttpError, Rejection, Transient
+from .infrastructure.probe import remoteMeta
 from .worker import job
 from .domain.models import (
     AV_OBSERVER_PIPELINE_VERSION,
@@ -23,7 +25,7 @@ from .domain.models import (
 logger = logging.getLogger("replay_video.runner")
 
 
-class PulseStopped(RuntimeError):
+class PulseFault(RuntimeError):
     # 작업 임대 확인 불가 시 중단
     pass
 
@@ -31,7 +33,7 @@ class PulseStopped(RuntimeError):
 class WorkerApi(Protocol):
 
     # 서버 지정 작업 선점
-    def claim(self, kind: str) -> dict[str, object] | None: ...
+    def lease(self, kind: str) -> dict[str, object] | None: ...
 
     # 작업 취소를 확인하며 원본 영상 파일을 지정한 로컬 경로로 내려받음
     def media(
@@ -190,7 +192,7 @@ def evidenceGrants(
         # 작업 없음 또는 임대 충돌을 나타내는 응답인지 확인
         if str(cause) in {"http-404", "http-409"}:
             # 임대 없는 작업의 일반 실패 제출까지 막도록 중단 신호 전달
-            raise PulseStopped("WORKER_LEASE_LOST") from cause
+            raise PulseFault("WORKER_LEASE_LOST") from cause
         # 임대 상실 외 통신 오류는 원래 실패로 재전달
         raise
     # 구조화 응답에서도 작업 없음·임대 만료·종료 상태 확인
@@ -200,7 +202,7 @@ def evidenceGrants(
         "ALREADY_FINISHED",
     }:
         # 작업 권한이 사라진 상태로 결과를 제출하지 않도록 중단
-        raise PulseStopped("WORKER_LEASE_LOST")
+        raise PulseFault("WORKER_LEASE_LOST")
     # 요청한 파일 이름과 발급된 권한의 일대일 대응 검증 후 반환
     return grants(response, [str(request["name"]) for request in requests], error)
 
@@ -235,10 +237,10 @@ class Pulse:
         # 최종 결과 수락 전 상태 초기화
         self.accepted = False
         # 주기적으로 임대를 갱신할 백그라운드 실행 생성
-        self.thread = threading.Thread(target=self.beat, daemon=True)
+        self.thread = threading.Thread(target=self.loop, daemon=True)
 
     # 갱신 실패의 작업 임대 상실·연결 실패 구분 보관
-    def failed(self, error: object, code: str = "WORKER_HEARTBEAT_FAILED") -> None:
+    def fault(self, error: object, code: str = "WORKER_HEARTBEAT_FAILED") -> None:
         # 통신 오류 중 작업 소유권이 끝난 응답인지 판별
         terminal = (isinstance(error, HttpError) and str(error) in {"http-404", "http-409"}) or (
             isinstance(error, dict)
@@ -324,7 +326,7 @@ class Pulse:
             self.renewal(stage, percent, message)
 
     # 처리 경계의 비동기 상태 갱신 실패 전달
-    def check(self) -> None:
+    def guard(self) -> None:
         # 백그라운드 갱신과 공유하는 임대 상태를 잠금 안에서 접근
         with self.state_lock:
             # 잠금으로 보호된 임대 실패 상태 읽음
@@ -332,7 +334,7 @@ class Pulse:
         # 처리 계속을 막아야 할 임대 실패 존재 여부 확인
         if failure is not None:
             # 영상 처리 경계에서 임대 실패를 중단 신호로 전달
-            raise PulseStopped(failure)
+            raise PulseFault(failure)
 
     # 실패 결과 제출 가능한 작업 임대 확인
     def ownership(self) -> bool:
@@ -354,10 +356,10 @@ class Pulse:
             # 현재 단계와 진행률을 서버 임대 갱신으로 전달
             self.renewal(stage, percent, message)
         # 임대 확인 실패가 생겼으면 후속 작업 중단
-        self.check()
+        self.guard()
 
     # 갱신 반복
-    def beat(self) -> None:
+    def loop(self) -> None:
         # 종료 신호를 기다리면서 주기마다 임대 갱신 실행
         while not self.stop.wait(self.interval):
             # 진행 단계 갱신과 주기 임대 요청의 전송 순서 보호
@@ -374,7 +376,7 @@ class Pulse:
         # 영상 처리 시작 전에 최초 임대를 서버에서 확인
         self.leaseRenewal(self.stage, 10, "worker-started")
         # 임대 확인 실패가 생겼으면 후속 작업 중단
-        self.check()
+        self.guard()
         # 최초 임대 확인 후 백그라운드 갱신 시작
         self.thread.start()
         # 임대 관리 중인 작업 문맥 반환
@@ -383,7 +385,7 @@ class Pulse:
     # 상태 갱신 잠금 공유 없이 최종 결과 제출
     def submission(self, payload: dict[str, object]) -> None:
         # 임대 확인 실패가 생겼으면 후속 작업 중단
-        self.check()
+        self.guard()
         try:
             # 선점한 작업의 최종 결과를 서버에 제출
             response = self.api.result(self.item, payload)
@@ -392,9 +394,9 @@ class Pulse:
             raise
         except Exception as error:
             # 결과 제출 예외를 기록하고 임대 갱신 중단
-            self.failed(error, "WORKER_RESULT_FAILED")
+            self.fault(error, "WORKER_RESULT_FAILED")
             # 임대 확인 실패가 생겼으면 후속 작업 중단
-            self.check()
+            self.guard()
             # 결과 제출의 원래 예외를 호출자에게 재전달
             raise
         # 서버가 결과 수락 또는 이미 종료된 작업으로 응답했는지 확인
@@ -403,9 +405,9 @@ class Pulse:
             "ALREADY_FINISHED",
         }:
             # 결과를 수락하지 않은 서버 응답을 제출 실패로 기록
-            self.failed(response, "WORKER_RESULT_FAILED")
+            self.fault(response, "WORKER_RESULT_FAILED")
             # 임대 확인 실패가 생겼으면 후속 작업 중단
-            self.check()
+            self.guard()
         # 결과 수락 시 동시 상태 갱신의 409보다 최종 결과 우선
         with self.state_lock:
             # 서버가 최종 결과를 수락한 사실 보존
@@ -431,13 +433,48 @@ def artifacts(
     root: Path,
     entries: list[dict[str, object]],
     check_cancelled: Callable[[], None] | None = None,
+    *,
+    max_workers: int = 1,
 ) -> list[dict[str, object]]:
+    # 재사용 증거와 신규 업로드 증거의 원래 순번을 보존할 슬롯 준비
+    slots: list[dict[str, object] | None] = [None] * len(entries)
     # 전체 입력 선검증으로 일부 업로드 방지
-    files: list[tuple[Path, str, dict[str, object], int, str]] = []
-    # 저장소 객체 충돌을 막기 위한 파일 이름 집합 생성
+    files: list[tuple[int, Path, str, dict[str, object], int, str]] = []
+    # 저장소 객체 충돌을 막기 위한 신규 업로드 파일 이름 집합 생성
     names: set[str] = set()
+    # 현재 분석의 허용 객체 경로 접두어 구성
+    analysis_prefix = f"evidence/{item.get('analysisId')}/"
     # 증거 입력 순회
-    for entry in entries:
+    for position, entry in enumerate(entries):
+        # 2단계 보강에서 1단계 불변 자산을 재사용하는 항목은 재업로드 생략
+        if entry.get("reused") is True:
+            kind = entry.get("kind")
+            object_key = entry.get("object_key")
+            sha256 = entry.get("content_sha256")
+            if (
+                kind not in {"FRAME", "CLIP"}
+                or not isinstance(object_key, str)
+                or not object_key.startswith(analysis_prefix)
+                or not isinstance(sha256, str)
+                or len(sha256) != 64
+                or any(char not in "0123456789abcdef" for char in sha256)
+            ):
+                raise RuntimeError("evidence-reused-invalid")
+            if kind == "FRAME" and not frameTime(
+                entry.get("timestamp_ms"), entry.get("start_ms"), entry.get("end_ms")
+            ):
+                raise RuntimeError("evidence-frame-time-invalid")
+            slots[position] = {
+                "candidateIndex": entry["candidate_index"],
+                "kind": kind,
+                "objectKey": object_key,
+                "contentSha256": sha256,
+                "startMs": entry["start_ms"],
+                "endMs": entry["end_ms"],
+                "width": entry.get("width"),
+                "height": entry.get("height"),
+            }
+            continue
         # 작업 폴더 안의 경로 확인
         path = localFile(root, entry.get("path"), "evidence-path-invalid")
         # 대소문자 차이 없이 미디어 확장자 확인
@@ -475,23 +512,20 @@ def artifacts(
             # 허용하지 않는 크기의 미디어 증거 거부
             raise RuntimeError("evidence-size-invalid")
         # 검증한 파일 정보와 내용 해시를 업로드 계획에 보존
-        files.append((path, content_type, entry, size, digest(path)))
-    # 업로드할 검증된 증거가 없는지 확인
+        files.append((position, path, content_type, entry, size, digest(path)))
+    # 새로 업로드할 증거가 없으면 재사용 항목 목록만 그대로 반환
     if not files:
-        # 증거가 없으면 빈 결과 반환
-        return []
-    # 서버 제출에 사용할 업로드 완료 증거 목록 생성
-    result: list[dict[str, object]] = []
+        return [slot for slot in slots if slot is not None]
     # 서버 제한 안에서 순서를 보존한 권한 묶음을 생성
-    batches: list[list[tuple[Path, str, dict[str, object], int, str]]] = []
+    batches: list[list[tuple[int, Path, str, dict[str, object], int, str]]] = []
     # 현재 권한 요청 묶음의 파일 목록 생성
-    batch: list[tuple[Path, str, dict[str, object], int, str]] = []
+    batch: list[tuple[int, Path, str, dict[str, object], int, str]] = []
     # 현재 업로드 권한 묶음의 총 크기 초기화
     total = 0
     # 증거 순서를 유지하면서 권한 요청 크기 분할
     for source in files:
         # 다음 파일을 넣으면 개수 또는 총용량 상한을 넘는지 확인
-        if batch and (len(batch) == MAX_GRANT_ITEMS or total + source[3] > MAX_GRANT_BYTES):
+        if batch and (len(batch) == MAX_GRANT_ITEMS or total + source[4] > MAX_GRANT_BYTES):
             # 완성된 권한 요청 묶음을 순서대로 보존
             batches.append(batch)
             # 다음 권한 요청 묶음과 누적 크기 초기화
@@ -499,7 +533,7 @@ def artifacts(
         # 현재 권한 묶음에 검증된 파일 추가
         batch.append(source)
         # 현재 묶음의 총 업로드 크기 증가
-        total += source[3]
+        total += source[4]
     # 마지막으로 남은 권한 요청 묶음 존재 여부 확인
     if batch:
         # 완성된 권한 요청 묶음을 순서대로 보존
@@ -518,12 +552,12 @@ def artifacts(
                 "sizeBytes": size,
                 "contentSha256": sha256,
             }
-            for path, content_type, _entry, size, sha256 in batch
+            for _position, path, content_type, _entry, size, sha256 in batch
         ]
         # 현재 작업 소유권으로 미디어 업로드 권한 발급
         granted = evidenceGrants(api, item, requests, "evidence-grant-invalid")
         # 업로드 전 전체 권한의 원본 해시·작업 판본·조건부 최초 기록 확인
-        for path, _content_type, _entry, _size, sha256 in batch:
+        for _position, path, _content_type, _entry, _size, sha256 in batch:
             # 현재 파일 이름에 정확히 대응하는 서버 권한 읽음
             grant = granted[path.name]
             # 내용 해시를 저장소 체크섬 헤더 형식으로 변환
@@ -538,18 +572,17 @@ def artifacts(
                 # 작업·판본·체크섬·최초 쓰기 조건과 맞지 않는 권한 거부
                 raise RuntimeError("evidence-grant-invalid")
         # 전체 권한 검증을 통과한 묶음만 실제 업로드
-        for path, content_type, entry, _size, sha256 in batch:
-            # 현재 파일 이름에 정확히 대응하는 서버 권한 읽음
-            grant = granted[path.name]
-            # 업로드 경계에서 취소 검사 함수 존재 여부 확인
-            if check_cancelled:
-                # 임대 상실 또는 취소된 작업의 후속 업로드 중단
-                check_cancelled()
-            # 서버가 승인한 주소와 체크섬·최초 쓰기 조건으로 증거 전송
-            api.put(str(grant["uploadUrl"]), path, content_type, grant["headers"])
-            # 업로드 완료된 증거의 후보 연결과 저장소 객체 참조 추가
-            result.append(
-                {
+        if max_workers > 1 and len(batch) > 1:
+            # 단일 항목 전송과 메타데이터 변환 수행
+            def mediaUpload(
+                entry_tuple: tuple[int, Path, str, dict[str, object], int, str]
+            ) -> tuple[int, dict[str, object]]:
+                position, path, content_type, entry, _size, sha256 = entry_tuple
+                grant = granted[path.name]
+                if check_cancelled:
+                    check_cancelled()
+                api.put(str(grant["uploadUrl"]), path, content_type, grant["headers"])
+                return position, {
                     "candidateIndex": entry["candidate_index"],
                     "kind": entry["kind"],
                     "objectKey": grant["objectKey"],
@@ -559,9 +592,35 @@ def artifacts(
                     "width": None,
                     "height": None,
                 }
-            )
-    # 검증과 전송이 끝난 결과 자료 반환
-    return result
+
+            with ThreadPoolExecutor(max_workers=min(max_workers, len(batch))) as pool:
+                futures = [pool.submit(mediaUpload, entry_tuple) for entry_tuple in batch]
+                for future in futures:
+                    position, uploaded = future.result()
+                    slots[position] = uploaded
+        else:
+            for position, path, content_type, entry, _size, sha256 in batch:
+                # 현재 파일 이름에 정확히 대응하는 서버 권한 읽음
+                grant = granted[path.name]
+                # 업로드 경계에서 취소 검사 함수 존재 여부 확인
+                if check_cancelled:
+                    # 임대 상실 또는 취소된 작업의 후속 업로드 중단
+                    check_cancelled()
+                # 서버가 승인한 주소와 체크섬·최초 쓰기 조건으로 증거 전송
+                api.put(str(grant["uploadUrl"]), path, content_type, grant["headers"])
+                # 업로드 완료된 증거의 후보 연결과 저장소 객체 참조를 원래 순번에 기록
+                slots[position] = {
+                    "candidateIndex": entry["candidate_index"],
+                    "kind": entry["kind"],
+                    "objectKey": grant["objectKey"],
+                    "contentSha256": sha256,
+                    "startMs": entry["start_ms"],
+                    "endMs": entry["end_ms"],
+                    "width": None,
+                    "height": None,
+                }
+    # 재사용과 신규 업로드의 순번을 보존한 결과 자료 반환
+    return [slot for slot in slots if slot is not None]
 
 # 체크섬·불변 조건 권한으로 관측 진단 업로드
 def perceptionArtifact(
@@ -722,6 +781,8 @@ def report(
     item: dict[str, object],
     path: Path,
     check_cancelled: Callable[[], None] | None = None,
+    *,
+    max_workers: int = 1,
 ) -> dict[str, object]:
     # 파이프라인 보고서 읽기
     value = json.loads(path.read_text(encoding="utf-8"))
@@ -772,7 +833,9 @@ def report(
         # 음향 필수 판본의 음향 누락 또는 형식 오류 거부
         raise RuntimeError("perception-audio-required")
     # 프레임·클립을 검증하여 업로드하고 저장소 참조 수집
-    evidence = artifacts(api, item, path.parent, value["evidence"], check_cancelled)
+    evidence = artifacts(
+        api, item, path.parent, value["evidence"], check_cancelled, max_workers=max_workers
+    )
     # 관측 결과가 있을 때만 비공개 진단 파일 업로드
     uploaded_perception = (
         perceptionArtifact(api, item, path.parent, perception, check_cancelled)
@@ -808,10 +871,75 @@ def fault(error: BaseException) -> dict[str, object]:
     # 같은 입력으로 다시 실행해도 바뀌지 않는 처리 실패 결과 반환
     return {"kind": "FAILED", "failureCode": "WORKER_ERROR", "retryable": False}
 
+# 같은 호스트의 1단계·2단계 워커가 공유하는 원본 캐시 정리
+def cacheTrim(cache_dir: Path, max_files: int = 4) -> None:
+    try:
+        entries = sorted(
+            (path for path in cache_dir.iterdir() if path.is_file() and path.suffix == ".mp4"),
+            key=lambda path: path.stat().st_mtime,
+            reverse=True,
+        )
+        for stale in entries[max_files:]:
+            stale.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+# 같은 호스트에서 1단계가 내려받은 원본 영상을 2단계 보강이 하드링크로 재사용
+def sourceFile(
+    api: WorkerApi,
+    item: dict[str, object],
+    source_url: str,
+    target: Path,
+    root: Path,
+    check_cancelled: Callable[[], None] | None,
+) -> None:
+    object_key = item.get("objectKey")
+    use_cache = (
+        isinstance(api, Api)
+        and os.environ.get("WORKER_SOURCE_CACHE", "1") == "1"
+        and isinstance(object_key, str)
+        and bool(object_key)
+    )
+    if not use_cache:
+        api.media(source_url, target, check_cancelled=check_cancelled)
+        return
+    cache_root = Path(
+        os.environ.get("WORKER_SOURCE_CACHE_DIR")
+        or (root.parent / "replay-lab-worker-source-cache")
+    )
+    try:
+        cache_root.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        api.media(source_url, target, check_cancelled=check_cancelled)
+        return
+    cache_key = hashlib.sha256(object_key.encode("utf-8")).hexdigest()
+    cached = cache_root / f"{cache_key}.mp4"
+    # 이미 내려받은 원본 캐시가 있으면 하드링크로 즉시 연결
+    if cached.is_file() and cached.stat().st_size > 0:
+        try:
+            os.link(cached, target)
+            os.utime(cached, None)
+            return
+        except OSError:
+            target.unlink(missing_ok=True)
+    # 캐시가 없으면 임시 파일에 다운로드한 뒤 원자 교체 후 하드링크 연결
+    temp_path = cache_root / f".{cache_key}-{os.getpid()}-{threading.get_ident()}.tmp"
+    try:
+        api.media(source_url, temp_path, check_cancelled=check_cancelled)
+        os.replace(temp_path, cached)
+        os.link(cached, target)
+        cacheTrim(cache_root)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        if not target.exists():
+            raise
+        target.unlink(missing_ok=True)
+        raise
+
 # 작업 한 건 처리
 def cycle(api: WorkerApi, kind: str, root: Path) -> bool:
     # 처리할 작업 선점
-    item = api.claim(kind)
+    item = api.lease(kind)
     # 서버가 선점할 작업을 배정하지 않았는지 확인
     if item is None:
         # 이번 조회에서 처리한 작업이 없음을 반환
@@ -829,8 +957,12 @@ def cycle(api: WorkerApi, kind: str, root: Path) -> bool:
             source = work / "source.mp4"
             # 파이프라인 결과와 증거를 담을 작업별 경로 생성
             output = work / "result"
-            # 검증 작업과 분석 작업의 시작 단계 구분
-            stage = "VALIDATING" if kind == "VALIDATE_VIDEO" else "SEGMENTING"
+            # 검증·분석·보강 작업의 시작 단계 구분
+            stage = (
+                "VALIDATING"
+                if kind == "VALIDATE_VIDEO"
+                else ("EXTRACTING_FACTS" if kind == "ENRICH_PERCEPTION" else "SEGMENTING")
+            )
             # 작업 임대 갱신과 실행
             pulse = Pulse(api, item, stage)
             # 임대 갱신이 유지되는 동안만 다운로드·분석·제출 실행
@@ -842,50 +974,79 @@ def cycle(api: WorkerApi, kind: str, root: Path) -> bool:
                     if not isinstance(source_url, str) or not source_url:
                         # 원본 다운로드 위치를 알 수 없는 작업 입력 거부
                         raise ValueError("source-url-invalid")
-                    # 임대 상실 시 청크 경계에서 멈추는 원본 영상 다운로드
-                    api.media(source_url, source, check_cancelled=pulse.check)
-                    # 비용이 큰 다음 처리 또는 제출 전에 임대 유지 확인
-                    pulse.check()
-                    # 로컬 파이프라인 실행
-                    local = job(
-                        {
+                    # 실제 HTTP 클라이언트 검증 작업은 전체 다운로드 전 원격 범위 조회 우선 시도
+                    remote_meta = (
+                        remoteMeta(source_url, source)
+                        if kind == "VALIDATE_VIDEO" and isinstance(api, Api)
+                        else None
+                    )
+                    if remote_meta is not None:
+                        # 원격 메타데이터로 검증 결과 직접 구성
+                        payload = {
+                            "kind": "VALIDATED",
+                            "durationMs": remote_meta.duration_ms,
+                            "width": remote_meta.width,
+                            "height": remote_meta.height,
+                        }
+                    else:
+                        # 임대 상실 시 청크 경계에서 멈추는 원본 영상 다운로드 또는 캐시 연결
+                        sourceFile(api, item, source_url, source, root, pulse.guard)
+                        # 비용이 큰 다음 처리 또는 제출 전에 임대 유지 확인
+                        pulse.guard()
+                        # 로컬 파이프라인 실행 입력 조립
+                        job_input: dict[str, object] = {
                             "job_id": item.get("jobId"),
                             "job_type": item.get("jobType"),
                             "source_path": str(source),
                             "output_path": str(output),
-                        },
-                        progress=pulse.progress,
-                        check_cancelled=pulse.check,
-                    )
-                    # 비용이 큰 다음 처리 또는 제출 전에 임대 유지 확인
-                    pulse.check()
-                    # 검증 결과의 호출 규약 전송 자료 변환
-                    if local.payload.get("kind") == "VALIDATED":
-                        # 로컬 영상 검증 메타데이터를 서버 결과 필드로 변환
-                        payload = {
-                            "kind": "VALIDATED",
-                            "durationMs": local.payload["duration_ms"],
-                            "width": local.payload["width"],
-                            "height": local.payload["height"],
                         }
-                    else:
-                        # 분석 보고서의 호출 규약 전송 자료 변환
-                        payload = report(
-                            api, item, Path(str(local.payload["report_path"])), pulse.check
+                        if (
+                            kind == "ANALYZE_VIDEO"
+                            and isinstance(api, Api)
+                            and os.environ.get("WORKER_PROGRESSIVE_ENRICHMENT", "1") == "1"
+                        ):
+                            job_input["progressive"] = True
+                        if kind == "ENRICH_PERCEPTION":
+                            job_input["enrichment_context"] = item.get("enrichmentContext")
+                        # 로컬 파이프라인 실행
+                        local = job(
+                            job_input,
+                            progress=pulse.progress,
+                            check_cancelled=pulse.guard,
                         )
+                        # 비용이 큰 다음 처리 또는 제출 전에 임대 유지 확인
+                        pulse.guard()
+                        # 검증 결과의 호출 규약 전송 자료 변환
+                        if local.payload.get("kind") == "VALIDATED":
+                            # 로컬 영상 검증 메타데이터를 서버 결과 필드로 변환
+                            payload = {
+                                "kind": "VALIDATED",
+                                "durationMs": local.payload["duration_ms"],
+                                "width": local.payload["width"],
+                                "height": local.payload["height"],
+                            }
+                        else:
+                            # 분석 보고서의 호출 규약 전송 자료 변환
+                            payload = report(
+                                api,
+                                item,
+                                Path(str(local.payload["report_path"])),
+                                pulse.guard,
+                                max_workers=6 if isinstance(api, Api) else 1,
+                            )
                     # 비용이 큰 다음 처리 또는 제출 전에 임대 유지 확인
-                    pulse.check()
+                    pulse.guard()
                     # 서버에 검증 또는 분석 결과를 최종 제출
                     pulse.submission(payload)
                 # 임대 상실을 일반 처리 오류와 구별
-                except PulseStopped:
+                except PulseFault:
                     # 임대 중단 신호는 일반 처리 실패로 바꾸지 않고 재전달
                     raise
                 except Exception as error:
                     # 확인된 작업 임대에서만 실패 결과 제출과 상태 갱신 유지
                     if not pulse.ownership():
                         # 비용이 큰 다음 처리 또는 제출 전에 임대 유지 확인
-                        pulse.check()
+                        pulse.guard()
                         # 소유권을 확인하지 못한 작업의 일반 실패 제출 금지
                         raise
                     # 예외 분류에 맞는 실패 결과 생성
@@ -898,7 +1059,7 @@ def cycle(api: WorkerApi, kind: str, root: Path) -> bool:
                     pulse.submission(failure)
             # 작업 완료 반환
             return True
-    except PulseStopped as error:
+    except PulseFault as error:
         # 작업 임대 상실이나 확인 실패 뒤 결과 제출 금지
         logger.warning("worker-stopped code=%s", error)
         # 중단된 선점 작업을 이미 처리한 시도로 표시하여 반환
@@ -916,7 +1077,7 @@ def cycle(api: WorkerApi, kind: str, root: Path) -> bool:
         return True
 
 # 허용된 영상 작업의 불변 기본 목록 정의
-KINDS = ("VALIDATE_VIDEO", "ANALYZE_VIDEO")
+KINDS = ("VALIDATE_VIDEO", "ANALYZE_VIDEO", "ENRICH_PERCEPTION")
 
 # 명시 역할 또는 기존 혼합 작업 목록 반환
 def kinds(value: str | None) -> tuple[str, ...]:
@@ -980,7 +1141,7 @@ def env(name: str) -> str:
     return value
 
 # 영상 작업자 로그 처리기 구성
-def configureLogging() -> None:
+def logConfig() -> None:
     # 워커 상위 로거 조회
     root = logging.getLogger("replay_video")
     # 환경에서 로그 수준을 읽고 기본 정보 수준 적용
@@ -1005,7 +1166,7 @@ def main() -> None:
     # 통신 클라이언트 생성 전 실행 역할 확인
     selected = kinds(os.environ.get("WORKER_JOB_TYPE"))
     # 워커 전용 로그 처리기 초기화
-    configureLogging()
+    logConfig()
     # 서버 주소·내부 인증·워커 식별자로 작업 통신 클라이언트 생성
     api = Api(
         env("INTERNAL_API_BASE_URL"),
@@ -1015,7 +1176,7 @@ def main() -> None:
     # 설정된 임시 작업 경로를 읽고 기본 경로 적용
     root = Path(os.environ.get("WORKER_TEMP_DIR", "/tmp/replay-lab-worker"))
     # 밀리초 조회 주기를 초로 변환하고 과도한 반복 방지
-    delay = max(0.1, float(os.environ.get("WORKER_POLL_MS", "1000")) / 1000)
+    delay = max(0.1, float(os.environ.get("WORKER_POLL_MS", "300")) / 1000)
     # 시작 시점의 실행 장치와 관측 범위 설정 읽음
     device = os.environ.get("WORKER_PERCEPTION_DEVICE", "cpu")
     scope = os.environ.get("WORKER_PERCEPTION_SCOPE", "candidates")

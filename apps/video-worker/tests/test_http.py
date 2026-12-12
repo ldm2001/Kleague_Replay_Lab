@@ -8,8 +8,8 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 import pytest
 from replay_video.http import Api, HttpError, Rejection, Transient
-from replay_video.runner import PulseStopped, artifacts
-from fixtures.cancel import Cancel
+from replay_video.runner import PulseFault, artifacts
+from fixtures.cancel import Cancellation
 
 
 # 웹 통신 응답 모형
@@ -39,7 +39,7 @@ class Reply:
 
 
 # 웹 통신 호출 모형
-class Open:
+class Opener:
 
     # 초기 상태·입력 계약 구성
     def __init__(self, replies: list[Reply | Exception]) -> None:
@@ -90,13 +90,13 @@ class Clock:
         return self.now
 
     # 지정 초만큼 시각 진행
-    def advance(self, seconds: float) -> None:
+    def tick(self, seconds: float) -> None:
         # 대기 또는 응답 지연 누적
         self.now += seconds
 
 
 # 응답 지연과 요청 제한 시간을 가짜 시계에 반영하는 웹 통신 호출 모형
-class Delayed(Open):
+class LatencyOpener(Opener):
 
     # 응답별 지연 초와 공유 시계 구성
     def __init__(self, replies: list[tuple[float, Reply | Exception]], clock: Clock) -> None:
@@ -112,7 +112,7 @@ class Delayed(Open):
         # 다음 응답 지연 꺼냄
         latency = self.latencies.pop(0)
         # 응답 지연과 제한 시간 중 먼저 끝나는 시각까지 시계 진행
-        self.clock.advance(min(latency, timeout))
+        self.clock.tick(min(latency, timeout))
         # 제한 시간 안에 오지 않는 응답 여부 확인
         if latency > timeout:
             # 늦은 응답 대신 소켓 시간 초과로 교체
@@ -121,7 +121,7 @@ class Delayed(Open):
         return super().__call__(request, timeout)
 
 # 작업 선점 응답 확인
-def test_claim() -> None:
+def test_lease() -> None:
     # 선점 응답 모형 구성
     payload = {
         "jobId": "job-1",
@@ -131,19 +131,19 @@ def test_claim() -> None:
         "sourceUrl": "http://storage/video",
     }
     # 빈 선점 응답 뒤 실제 작업 응답을 내줄 전송 대역 생성
-    opener = Open([Reply(204), Reply(200, json.dumps(payload).encode())])
+    opener = Opener([Reply(204), Reply(200, json.dumps(payload).encode())])
     # 실제 서버 대신 지정 대역을 사용하는 작업자 통신 객체 생성
     api = Api("http://web.test", "secret", "worker-1", opener=opener)
 
     # 빈 응답과 작업 응답 확인
-    assert api.claim("VALIDATE_VIDEO") is None
+    assert api.lease("VALIDATE_VIDEO") is None
     # 두 번째 선점에서 서버가 준 작업 자료를 그대로 받는지 확인
-    assert api.claim("VALIDATE_VIDEO") == payload
+    assert api.lease("VALIDATE_VIDEO") == payload
 
 # 현재 작업 프로토콜의 직렬화 자료 전송 확인
-def test_json_sends_current_worker_protocol() -> None:
+def test_protocol_header() -> None:
     # 본문 없는 성공 응답을 내줄 전송 대역 생성
-    opener = Open([Reply(204)])
+    opener = Opener([Reply(204)])
     # 프로토콜 헤더를 확인할 작업자 통신 객체 생성
     api = Api("http://web.test", "secret", "worker-1", opener=opener)
     # 작업 선점 요청을 보내 실제 요청 헤더 생성
@@ -151,12 +151,12 @@ def test_json_sends_current_worker_protocol() -> None:
     # 대소문자와 무관하게 비교하도록 요청 헤더 이름 정규화
     headers = {key.lower(): value for key, value in opener.requests[0].header_items()}
     # 현재 관측 계약 판본이 작업자 프로토콜 헤더에 실리는지 확인
-    assert headers["x-worker-protocol"] == "video-observations-v6"
+    assert headers["x-worker-protocol"] == "video-observations-v7"
 
 # 작업 결과 요청 확인
 def test_result() -> None:
     # 작업 결과 응답 모형 구성
-    opener = Open([Reply(200, b'{"kind":"ACCEPTED"}')])
+    opener = Opener([Reply(200, b'{"kind":"ACCEPTED"}')])
     # 결과 제출 요청을 기록할 통신 객체 생성
     api = Api("http://web.test", "secret", "worker-1", opener=opener)
     # 시험 작업을 비교에 사용할 고정 시험 자료로 구성
@@ -180,13 +180,13 @@ def test_result() -> None:
     assert body["leaseToken"] == "lease"
 
 # 이미 완료된 멱등 응답 수락 확인
-def test_result_accepts_idempotent_already_finished_response() -> None:
+def test_result_idempotent() -> None:
     # 이미 완료된 작업을 나타내는 충돌 응답 본문 생성
     payload = io.BytesIO(b'{"kind":"ALREADY_FINISHED"}')
     # 본문을 가진 충돌 상태 오류 객체 생성
     error = HTTPError("http://web.test", 409, "finished", {}, payload)
     # 이미 완료된 작업 응답을 돌려줄 통신 대역 연결
-    api = Api("http://web.test", "secret", "worker-1", opener=Open([error]))
+    api = Api("http://web.test", "secret", "worker-1", opener=Opener([error]))
     # 시험 작업을 비교에 사용할 고정 시험 자료로 구성
     job = {"jobId": "job-1", "jobRevision": 2, "leaseToken": "lease"}
 
@@ -194,11 +194,11 @@ def test_result_accepts_idempotent_already_finished_response() -> None:
     assert api.result(job, {"kind": "VALIDATED"}) == {"kind": "ALREADY_FINISHED"}
 
 # 검증 응답 본문 부재 시 최종 409 보존 확인
-def test_result_preserves_terminal_409_when_no_verifiable_body_exists() -> None:
+def test_result_conflict() -> None:
     # 임대 만료를 나타내는 본문 없는 충돌 오류 생성
     error = HTTPError("http://web.test", 409, "stale", {}, None)
     # 임대 만료 오류를 재현할 통신 객체 생성
-    api = Api("http://web.test", "secret", "worker-1", opener=Open([error]))
+    api = Api("http://web.test", "secret", "worker-1", opener=Opener([error]))
     # 시험 작업을 비교에 사용할 고정 시험 자료로 구성
     job = {"jobId": "job-1", "jobRevision": 2, "leaseToken": "lease"}
 
@@ -219,11 +219,11 @@ def test_result_preserves_terminal_409_when_no_verifiable_body_exists() -> None:
         {"kind": "INVALID_REQUEST"},
     ],
 )
-def test_result_names_deterministic_rejections(body: dict[str, str]) -> None:
+def test_result_rejections(body: dict[str, str]) -> None:
     # 거부 본문을 가진 요청 오류 객체 생성
     error = HTTPError("http://web.test", 400, "rejected", {}, io.BytesIO(json.dumps(body).encode()))
     # 거부 응답을 돌려줄 통신 대역 연결
-    api = Api("http://web.test", "secret", "worker-1", opener=Open([error]))
+    api = Api("http://web.test", "secret", "worker-1", opener=Opener([error]))
 
     # 거부 종류와 사유 부호가 결정적 거부 예외에 실리는지 확인
     with pytest.raises(Rejection, match=f"kind={body['kind']}"):
@@ -232,13 +232,13 @@ def test_result_names_deterministic_rejections(body: dict[str, str]) -> None:
 
 # 저장소와 검증 기능의 일시 400 거부 재실행 경로 보존 확인
 @pytest.mark.parametrize("reason", ["STORAGE", "VERIFICATION_UNAVAILABLE"])
-def test_result_keeps_transient_rejections_retryable(reason: str) -> None:
+def test_transient_rejections(reason: str) -> None:
     # 일시 거부 본문을 가진 요청 오류 객체 생성
     body = json.dumps({"kind": "INVALID_RESULT", "reason": reason}).encode()
     # 일시 거부 응답을 돌려줄 통신 대역 연결
     api = Api(
         "http://web.test", "secret", "worker-1",
-        opener=Open([HTTPError("http://web.test", 400, "rejected", {}, io.BytesIO(body))]),
+        opener=Opener([HTTPError("http://web.test", 400, "rejected", {}, io.BytesIO(body))]),
     )
 
     # 결정적 거부가 아닌 기존 상태 오류로 전달되는지 확인
@@ -249,10 +249,10 @@ def test_result_keeps_transient_rejections_retryable(reason: str) -> None:
     assert not isinstance(caught.value, Rejection)
 
 # 예상 밖 성공 응답 거부 확인
-def test_result_rejects_unexpected_success_payload() -> None:
+def test_unexpected_result() -> None:
     # 거부 응답을 반환할 통신 객체 생성
     api = Api(
-        "http://web.test", "secret", "worker-1", opener=Open([Reply(200, b'{"kind":"OTHER"}')])
+        "http://web.test", "secret", "worker-1", opener=Opener([Reply(200, b'{"kind":"OTHER"}')])
     )
     # 시험 작업을 비교에 사용할 고정 시험 자료로 구성
     job = {"jobId": "job-1", "jobRevision": 2, "leaseToken": "lease"}
@@ -265,7 +265,7 @@ def test_result_rejects_unexpected_success_payload() -> None:
 # 원본 영상 수신 확인
 def test_media(tmp_path: Path) -> None:
     # 원본 다운로드 응답 모형 구성
-    opener = Open([Reply(200, b"video-bytes")])
+    opener = Opener([Reply(200, b"video-bytes")])
     # 미디어 다운로드 응답을 제공할 통신 객체 생성
     api = Api("http://web.test", "secret", "worker-1", opener=opener)
     # 내려받은 원본을 저장할 임시 파일 경로 구성
@@ -282,20 +282,20 @@ def test_error() -> None:
     # 인증 실패 응답 모형 구성
     error = HTTPError("http://web.test", 401, "unauthorized", {}, None)
     # 선점 요청 오류를 주입하는 통신 객체 생성
-    api = Api("http://web.test", "secret", "worker-1", opener=Open([error]))
+    api = Api("http://web.test", "secret", "worker-1", opener=Opener([error]))
 
     # 웹 통신 오류 상태를 위한 예상 예외 확인
     with pytest.raises(HttpError, match="http-401"):
         # 선점 실패가 호출자에게 전달되는 경로 실행
-        api.claim("VALIDATE_VIDEO")
+        api.lease("VALIDATE_VIDEO")
 
 # 시험 작업 식별자와 임대 자료
 JOB = {"jobId": "job-1", "jobRevision": 2, "leaseToken": "lease"}
 
 # 진행 보고 일시 장애의 같은 본문 재전송 확인
-def test_progress_retries_transient_status_with_same_body() -> None:
+def test_progress_backoff() -> None:
     # 일시 장애 뒤 성공하는 전송 대역 생성
-    opener = Open([HTTPError("http://web.test", 503, "busy", {}, None), Reply(204)])
+    opener = Opener([HTTPError("http://web.test", 503, "busy", {}, None), Reply(204)])
     # 재시도 대기 기록 목록 준비
     sleeps: list[float] = []
     # 흔들림 값을 고정한 작업자 통신 객체 생성
@@ -314,11 +314,11 @@ def test_progress_retries_transient_status_with_same_body() -> None:
     assert sleeps == [0.25]
 
 # 결과 응답 유실 뒤 이미 완료 응답 수락 확인
-def test_result_retries_lost_response_until_already_finished() -> None:
+def test_result_timeout_backoff() -> None:
     # 이미 완료된 작업을 나타내는 충돌 응답 본문 생성
     finished = io.BytesIO(b'{"kind":"ALREADY_FINISHED"}')
     # 응답 수신 시간 초과 뒤 이미 완료 응답을 내줄 전송 대역 생성
-    opener = Open([
+    opener = Opener([
         TimeoutError("timed out"),
         HTTPError("http://web.test", 409, "done", {}, finished),
     ])
@@ -339,9 +339,9 @@ def test_result_retries_lost_response_until_already_finished() -> None:
     assert sleeps == [0.0]
 
 # 임대 갱신 시간 상한을 넘긴 진행 보고의 재시도 중단 확인
-def test_progress_stops_retrying_after_lease_window() -> None:
+def test_progress_budget() -> None:
     # 시간 초과 뒤 성공 응답이 남은 전송 대역 생성
-    opener = Open([TimeoutError("timed out"), Reply(204)])
+    opener = Opener([TimeoutError("timed out"), Reply(204)])
     # 재시도 대기 기록 목록 준비
     sleeps: list[float] = []
     # 첫 시도가 25초 걸린 시계를 쓰는 작업자 통신 객체 생성
@@ -358,18 +358,18 @@ def test_progress_stops_retrying_after_lease_window() -> None:
     assert (len(opener.requests), sleeps) == (1, [])
 
 # 첫 실패 19초와 늦은 다음 응답에서 각 요청 제한 시간의 임대 기한 안 축소 확인
-def test_progress_caps_each_request_to_lease_window() -> None:
+def test_progress_timeout_cap() -> None:
     # 요청 지연과 재시도 대기를 함께 재는 가짜 시계 생성
     clock = Clock()
     # 19초 뒤 일시 장애와 29초 뒤 갱신 응답을 내줄 전송 대역 생성
-    opener = Delayed([
+    opener = LatencyOpener([
         (19.0, HTTPError("http://web.test", 503, "busy", {}, None)),
         (29.0, Reply(200, b'{"kind":"UPDATED"}')),
     ], clock)
     # 가짜 시계로 대기와 경과를 재는 작업자 통신 객체 생성
     api = Api(
         "http://web.test", "secret", "worker-1",
-        opener=opener, sleep=clock.advance, jitter=lambda: 0.5, clock=clock,
+        opener=opener, sleep=clock.tick, jitter=lambda: 0.5, clock=clock,
     )
 
     # 임대 기한 뒤의 늦은 갱신 응답 대신 연결 불가 오류 전달 확인
@@ -382,18 +382,18 @@ def test_progress_caps_each_request_to_lease_window() -> None:
     assert clock.now == 20.0
 
 # 재시도 대기 지연으로 기한을 넘긴 진행 보고의 재요청 차단 확인
-def test_progress_stops_when_backoff_overshoots_lease_window() -> None:
+def test_progress_overshoot() -> None:
     # 요청 지연과 재시도 대기를 함께 재는 가짜 시계 생성
     clock = Clock()
     # 19초 뒤 일시 장애와 즉시 갱신 응답을 내줄 전송 대역 생성
-    opener = Delayed([
+    opener = LatencyOpener([
         (19.0, HTTPError("http://web.test", 503, "busy", {}, None)),
         (0.0, Reply(200, b'{"kind":"UPDATED"}')),
     ], clock)
     # 요청한 대기보다 1초 더 잠드는 작업자 통신 객체 생성
     api = Api(
         "http://web.test", "secret", "worker-1",
-        opener=opener, sleep=lambda seconds: clock.advance(seconds + 1.0),
+        opener=opener, sleep=lambda seconds: clock.tick(seconds + 1.0),
         jitter=lambda: 0.5, clock=clock,
     )
 
@@ -405,9 +405,9 @@ def test_progress_stops_when_backoff_overshoots_lease_window() -> None:
     assert len(opener.requests) == 1
 
 # 시간 상한 없는 결과·증거 권한·원본 재시도의 기본 제한 시간 유지 확인
-def test_unbounded_retries_keep_request_timeout(tmp_path: Path) -> None:
+def test_unbounded_timeout(tmp_path: Path) -> None:
     # 세 요청이 각각 한 번 일시 장애 뒤 성공하는 전송 대역 생성
-    opener = Open([
+    opener = Opener([
         HTTPError("http://web.test", 503, "busy", {}, None),
         Reply(200, b'{"kind":"ACCEPTED"}'),
         HTTPError("http://web.test", 503, "busy", {}, None),
@@ -429,9 +429,9 @@ def test_unbounded_retries_keep_request_timeout(tmp_path: Path) -> None:
     assert opener.timeouts == [30.0] * 6
 
 # 시도 횟수 상한 뒤 마지막 일시 장애 전달 확인
-def test_retry_gives_up_after_attempt_limit() -> None:
+def test_attempt_limit() -> None:
     # 계속 일시 장애를 내는 전송 대역 생성
-    opener = Open([HTTPError("http://web.test", 503, "busy", {}, None) for _ in range(3)])
+    opener = Opener([HTTPError("http://web.test", 503, "busy", {}, None) for _ in range(3)])
     # 재시도 대기 기록 목록 준비
     sleeps: list[float] = []
     # 최대 흔들림 값을 쓰는 작업자 통신 객체 생성
@@ -448,14 +448,14 @@ def test_retry_gives_up_after_attempt_limit() -> None:
     assert (len(opener.requests), sleeps) == (3, [0.5, 1.0])
 
 # 서버 재시도 대기 요구의 상한 안 수용과 상한 밖 중단 확인
-def test_retry_honours_short_retry_after_only() -> None:
+def test_backoff_header() -> None:
     # 2초 대기를 요구한 뒤 성공하는 전송 대역 생성
-    short = Open([
+    short = Opener([
         HTTPError("http://web.test", 429, "slow", {"retry-after": "2"}, None),
         Reply(204),
     ])
     # 30초 대기를 요구하는 전송 대역 생성
-    long = Open([HTTPError("http://web.test", 503, "busy", {"retry-after": "30"}, None)])
+    long = Opener([HTTPError("http://web.test", 503, "busy", {"retry-after": "30"}, None)])
     # 재시도 대기 기록 목록 준비
     sleeps: list[float] = []
 
@@ -473,33 +473,33 @@ def test_retry_honours_short_retry_after_only() -> None:
     assert sleeps == [2.0]
 
 # 멱등 보장이 없는 작업 선점의 재시도 금지 확인
-def test_claim_is_not_retried() -> None:
+def test_single_lease() -> None:
     # 일시 장애 뒤 성공 응답이 남은 전송 대역 생성
-    opener = Open([HTTPError("http://web.test", 503, "busy", {}, None), Reply(204)])
+    opener = Opener([HTTPError("http://web.test", 503, "busy", {}, None), Reply(204)])
     # 선점 요청을 기록할 작업자 통신 객체 생성
     api = Api("http://web.test", "secret", "worker-1", opener=opener, sleep=lambda _: None)
 
     # 선점 일시 장애의 즉시 전달 확인
     with pytest.raises(HttpError, match="http-503"):
         # 작업 선점 실행
-        api.claim("VALIDATE_VIDEO")
+        api.lease("VALIDATE_VIDEO")
     # 한 번만 보냈는지 확인
     assert len(opener.requests) == 1
 
 # 응답 수신 중 시간 초과의 연결 불가 오류 변환 확인
-def test_raw_timeout_is_reported_as_unavailable() -> None:
+def test_raw_timeout() -> None:
     # 응답 수신 시간 초과를 내는 전송 대역 생성
-    api = Api("http://web.test", "secret", "worker-1", opener=Open([TimeoutError("timed out")]))
+    api = Api("http://web.test", "secret", "worker-1", opener=Opener([TimeoutError("timed out")]))
 
     # 원시 시간 초과 대신 기존 연결 불가 오류 문자열 전달 확인
     with pytest.raises(HttpError, match="http-unavailable"):
         # 작업 선점 실행
-        api.claim("VALIDATE_VIDEO")
+        api.lease("VALIDATE_VIDEO")
 
 # 원본 다운로드 일시 장애의 처음부터 재수신 확인
-def test_media_retries_transient_download_failure(tmp_path: Path) -> None:
+def test_media_backoff(tmp_path: Path) -> None:
     # 저장소 일시 장애 뒤 원본을 내주는 전송 대역 생성
-    opener = Open([HTTPError("http://storage/video", 503, "busy", {}, None), Reply(200, b"video")])
+    opener = Opener([HTTPError("http://storage/video", 503, "busy", {}, None), Reply(200, b"video")])
     # 대기 없이 재시도하는 작업자 통신 객체 생성
     api = Api("http://web.test", "secret", "worker-1", opener=opener, sleep=lambda _: None)
     # 내려받은 원본을 저장할 임시 파일 경로 구성
@@ -512,20 +512,20 @@ def test_media_retries_transient_download_failure(tmp_path: Path) -> None:
     assert (len(opener.requests), target.read_bytes()) == (2, b"video")
 
 # 청크 경계 작업 취소 시 남은 원본 수신과 재시도 중단 확인
-def test_media_stops_between_chunks_without_retry(tmp_path: Path) -> None:
+def test_chunk_cancellation(tmp_path: Path) -> None:
     # 1메비바이트 청크 두 개와 꼬리 바이트로 된 원본 본문 구성
     first, second = b"a" * 1024 * 1024, b"b" * 1024 * 1024
     # 한 번의 정상 응답만 내주는 원본 전송 대역 생성
-    opener = Open([Reply(200, first + second + b"c")])
+    opener = Opener([Reply(200, first + second + b"c")])
     # 대기 없이 재시도하는 작업자 통신 객체 생성
     api = Api("http://web.test", "secret", "worker-1", opener=opener, sleep=lambda _: None)
     # 내려받은 원본을 저장할 임시 파일 경로 구성
     target = tmp_path / "source.mp4"
     # 연결 전과 첫 청크 확인 뒤 두 번째 청크에서 임대 상실을 알리는 작업 취소 대역 생성
-    cancel = Cancel(3)
+    cancel = Cancellation(3)
 
     # 중단 신호가 재시도로 바뀌지 않고 다운로드 밖으로 전달되는지 확인
-    with pytest.raises(PulseStopped):
+    with pytest.raises(PulseFault):
         # 작업 취소를 전달한 원본 영상 저장
         api.media("http://storage/video", target, check_cancelled=cancel)
 
@@ -533,18 +533,18 @@ def test_media_stops_between_chunks_without_retry(tmp_path: Path) -> None:
     assert (len(opener.requests), target.read_bytes(), cancel.count) == (1, first, 3)
 
 # 재시도 대기 뒤 작업 취소 시 새 원본 요청 생략 확인
-def test_media_skips_retry_after_cancellation(tmp_path: Path) -> None:
+def test_media_cancellation(tmp_path: Path) -> None:
     # 저장소 일시 장애 뒤 원본을 내주는 전송 대역 생성
-    opener = Open([HTTPError("http://storage/video", 503, "busy", {}, None), Reply(200, b"video")])
+    opener = Opener([HTTPError("http://storage/video", 503, "busy", {}, None), Reply(200, b"video")])
     # 대기 없이 재시도하는 작업자 통신 객체 생성
     api = Api("http://web.test", "secret", "worker-1", opener=opener, sleep=lambda _: None)
     # 내려받은 원본을 저장할 임시 파일 경로 구성
     target = tmp_path / "source.mp4"
     # 두 번째 시도의 연결 전 확인에서 임대 상실을 알리는 작업 취소 대역 생성
-    cancel = Cancel(2)
+    cancel = Cancellation(2)
 
     # 중단 신호가 다운로드 재시도 밖으로 전달되는지 확인
-    with pytest.raises(PulseStopped):
+    with pytest.raises(PulseFault):
         # 작업 취소를 전달한 원본 영상 저장
         api.media("http://storage/video", target, check_cancelled=cancel)
 
@@ -553,7 +553,7 @@ def test_media_skips_retry_after_cancellation(tmp_path: Path) -> None:
 
 # 증거 업로드 요청 확인
 @pytest.mark.parametrize("content_type", ["image/jpeg", "video/mp4"])
-def test_immutable_media_put_forwards_checksum_and_first_write_headers(
+def test_media_headers(
     tmp_path: Path, content_type: str
 ) -> None:
     # 입력 영상을 시험용 기준 경로에서 구성
@@ -561,7 +561,7 @@ def test_immutable_media_put_forwards_checksum_and_first_write_headers(
     # 입력 영상에 시험 내용을 기록
     source.write_bytes(b"media")
     # 저장소의 성공 응답을 제공할 전송 대역 생성
-    opener = Open([Reply(200)])
+    opener = Opener([Reply(200)])
     # 업로드 헤더를 기록할 통신 객체 생성
     api = Api("http://web.test", "secret", "worker-1", opener=opener)
     # 요청 머리말을 비교에 사용할 고정 시험 자료로 구성
@@ -580,7 +580,7 @@ def test_immutable_media_put_forwards_checksum_and_first_write_headers(
     assert "x-worker-key" not in sent
 
 # 실제 웹 통신 클라이언트의 불변 미디어 전송 확인
-def test_artifacts_use_the_real_http_client_for_immutable_media(tmp_path: Path) -> None:
+def test_artifacts_client(tmp_path: Path) -> None:
     # 입력 영상을 시험용 기준 경로에서 구성
     source = tmp_path / "frame.jpg"
     # 입력 영상에 시험 내용을 기록
@@ -607,7 +607,7 @@ def test_artifacts_use_the_real_http_client_for_immutable_media(tmp_path: Path) 
         ],
     }
     # 권한 발급과 저장소 업로드의 순차 응답 구성
-    opener = Open([Reply(200, json.dumps(grant).encode()), Reply(200)])
+    opener = Opener([Reply(200, json.dumps(grant).encode()), Reply(200)])
     # 권한 발급부터 업로드까지 기록할 통신 객체 생성
     api = Api("http://web.test", "secret", "worker-1", opener=opener)
     # 증거 파일의 경로와 지문을 검증한 뒤 업로드 권한 요청 및 전송
@@ -646,11 +646,11 @@ def test_artifacts_use_the_real_http_client_for_immutable_media(tmp_path: Path) 
     {"x-amz-checksum-sha256": "checksum", "if-none-match": "not-first-write"},
     {"x-amz-checksum-sha256": "", "if-none-match": "*"},
 ])
-def test_media_put_rejects_incomplete_or_unconditional_headers(
+def test_invalid_media_headers(
     tmp_path: Path, headers: dict[str, str]
 ) -> None:
     # 잘못된 헤더 때문에 호출되지 않아야 하는 빈 전송 대역 생성
-    opener = Open([])
+    opener = Opener([])
     # 통신 이전 헤더 검증을 시험할 통신 객체 생성
     api = Api("http://web.test", "secret", "worker-1", opener=opener)
     # 불완전·무조건부 미디어 헤더 거부를 위한 예상 예외 확인
@@ -674,7 +674,7 @@ def test_evidence(tmp_path: Path) -> None:
         ],
     }
     # 증거 권한 응답과 후속 업로드 성공 응답 구성
-    opener = Open([Reply(200, json.dumps(grant).encode()), Reply(200)])
+    opener = Opener([Reply(200, json.dumps(grant).encode()), Reply(200)])
     # 작업 범위 권한 요청을 기록할 통신 객체 생성
     api = Api("http://web.test", "secret", "worker-1", opener=opener)
     # 시험 작업을 비교에 사용할 고정 시험 자료로 구성
@@ -712,13 +712,13 @@ def test_evidence(tmp_path: Path) -> None:
     assert headers["content-type"] == "image/jpeg"
 
 # 체크섬 결합 헤더만 사용한 압축 스트리밍 전송 확인
-def test_put_streams_gzip_with_only_checksum_bound_headers(tmp_path: Path) -> None:
+def test_gzip_headers(tmp_path: Path) -> None:
     # 입력 영상을 시험용 기준 경로에서 구성
     source = tmp_path / "perception.jsonl.gz"
     # 입력 영상에 시험 내용을 기록
     source.write_bytes(b"diagnostic")
     # 비공개 산출물 업로드의 성공 응답 대역 생성
-    opener = Open([Reply(200)])
+    opener = Opener([Reply(200)])
     # 압축 관측 파일을 업로드할 통신 객체 생성
     api = Api("http://web.test", "secret", "worker-1", opener=opener)
 
@@ -755,7 +755,7 @@ def test_put_streams_gzip_with_only_checksum_bound_headers(tmp_path: Path) -> No
     {"content-type": "application/gzip"},
     {"x-amz-checksum-sha256": "checksum", "if-none-match": "*", "x-extra": "no"},
 ])
-def test_put_rejects_unapproved_grant_headers_before_network(
+def test_unapproved_headers(
     tmp_path: Path, headers: dict[str, str]
 ) -> None:
     # 입력 영상을 시험용 기준 경로에서 구성
@@ -763,7 +763,7 @@ def test_put_rejects_unapproved_grant_headers_before_network(
     # 입력 영상에 시험 내용을 기록
     source.write_bytes(b"diagnostic")
     # 잘못된 산출물 헤더로 통신이 발생하지 않도록 빈 대역 준비
-    opener = Open([])
+    opener = Opener([])
     # 산출물 헤더 사전 검증용 통신 객체 생성
     api = Api("http://web.test", "secret", "worker-1", opener=opener)
 
@@ -775,7 +775,7 @@ def test_put_rejects_unapproved_grant_headers_before_network(
     assert opener.requests == []
 
 # 네트워크 연결 전 크기 초과 업로드 거부 확인
-def test_put_rejects_oversize_before_opening_network(tmp_path: Path) -> None:
+def test_oversize_media(tmp_path: Path) -> None:
     # 입력 영상을 시험용 기준 경로에서 구성
     source = tmp_path / "candidate.mp4"
     # 입력 영상을 닫힘이 보장되는 범위에서 열기
@@ -783,7 +783,7 @@ def test_put_rejects_oversize_before_opening_network(tmp_path: Path) -> None:
         # 큰 데이터를 메모리에 만들지 않고 시험 파일 크기 조절
         output.truncate(50 * 1024 * 1024 + 1)
     # 잘못된 업로드 크기로 통신이 발생하지 않도록 빈 대역 준비
-    opener = Open([])
+    opener = Opener([])
     # 증거 파일 크기 사전 검증용 통신 객체 생성
     api = Api("http://web.test", "secret", "worker-1", opener=opener)
 
@@ -807,7 +807,7 @@ def test_put_rejects_oversize_before_opening_network(tmp_path: Path) -> None:
         (HTTPException("bad status"), "evidence-unavailable"),
     ],
 )
-def test_put_marks_storage_outages_transient_without_resending(
+def test_storage_outages(
     tmp_path: Path, reply: Reply | Exception, message: str
 ) -> None:
     # 업로드할 증거 파일을 시험용 기준 경로에서 구성
@@ -815,7 +815,7 @@ def test_put_marks_storage_outages_transient_without_resending(
     # 증거 파일에 시험 내용을 기록
     source.write_bytes(b"frame")
     # 지정 장애를 한 번 주입할 전송 대역 생성
-    opener = Open([reply])
+    opener = Opener([reply])
     # 대기 없이 재시도할 수 있는 통신 객체 생성
     api = Api("http://web.test", "secret", "worker-1", opener=opener, sleep=lambda _: None)
 
@@ -835,7 +835,7 @@ def test_put_marks_storage_outages_transient_without_resending(
         (Reply(404), "evidence-404"),
     ],
 )
-def test_put_keeps_deterministic_storage_failures_final(
+def test_storage_rejections(
     tmp_path: Path, reply: Reply | Exception, message: str
 ) -> None:
     # 업로드할 증거 파일을 시험용 기준 경로에서 구성
@@ -843,7 +843,7 @@ def test_put_keeps_deterministic_storage_failures_final(
     # 증거 파일에 시험 내용을 기록
     source.write_bytes(b"frame")
     # 지정 거부를 한 번 주입할 통신 객체 생성
-    api = Api("http://web.test", "secret", "worker-1", opener=Open([reply]))
+    api = Api("http://web.test", "secret", "worker-1", opener=Opener([reply]))
 
     # 결정적 거부를 기존 업로드 오류로 전달 확인
     with pytest.raises(HttpError, match=message) as caught:
@@ -853,7 +853,7 @@ def test_put_keeps_deterministic_storage_failures_final(
     assert not isinstance(caught.value, Transient)
 
 # 전제 조건 실패의 업로드 실패 처리 확인
-def test_put_treats_precondition_failure_as_upload_failure(tmp_path: Path) -> None:
+def test_precondition_conflict(tmp_path: Path) -> None:
     # 입력 영상을 시험용 기준 경로에서 구성
     source = tmp_path / "perception.jsonl.gz"
     # 입력 영상에 시험 내용을 기록
@@ -861,7 +861,7 @@ def test_put_treats_precondition_failure_as_upload_failure(tmp_path: Path) -> No
     # 최초 기록 조건과 충돌하는 기존 객체 오류 생성
     error = HTTPError("http://storage.test/perception", 412, "exists", {}, None)
     # 기존 객체 충돌을 주입할 통신 객체 생성
-    api = Api("http://web.test", "secret", "worker-1", opener=Open([error]))
+    api = Api("http://web.test", "secret", "worker-1", opener=Opener([error]))
 
     # 전제 조건 실패의 업로드 실패 처리을 위한 예상 예외 확인
     with pytest.raises(HttpError, match="evidence-412"):

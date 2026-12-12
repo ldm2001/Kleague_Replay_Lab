@@ -27,7 +27,7 @@ export const mediaEvidence = (): EvidenceApiDependencies => {
     // 증거 의존성 저장
     cached = {
         // 접근 토큰에서 세션 기록을 찾는 기능
-        resolve: record({ clock, hasher: hash(), repository: sessions }),
+        lookup: record({ clock, hasher: hash(), repository: sessions }),
         // 소유권에 맞는 증거 자산 조회 기능
         asset: asset({ clock, repository }),
         // 요청 바이트 구간이 있으면 해당 구간만 읽는 자료 본문

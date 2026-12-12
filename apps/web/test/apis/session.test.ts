@@ -29,12 +29,12 @@ describe("session routes", () => {
         [
             "media status",
             (resolve) =>
-                media(request(), { videoAssetId: "video" }, { resolve, status: never, latest: never })
+                media(request(), { videoAssetId: "video" }, { lookup: resolve, status: never, latest: never })
         ],
-        ["recent upload", (resolve) => recent(request(), { resolve, status: never, latest: never })],
+        ["recent upload", (resolve) => recent(request(), { lookup: resolve, status: never, latest: never })],
         [
             "analysis result",
-            (resolve) => analysis(request(), { analysisId: "analysis" }, { resolve, report: never })
+            (resolve) => analysis(request(), { analysisId: "analysis" }, { lookup: resolve, report: never })
         ],
         [
             "evidence",
@@ -42,7 +42,7 @@ describe("session routes", () => {
                 evidence(
                     request(),
                     { analysisId: "analysis", evidenceId: "evidence" },
-                    { resolve, asset: never, body: never }
+                    { lookup: resolve, asset: never, body: never }
                 )
         ],
         [
@@ -51,7 +51,7 @@ describe("session routes", () => {
                 facts(
                     request({ method: "POST", body: "{}" }),
                     { analysisId: "analysis", candidateId: "candidate" },
-                    { resolve, facts: never, decision: never }
+                    { lookup: resolve, facts: never, decision: never }
                 )
         ],
         [
@@ -60,7 +60,7 @@ describe("session routes", () => {
                 decision(
                     request({ method: "POST" }),
                     { analysisId: "analysis", candidateId: "candidate" },
-                    { resolve, facts: never, decision: never }
+                    { lookup: resolve, facts: never, decision: never }
                 )
         ],
         [
@@ -69,10 +69,10 @@ describe("session routes", () => {
                 completion(
                     request({ method: "POST" }),
                     { intentId: "intent" },
-                    { resolve, issue: never, upload: never, complete: never, session: DAY }
+                    { lookup: resolve, issue: never, upload: never, completion: never, session: DAY }
                 )
         ]
-    ])("answers %s with unauthorized for a corrupted session cookie", async (_name, call) => {
+    ])("corrupted cookie 401 %s", async (_name, call) => {
         // 세션 조회에 전달된 토큰 기록
         const seen: string[] = [];
 
@@ -91,7 +91,7 @@ describe("session routes", () => {
         expect(seen).toEqual([""]);
     });
 
-    it("issues a fresh session when an upload carries a corrupted session cookie", async () => {
+    it("fresh session on corrupted upload cookie", async () => {
         // 세션 조회에 전달된 토큰 기록
         const seen: string[] = [];
 
@@ -107,7 +107,7 @@ describe("session routes", () => {
             }),
             {
                 issue: async () => ({ sessionId: SESSION_ID, token: "fresh-token" }),
-                resolve: async (value) => {
+                lookup: async (value) => {
                     // 전달된 토큰 기록
                     seen.push(value);
                     // 세션 없음 반환
@@ -120,7 +120,7 @@ describe("session routes", () => {
                     uploadUrl: "http://minio.test/upload-token",
                     expiresAt: "2030-01-01T13:00:00.000Z"
                 }),
-                complete: never,
+                completion: never,
                 session: DAY
             }
         );

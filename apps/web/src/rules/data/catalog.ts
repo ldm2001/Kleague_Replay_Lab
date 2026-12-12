@@ -94,7 +94,7 @@ const rule = (file: RuleSetFile): RuleSet => {
     // 규정 의미별 인용 조회 함수 및 규정 조항의 의미별 조회 키를 반영한 결과 반환
     return Object.freeze({
         // 규정 의미별 인용 조회 함수 기록
-        cite: (conceptKey: ConceptKey) => [...(citations.get(conceptKey) ?? [])],
+        citations: (conceptKey: ConceptKey) => [...(citations.get(conceptKey) ?? [])],
         // 허용된 비디오 판독 범주 기록
         varCategories: () => varCategories,
         // 대회에서 정한 검토 시간 예외 기록

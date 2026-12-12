@@ -49,7 +49,7 @@ _REJECTED_CODES = (
 
 
 # 반환 주소 이동 응답의 필드와 동작을 묶을 자료형 선언
-class _ReturnRedirectResponse(HTTPRedirectHandler):
+class _RedirectHandler(HTTPRedirectHandler):
 
     # 주소 이동 응답을 자동 추적하지 않고 호출자에게 반환
     def response(
@@ -81,7 +81,7 @@ def httpsOpener() -> Any:
     # 구성 웹 연결기 처리 결과 반환
     return build_opener(
         HTTPSHandler(context=context),
-        _ReturnRedirectResponse(),
+        _RedirectHandler(),
     )
 
 # 승인 파일의 보안 연결 읽기와 주소 이동·용량 제한
@@ -112,7 +112,7 @@ def entryStream(entry: dict[str, Any], output: BinaryIO, model_key: str) -> None
         # 발생한 예외를 받아 원인 보존과 후속 처리 수행
         except OSError as exc:
             # 열기 오류를 고정 코드 예외로 바꿔 원인과 함께 알림
-            raise openError(exc, filename, model_key) from exc
+            raise requestError(exc, filename, model_key) from exc
 
         # 실패 시 아래 예외 처리로 정리할 작업 시작
         try:
@@ -274,7 +274,7 @@ def safeUrl(url: str, filename: str, model_key: str, *, status: int = 302) -> No
         )
 
 # 열기 오류의 고정 코드 예외 변환
-def openError(exc: OSError, filename: str, model_key: str) -> Exception:
+def requestError(exc: OSError, filename: str, model_key: str) -> Exception:
     # 접두사에 모델 키별 오류 코드 접두사 저장
     prefix = codePrefix(model_key)
     # 원인에 주소 오류가 감싼 원인 또는 예외 자체 저장
@@ -349,7 +349,7 @@ def childFailure(stderr: str, filename: str, model_key: str) -> Exception:
     return RuntimeError(f"{prefix}_DOWNLOAD_FAILED: {filename}")
 
 # 시간 제한 자식 프로세스로 승인 파일 다운로드 격리
-def boundedDownload(
+def boundedStream(
     model_key: str,
     filename: str,
     descriptor: int,

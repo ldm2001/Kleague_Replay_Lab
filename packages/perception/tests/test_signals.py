@@ -136,7 +136,7 @@ def recorded_frame(
     return RecordedFrame(sample, tuple(detections), continuity_id, record_index)
 
 # 원본 영상 좌표에서 왼팔·오른팔 순서 분류 확인
-def test_arm_observations_classifies_left_then_right_in_original_image_coordinates():
+def test_arm_sides():
     # 관절 좌표로 계산한 팔 동작 관측 생성
     left, right = armObservations(pose_observation(), 160, 240)
 
@@ -183,7 +183,7 @@ def test_arm_observations_classifies_left_then_right_in_original_image_coordinat
     json.dumps((left, right), allow_nan=False)
 
 # 오른팔 독립 양성 관측과 판정·반칙 기록 부재 확인
-def test_right_arm_can_be_positive_independently_and_records_no_decision_or_foul():
+def test_right_arm():
     # 관절 좌표로 계산한 팔 동작 관측 생성
     left, right = armObservations(
         # 시험 관절 좌표와 신뢰 점수 지정
@@ -200,14 +200,14 @@ def test_right_arm_can_be_positive_independently_and_records_no_decision_or_foul
 
 # 비양수·비정수 영상 크기의 팔 관측 거부 확인
 @pytest.mark.parametrize("width,height", [(0, 240), (-1, 240), (160, 0), (True, 240), (160, 1.5)])
-def test_arm_observations_rejects_nonpositive_or_noninteger_image_dimensions(width, height):
+def test_image_dimensions(width, height):
     # 프레임 계약 오류 발생 기대
     with pytest.raises(ValueError, match="FRAME_DIMENSIONS_INVALID"):
         # 관절 좌표로 계산한 팔 동작 관측 실행
         armObservations(pose_observation(), width, height)
 
 # 원시 관절점 점수 경계 포함과 확률 보정 해석 방지 확인
-def test_raw_keypoint_score_boundary_is_inclusive_and_not_treated_as_probability_calibration():
+def test_score_boundary():
     # 시험 관절 좌표와 신뢰 점수 생성
     at_boundary = pose_observation(changes={5: {"score": .5}})
     # 시험 관절 좌표와 신뢰 점수 생성
@@ -234,7 +234,7 @@ def test_raw_keypoint_score_boundary_is_inclusive_and_not_treated_as_probability
 @pytest.mark.parametrize("index,change", [
     (5, {"x": -0.001}), (7, {"x": 160}), (9, {"y": -0.001}), (11, {"y": 240}),
 ])
-def test_out_of_original_image_keypoint_is_unobservable_and_never_clipped(index, change):
+def test_outside_keypoint(index, change):
     # 직렬화 기록 준비
     record = armObservations(pose_observation(changes={index: change}), 160, 240)[0]
     # 관측 상태 값이 관측할 수 없는 상태인지 확인
@@ -250,7 +250,7 @@ def test_out_of_original_image_keypoint_is_unobservable_and_never_clipped(index,
     ((20, 10, 31.999, 74), "UNOBSERVABLE"),
     ((20, 10, 32, 73.999), "UNOBSERVABLE"),
 ])
-def test_source_box_minimum_width_and_height_boundaries(source_box, expected):
+def test_box_boundaries(source_box, expected):
     # 직렬화 기록 준비
     record = armObservations(pose_observation(source_box=source_box), 160, 240)[0]
     # 관측 상태의 기대 자료 일치 확인
@@ -261,7 +261,7 @@ def test_source_box_minimum_width_and_height_boundaries(source_box, expected):
         assert record["reasonCode"] == "SOURCE_BOX_TOO_SMALL"
 
 # 짧은 몸통·길이 없는 팔의 음성 대신 관측 불가 확인
-def test_short_torso_and_zero_arm_segments_are_unobservable_not_negative_observations():
+def test_degenerate_geometry():
     # 짧은 몸통 관측 준비
     short_torso = armObservations(
         # 시험 관절 좌표와 신뢰 점수 지정
@@ -300,7 +300,7 @@ def test_short_torso_and_zero_arm_segments_are_unobservable_not_negative_observa
         json.dumps(record, allow_nan=False)
 
 # 넘친 형상의 관측 불가와 비유한 측정 직렬화 방지 확인
-def test_overflowing_geometry_is_unobservable_and_never_serializes_nonfinite_measures():
+def test_overflow_geometry():
     # 극단적으로 큰 시험 입력의 1점7의 지수 +308 설정
     huge = 1.7e308
     # 직렬화 기록 준비
@@ -327,7 +327,7 @@ def test_overflowing_geometry_is_unobservable_and_never_serializes_nonfinite_mea
     json.dumps(record, allow_nan=False)
 
 # 극소 양수 팔 길이의 각도 분모 언더플로 방지 확인
-def test_tiny_nonzero_arm_lengths_do_not_underflow_angle_denominator():
+def test_tiny_arms():
     # 직렬화 기록 준비
     record = armObservations(
         # 시험 관절 좌표와 신뢰 점수 지정
@@ -352,7 +352,7 @@ def test_tiny_nonzero_arm_lengths_do_not_underflow_angle_denominator():
     json.dumps(record, allow_nan=False)
 
 # 정확한 최소 몸통 길이의 관측 가능과 유한 측정 확인
-def test_exact_minimum_torso_length_is_observable_and_geometry_measures_are_finite():
+def test_minimum_torso():
     # 직렬화 기록 준비
     record = armObservations(
         # 시험 관절 좌표와 신뢰 점수 지정
@@ -368,7 +368,7 @@ def test_exact_minimum_torso_length_is_observable_and_geometry_measures_are_fini
     assert all(not isinstance(value, float) or math.isfinite(value) for value in record.values())
 
 # 손목 높이 비율 경계 포함 확인
-def test_wrist_height_ratio_boundary_is_inclusive():
+def test_wrist_ratio():
     # 경계와 정확히 같은 값 준비
     exact = armObservations(
         # 시험 관절 좌표와 신뢰 점수 지정
@@ -392,7 +392,7 @@ def test_wrist_height_ratio_boundary_is_inclusive():
 
 # 팔꿈치 내각 경계 포함 확인
 @pytest.mark.parametrize("angle,expected", [(150.0, "ARM_RAISED"), (149.99, "NOT_RAISED")])
-def test_elbow_interior_angle_boundary_is_inclusive(angle, expected):
+def test_elbow_angle(angle, expected):
     # 라디안으로 변환한 각도 생성
     direction = math.radians(90 + angle)
     # 손목 관절의 시험 항목 구성
@@ -406,7 +406,7 @@ def test_elbow_interior_angle_boundary_is_inclusive(angle, expected):
 
 # 수직 상승 각도 경계 포함 확인
 @pytest.mark.parametrize("angle,expected", [(30.0, "ARM_RAISED"), (30.01, "NOT_RAISED")])
-def test_vertical_up_angle_boundary_is_inclusive(angle, expected):
+def test_vertical_angle(angle, expected):
     # 라디안으로 변환한 각도 생성
     radians = math.radians(angle)
     # 손목 가로 좌표과 손목 세로 좌표의 시험 항목 구성
@@ -424,7 +424,7 @@ def test_vertical_up_angle_boundary_is_inclusive(angle, expected):
     assert record["state"] == expected
 
 # 적격 구간 종료 시 마지막 관측 근거까지만 추적 출력 확인
-def test_tracker_emits_only_when_qualified_run_closes_at_last_observed_support():
+def test_qualified_episode():
     # 여러 프레임의 팔 동작 지속 추적기 생성
     tracker = ArmSignalTracker()
     # 시험 관절 좌표와 신뢰 점수 생성
@@ -433,13 +433,13 @@ def test_tracker_emits_only_when_qualified_run_closes_at_last_observed_support()
     referee = role_hypothesis()
 
     # 현재 입력을 반영한 누적 관측 값이 빈 목록인지 확인
-    assert tracker.update(recorded_frame(0), (referee,), (raised,)) == ()
+    assert tracker.episodes(recorded_frame(0), (referee,), (raised,)) == ()
     # 현재 입력을 반영한 누적 관측 값이 빈 목록인지 확인
-    assert tracker.update(recorded_frame(100), (referee,), (raised,)) == ()
+    assert tracker.episodes(recorded_frame(100), (referee,), (raised,)) == ()
     # 현재 입력을 반영한 누적 관측 값이 빈 목록인지 확인
-    assert tracker.update(recorded_frame(200), (referee,), (raised,)) == ()
+    assert tracker.episodes(recorded_frame(200), (referee,), (raised,)) == ()
     # 현재 입력을 반영한 누적 관측 생성
-    closed = tracker.update(
+    closed = tracker.episodes(
         recorded_frame(300),
         (referee,),
         (pose_observation(left="not_raised"),),
@@ -466,11 +466,11 @@ def test_tracker_emits_only_when_qualified_run_closes_at_last_observed_support()
     # 관측을 뒷받침한 프레임 수 값이 3인지 확인
     assert episode["supportFrameCount"] == 3
     # 구간 시작 프레임의 기대 자료 일치 확인
-    assert episode["startFrame"] == recorded_frame(0).sample.as_record()
+    assert episode["startFrame"] == recorded_frame(0).sample.record()
     # 구간 종료 프레임의 기대 자료 일치 확인
-    assert episode["endFrame"] == recorded_frame(200).sample.as_record()
+    assert episode["endFrame"] == recorded_frame(200).sample.record()
     # 지속 조건 충족 프레임의 기대 자료 일치 확인
-    assert episode["confirmedFrame"] == recorded_frame(200).sample.as_record()
+    assert episode["confirmedFrame"] == recorded_frame(200).sample.record()
     # 보류 이유의 기대 자료 일치 확인
     assert episode["reason"] == "TRACK_FRAGMENT_NOT_VERIFIED_IDENTITY"
     # 분석 범위의 기대 자료 일치 확인
@@ -490,7 +490,7 @@ def test_tracker_emits_only_when_qualified_run_closes_at_last_observed_support()
     ("referee", "AMBIGUOUS", None),
     ("referee", "MATCHED", .499999),
 ])
-def test_player_goalkeeper_unknown_and_low_confidence_roles_never_emit(role, status, score):
+def test_excluded_roles(role, status, score):
     # 여러 프레임의 팔 동작 지속 추적기 생성
     tracker = ArmSignalTracker()
     # 시험 조건의 역할 가설 생성
@@ -498,12 +498,12 @@ def test_player_goalkeeper_unknown_and_low_confidence_roles_never_emit(role, sta
     # 선수·골키퍼·미확정·저신뢰 역할의 사건 출력 방지 입력 목록의 항목별 순회
     for timestamp in (0, 100, 200):
         # 현재 입력을 반영한 누적 관측 값이 빈 목록인지 확인
-        assert tracker.update(recorded_frame(timestamp), (hypothesis,), (pose_observation(),)) == ()
+        assert tracker.episodes(recorded_frame(timestamp), (hypothesis,), (pose_observation(),)) == ()
     # 종료 시점까지 정리한 관측 결과 값이 빈 목록인지 확인
-    assert tracker.finish() == ()
+    assert tracker.completion() == ()
 
 # 심판 역할 점수 경계 포함과 미지정 추적 조작 방지 확인
-def test_referee_role_score_boundary_is_inclusive_but_untyped_track_is_never_invented():
+def test_referee_boundary():
     # 여러 프레임의 팔 동작 지속 추적기 생성
     admitted = ArmSignalTracker()
     # 시험 조건의 역할 가설 생성
@@ -511,9 +511,9 @@ def test_referee_role_score_boundary_is_inclusive_but_untyped_track_is_never_inv
     # 심판 역할 점수 경계 포함과 미지정 추적 조작 방지 입력 목록의 항목별 순회
     for timestamp in (0, 100, 200):
         # 채택 상태를 바꾼 관측에 현재 입력 반영
-        admitted.update(recorded_frame(timestamp), (referee,), (pose_observation(),))
+        admitted.episodes(recorded_frame(timestamp), (referee,), (pose_observation(),))
     # 종료 시점까지 정리한 관측 결과의 개수 값이 1인지 확인
-    assert len(admitted.finish()) == 1
+    assert len(admitted.completion()) == 1
 
     # 여러 프레임의 팔 동작 지속 추적기 생성
     untracked = ArmSignalTracker()
@@ -522,11 +522,11 @@ def test_referee_role_score_boundary_is_inclusive_but_untyped_track_is_never_inv
     # 심판 역할 점수 경계 포함과 미지정 추적 조작 방지 입력 목록의 항목별 순회
     for timestamp in (0, 100, 200):
         # 추적 식별자 없는 관측에 현재 입력 반영
-        untracked.update(
+        untracked.episodes(
             recorded_frame(timestamp, detections=no_id), (referee,), (pose_observation(),)
         )
     # 종료 시점까지 정리한 관측 결과 값이 빈 목록인지 확인
-    assert untracked.finish() == ()
+    assert untracked.completion() == ()
 
 # 지속 시간·프레임 수·개별 간격의 정확한 경계 확인
 @pytest.mark.parametrize("timestamps,expected_count,expected_confirmation", [
@@ -536,7 +536,7 @@ def test_referee_role_score_boundary_is_inclusive_but_untyped_track_is_never_inv
     ((0, 100, 350), 1, 350),
     ((0, 100, 351), 0, None),
 ])
-def test_duration_frame_count_and_each_gap_use_exact_boundaries(
+def test_support_boundaries(
     timestamps,
     expected_count,
     expected_confirmation,
@@ -546,11 +546,11 @@ def test_duration_frame_count_and_each_gap_use_exact_boundaries(
     # 지속 시간·프레임 수·개별 간격의 정확한 경계 입력 목록의 항목별 순회
     for timestamp in timestamps:
         # 현재 입력을 반영한 누적 관측 값이 빈 목록인지 확인
-        assert tracker.update(
+        assert tracker.episodes(
             recorded_frame(timestamp), (role_hypothesis(),), (pose_observation(),),
         ) == ()
     # 종료 시점까지 정리한 관측 결과 생성
-    episodes = tracker.finish()
+    episodes = tracker.completion()
     # 지속 관측 구간 목록의 개수의 기대 자료 일치 확인
     assert len(episodes) == expected_count
     # 지속 관측 구간 목록의 조건에 따른 분기
@@ -561,13 +561,13 @@ def test_duration_frame_count_and_each_gap_use_exact_boundaries(
         assert episodes[0]["supportFrameCount"] == len(timestamps)
 
 # 반올림된 200밀리초의 실제 미달 지지 구간 인정 방지 확인
-def test_rounded_200ms_timestamp_does_not_qualify_only_199_point_6ms_of_pts_support():
+def test_pts_duration():
     # 여러 프레임의 팔 동작 지속 추적기 생성
     tracker = ArmSignalTracker()
     # 순번을 붙인 시험 자료의 항목별 순회
     for index, (pts, rounded_ms) in enumerate(((0, 0), (1000, 100), (1996, 200))):
         # 시간축 추적기에 현재 입력 반영
-        tracker.update(
+        tracker.episodes(
             recorded_frame(
                 rounded_ms,
                 # 원본 표시 시각의 호출 조건 지정
@@ -582,16 +582,16 @@ def test_rounded_200ms_timestamp_does_not_qualify_only_199_point_6ms_of_pts_supp
             (pose_observation(),),
         )
     # 종료 시점까지 정리한 관측 결과 값이 빈 목록인지 확인
-    assert tracker.finish() == ()
+    assert tracker.completion() == ()
 
 # 반올림된 250밀리초의 실제 초과 간격 연결 방지 확인
-def test_rounded_250ms_gap_does_not_bridge_an_actual_250_point_4ms_gap():
+def test_pts_gap():
     # 여러 프레임의 팔 동작 지속 추적기 생성
     tracker = ArmSignalTracker()
     # 순번을 붙인 시험 자료의 항목별 순회
     for index, (pts, rounded_ms) in enumerate(((0, 0), (1000, 100), (3504, 350))):
         # 시간축 추적기에 현재 입력 반영
-        tracker.update(
+        tracker.episodes(
             recorded_frame(
                 rounded_ms,
                 # 원본 표시 시각의 호출 조건 지정
@@ -606,11 +606,11 @@ def test_rounded_250ms_gap_does_not_bridge_an_actual_250_point_4ms_gap():
             (pose_observation(),),
         )
     # 종료 시점까지 정리한 관측 결과 값이 빈 목록인지 확인
-    assert tracker.finish() == ()
+    assert tracker.completion() == ()
 
 # 누락·관측 불가 근거의 가림 연결 대신 구간 단절 확인
 @pytest.mark.parametrize("break_kind", ["role", "pose", "unobservable"])
-def test_missing_or_unobservable_evidence_breaks_instead_of_bridging_occlusion(break_kind):
+def test_occlusion_gap(break_kind):
     # 여러 프레임의 팔 동작 지속 추적기 생성
     tracker = ArmSignalTracker()
     # 시험 조건의 역할 가설 생성
@@ -618,9 +618,9 @@ def test_missing_or_unobservable_evidence_breaks_instead_of_bridging_occlusion(b
     # 시험 관절 좌표와 신뢰 점수 생성
     raised = pose_observation()
     # 시간축 추적기에 현재 입력 반영
-    tracker.update(recorded_frame(0), (referee,), (raised,))
+    tracker.episodes(recorded_frame(0), (referee,), (raised,))
     # 시간축 추적기에 현재 입력 반영
-    tracker.update(recorded_frame(100), (referee,), (raised,))
+    tracker.episodes(recorded_frame(100), (referee,), (raised,))
     # 역할 관측과 자세 관측 목록의 시험 항목 구성
     roles, poses = (referee,), (raised,)
     # 누락·관측 불가 근거의 가림 연결 대신 구간 단절 입력의 비교 결과별 분기
@@ -635,13 +635,13 @@ def test_missing_or_unobservable_evidence_breaks_instead_of_bridging_occlusion(b
         # 자세 관측 목록의 시험 항목 구성
         poses = (pose_observation(changes={5: {"score": .1}}),)
     # 현재 입력을 반영한 누적 관측 값이 빈 목록인지 확인
-    assert tracker.update(recorded_frame(200), roles, poses) == ()
+    assert tracker.episodes(recorded_frame(200), roles, poses) == ()
     # 누락·관측 불가 근거의 가림 연결 대신 구간 단절 입력 목록의 항목별 순회
     for timestamp in (300, 400, 500):
         # 현재 입력을 반영한 누적 관측 값이 빈 목록인지 확인
-        assert tracker.update(recorded_frame(timestamp), (referee,), (raised,)) == ()
+        assert tracker.episodes(recorded_frame(timestamp), (referee,), (raised,)) == ()
     # 종료 시점까지 정리한 관측 결과 생성
-    episodes = tracker.finish()
+    episodes = tracker.completion()
     # 지속 관측 구간 목록의 개수 값이 1인지 확인
     assert len(episodes) == 1
     # 구간 시작 시각과 구간 종료 시각 값이 300 · 500인지 확인
@@ -651,7 +651,7 @@ def test_missing_or_unobservable_evidence_breaks_instead_of_bridging_occlusion(b
 
 # 화면·추적·역할·검출·자세 변경 시 이전 근거에서 구간 종료 확인
 @pytest.mark.parametrize("break_kind", ["cut", "track", "role", "missing_detection", "not_raised"])
-def test_cut_track_role_detection_or_pose_change_closes_at_prior_support(break_kind):
+def test_state_closure(break_kind):
     # 여러 프레임의 팔 동작 지속 추적기 생성
     tracker = ArmSignalTracker()
     # 시험 조건의 역할 가설 생성
@@ -661,7 +661,7 @@ def test_cut_track_role_detection_or_pose_change_closes_at_prior_support(break_k
     # 화면·추적·역할·검출·자세 변경 시 이전 근거에서 구간 종료 입력 목록의 항목별 순회
     for timestamp in (0, 100, 200):
         # 시간축 추적기에 현재 입력 반영
-        tracker.update(recorded_frame(timestamp), (referee,), (raised,))
+        tracker.episodes(recorded_frame(timestamp), (referee,), (raised,))
 
     # 원본 시간축을 가진 기록 프레임 생성
     frame = recorded_frame(300)
@@ -690,7 +690,7 @@ def test_cut_track_role_detection_or_pose_change_closes_at_prior_support(break_k
         poses = (pose_observation(left="not_raised"),)
 
     # 현재 입력을 반영한 누적 관측 생성
-    episodes = tracker.update(frame, roles, poses)
+    episodes = tracker.episodes(frame, roles, poses)
     # 지속 관측 구간 목록의 개수 값이 1인지 확인
     assert len(episodes) == 1
     # 구간 종료 시각 값이 200인지 확인
@@ -709,7 +709,7 @@ def test_cut_track_role_detection_or_pose_change_closes_at_prior_support(break_k
     ("pose_on_ball", "POSE_NONPERSON_MAPPING"),
     ("box_mismatch", "POSE_SOURCE_BOX_MISMATCH"),
 ])
-def test_tracker_rejects_ambiguous_or_foreign_frame_local_mappings(case, reason):
+def test_invalid_mappings(case, reason):
     # 검출 목록의 시험 항목 구성
     detections = (source_detection(),)
     # 역할 관측의 시험 항목 구성
@@ -754,10 +754,10 @@ def test_tracker_rejects_ambiguous_or_foreign_frame_local_mappings(case, reason)
     # 입력값 오류 발생 기대
     with pytest.raises(ValueError, match=reason):
         # 여러 프레임의 팔 동작 지속 추적기에 현재 입력 반영
-        ArmSignalTracker().update(recorded_frame(0, detections=detections), roles, poses)
+        ArmSignalTracker().episodes(recorded_frame(0, detections=detections), roles, poses)
 
 # 동일 역할 검출의 두 원본 사람 연결 방지 확인
-def test_same_role_detection_cannot_be_matched_to_two_source_people():
+def test_shared_role():
     # 검출 목록의 시험 항목 구성
     detections = (source_detection(0, track_id="track-0"), source_detection(1, track_id="track-1"))
     # 역할 관측의 시험 항목 구성
@@ -770,19 +770,19 @@ def test_same_role_detection_cannot_be_matched_to_two_source_people():
     # 역할 관측 오류 발생 기대
     with pytest.raises(ValueError, match="DUPLICATE_ROLE_DETECTION_ID"):
         # 여러 프레임의 팔 동작 지속 추적기에 현재 입력 반영
-        ArmSignalTracker().update(recorded_frame(0, detections=detections), roles, ())
+        ArmSignalTracker().episodes(recorded_frame(0, detections=detections), roles, ())
 
 # 중복 사람 추적 식별자의 이중 집계 대신 거부 확인
-def test_duplicate_person_track_ids_are_rejected_instead_of_counted_twice():
+def test_duplicate_tracks():
     # 검출 목록의 시험 항목 구성
     detections = (source_detection(0), source_detection(1))
     # 추적 식별 오류 발생 기대
     with pytest.raises(ValueError, match="DUPLICATE_TRACK_ID"):
         # 여러 프레임의 팔 동작 지속 추적기에 현재 입력 반영
-        ArmSignalTracker().update(recorded_frame(0, detections=detections), (), ())
+        ArmSignalTracker().episodes(recorded_frame(0, detections=detections), (), ())
 
 # 동일 추적 조각 지속 중 프레임별 검출 식별자 변경 허용 확인
-def test_frame_local_detection_id_can_change_while_same_track_fragment_continues():
+def test_id_change():
     # 여러 프레임의 팔 동작 지속 추적기 생성
     tracker = ArmSignalTracker()
     # 동일 추적 조각 지속 중 프레임별 검출 식별자 변경 허용 입력 목록의 항목별 순회
@@ -790,28 +790,28 @@ def test_frame_local_detection_id_can_change_while_same_track_fragment_continues
         # 원본 프레임의 검출 관측 생성
         detection = source_detection(detection_id)
         # 시간축 추적기에 현재 입력 반영
-        tracker.update(
+        tracker.episodes(
             recorded_frame(timestamp, detections=(detection,)),
             (role_hypothesis(detection_id),),
             (pose_observation(detection_id),),
         )
     # 종료 시점까지 정리한 관측 결과 생성
-    episode, = tracker.finish()
+    episode, = tracker.completion()
     # 관측을 뒷받침한 프레임 수 값이 3인지 확인
     assert episode["supportFrameCount"] == 3
     # 구간 시작 시각과 구간 종료 시각 값이 0 · 200인지 확인
     assert (episode["startMs"], episode["endMs"]) == (0, 200)
 
 # 상한 초과 간격의 현재 관측 전 적격 구간 종료 확인
-def test_gap_over_limit_closes_qualified_run_before_current_observation():
+def test_gap_closure():
     # 여러 프레임의 팔 동작 지속 추적기 생성
     tracker = ArmSignalTracker()
     # 상한 초과 간격의 현재 관측 전 적격 구간 종료 입력 목록의 항목별 순회
     for timestamp in (0, 100, 200):
         # 시간축 추적기에 현재 입력 반영
-        tracker.update(recorded_frame(timestamp), (role_hypothesis(),), (pose_observation(),))
+        tracker.episodes(recorded_frame(timestamp), (role_hypothesis(),), (pose_observation(),))
     # 현재 입력을 반영한 누적 관측 생성
-    (episode,) = tracker.update(
+    (episode,) = tracker.episodes(
         recorded_frame(451),
         (role_hypothesis(),),
         (pose_observation(),),
@@ -819,30 +819,30 @@ def test_gap_over_limit_closes_qualified_run_before_current_observation():
     # 구간 시작 시각과 구간 종료 시각 값이 0 · 200 · 3인지 확인
     assert (episode["startMs"], episode["endMs"], episode["supportFrameCount"]) == (0, 200, 3)
     # 종료 시점까지 정리한 관측 결과 값이 빈 목록인지 확인
-    assert tracker.finish() == ()
+    assert tracker.completion() == ()
 
 # 중복·역행 시각의 구간 연장 대신 실패 확인
 @pytest.mark.parametrize("second_timestamp", [100, 99])
-def test_duplicate_or_backward_timestamps_fail_instead_of_extending_a_run(second_timestamp):
+def test_monotonic_timeline(second_timestamp):
     # 여러 프레임의 팔 동작 지속 추적기 생성
     tracker = ArmSignalTracker()
     # 시간축 추적기에 현재 입력 반영
-    tracker.update(recorded_frame(100), (role_hypothesis(),), (pose_observation(),))
+    tracker.episodes(recorded_frame(100), (role_hypothesis(),), (pose_observation(),))
     # 원본 시간축 순서 오류 발생 기대
     with pytest.raises(ValueError, match="TIMELINE_NON_MONOTONIC"):
         # 시간축 추적기에 현재 입력 반영
-        tracker.update(
+        tracker.episodes(
             recorded_frame(second_timestamp, record_index=2),
             (role_hypothesis(),),
             (pose_observation(),),
         )
 
 # 시각과 정확한 원본 시간 기준·시작점 관계 일치 요구 확인
-def test_timestamp_must_match_exact_pts_timebase_and_origin_relation():
+def test_pts_consistency():
     # 프레임 계약 오류 발생 기대
     with pytest.raises(ValueError, match="FRAME_TIMESTAMP_PTS_MISMATCH"):
         # 여러 프레임의 팔 동작 지속 추적기에 현재 입력 반영
-        ArmSignalTracker().update(
+        ArmSignalTracker().episodes(
             recorded_frame(100, pts=10_099),
             (role_hypothesis(),),
             (pose_observation(),),
@@ -850,48 +850,48 @@ def test_timestamp_must_match_exact_pts_timebase_and_origin_relation():
 
 # 추적기의 원본 범위 변경 거부 확인
 @pytest.mark.parametrize("change", ["stream", "origin"])
-def test_tracker_rejects_a_source_scope_change(change):
+def test_source_scope(change):
     # 여러 프레임의 팔 동작 지속 추적기 생성
     tracker = ArmSignalTracker()
     # 시간축 추적기에 현재 입력 반영
-    tracker.update(recorded_frame(0), (role_hypothesis(),), (pose_observation(),))
+    tracker.episodes(recorded_frame(0), (role_hypothesis(),), (pose_observation(),))
     # 전달된 선택 인자의 시험 조건별 값 선택
     kwargs = {"stream_index": 3} if change == "stream" else {"origin_pts": 20_000}
     # 원본 일치 오류 발생 기대
     with pytest.raises(ValueError, match="SOURCE_SCOPE_CHANGED"):
         # 시간축 추적기에 현재 입력 반영
-        tracker.update(
+        tracker.episodes(
             recorded_frame(100, **kwargs),
             (role_hypothesis(),),
             (pose_observation(),),
         )
 
 # 적격 구간 단일 마감과 마감 후 갱신 거부 확인
-def test_finish_flushes_qualified_runs_once_and_update_after_finish_is_rejected():
+def test_single_completion():
     # 여러 프레임의 팔 동작 지속 추적기 생성
     tracker = ArmSignalTracker()
     # 적격 구간 단일 마감과 마감 후 갱신 거부 입력 목록의 항목별 순회
     for timestamp in (0, 100, 200):
         # 시간축 추적기에 현재 입력 반영
-        tracker.update(recorded_frame(timestamp), (role_hypothesis(),), (pose_observation(),))
+        tracker.episodes(recorded_frame(timestamp), (role_hypothesis(),), (pose_observation(),))
     # 종료 시점까지 정리한 관측 결과 생성
-    first = tracker.finish()
+    first = tracker.completion()
     # 첫 번째 관측의 개수 값이 1인지 확인
     assert len(first) == 1
     # 구간 종료 시각 값이 200인지 확인
     assert first[0]["endMs"] == 200
     # 종료 시점까지 정리한 관측 결과 값이 빈 목록인지 확인
-    assert tracker.finish() == ()
+    assert tracker.completion() == ()
     # 추적 식별 오류 발생 기대
     with pytest.raises(ValueError, match="TRACKER_FINISHED"):
         # 시간축 추적기에 현재 입력 반영
-        tracker.update(recorded_frame(300), (role_hypothesis(),), (pose_observation(),))
+        tracker.episodes(recorded_frame(300), (role_hypothesis(),), (pose_observation(),))
 
 # 동일 원본 범위의 안정적 사건 식별과 좌우 구분 확인
-def test_episode_ids_are_stable_for_the_same_scoped_source_and_distinct_per_side():
+def test_episode_identity():
 
     # 단일 실행 결과 반환
-    def run_once():
+    def episode_pair():
         # 여러 프레임의 팔 동작 지속 추적기 생성
         tracker = ArmSignalTracker()
         # 시험 관절 좌표와 신뢰 점수 생성
@@ -899,12 +899,12 @@ def test_episode_ids_are_stable_for_the_same_scoped_source_and_distinct_per_side
         # 단일 실행 결과 입력 목록의 항목별 순회
         for timestamp in (0, 100, 200):
             # 시간축 추적기에 현재 입력 반영
-            tracker.update(recorded_frame(timestamp), (role_hypothesis(),), (both,))
+            tracker.episodes(recorded_frame(timestamp), (role_hypothesis(),), (both,))
         # 종료 시점까지 정리한 관측 결과 반환
-        return tracker.finish()
+        return tracker.completion()
 
     # 첫 번째 관측과 두 번째 관측의 시험 항목 구성
-    first, second = run_once(), run_once()
+    first, second = episode_pair(), episode_pair()
     # 지속 관측 구간 식별자 목록의 기대 자료 일치 확인
     assert [item["episodeId"] for item in first] == [item["episodeId"] for item in second]
     # 지속 관측 구간 식별자 목록의 개수 값이 2인지 확인
@@ -913,7 +913,7 @@ def test_episode_ids_are_stable_for_the_same_scoped_source_and_distinct_per_side
     assert [item["side"] for item in first] == ["LEFT", "RIGHT"]
 
 # 현재 활성 추적 조각으로 추적기 상태 제한 확인
-def test_tracker_state_stays_bounded_to_current_active_track_fragments():
+def test_active_state():
     # 여러 프레임의 팔 동작 지속 추적기 생성
     tracker = ArmSignalTracker()
     # 반복할 순번 범위의 항목별 순회
@@ -921,7 +921,7 @@ def test_tracker_state_stays_bounded_to_current_active_track_fragments():
         # 원본 프레임의 검출 관측 생성
         detection = source_detection(track_id=f"track-{index}")
         # 시간축 추적기에 현재 입력 반영
-        tracker.update(
+        tracker.episodes(
             recorded_frame(index * 100, detections=(detection,), record_index=index),
             (role_hypothesis(),),
             (pose_observation(),),
@@ -929,4 +929,4 @@ def test_tracker_state_stays_bounded_to_current_active_track_fragments():
         # 현재 활성 추적 조각으로 추적기 상태 제한의 개수 값이 1인지 확인
         assert len(tracker._active) == 1
     # 종료 시점까지 정리한 관측 결과 값이 빈 목록인지 확인
-    assert tracker.finish() == ()
+    assert tracker.completion() == ()

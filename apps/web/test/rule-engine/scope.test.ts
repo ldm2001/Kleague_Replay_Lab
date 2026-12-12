@@ -25,7 +25,7 @@ describe("competition VAR scope", () => {
         ["K리그1", "2026"],
         ["K리그2", "2026"]
     ] as const)(
-        "answers the category question using exactly %s %s and no fabricated foul decision",
+        "exact %s %s category scope",
         (competition, season) => {
             // 규정집 시험용 대회 규정목록 결과 준비
             const book = competitionRules(competition, season)!;
@@ -93,7 +93,7 @@ describe("competition VAR scope", () => {
         }
     );
 
-    it("does not infer a match, invent missing evidence or accept a renamed goal decision", () => {
+    it("missing match evidence renamed cue", () => {
         // 규정집 시험용 대회 규정목록 결과 준비
         const book = competitionRules("K리그2", "2026");
         // 적용범위 판단 결과의 빈 값 확인
@@ -118,18 +118,18 @@ describe("competition VAR scope", () => {
         expect(scopeVerdict({ ...input, broadcastCue: { ...cue, endMs: 3000 } }, book)).toBeNull();
     });
 
-    it("keeps the scope answer without a delegation clause and drops clauses of another book", () => {
+    it("optional delegation foreign clause filter", () => {
         // 규정집 시험용 대회 규정목록 결과 준비
         const book = competitionRules("K리그2", "2026")!;
         // 위임 조항 준비
         const clause = book
-            .cite("VAR_REVIEW_PROCESS")
+            .citations("VAR_REVIEW_PROCESS")
             .find((item) => item.ruleId.endsWith("var-ifab-fifa-reference"))!;
         // 위임 조항 대체 목록을 반영한 대회요강 생성
-        const swapped = (replaced: ReturnType<typeof book.cite>) => ({
+        const swapped = (replaced: ReturnType<typeof book.citations>) => ({
             ...book,
-            cite: (key: Parameters<typeof book.cite>[0]) =>
-                key === "VAR_REVIEW_PROCESS" ? replaced : book.cite(key)
+            citations: (key: Parameters<typeof book.citations>[0]) =>
+                key === "VAR_REVIEW_PROCESS" ? replaced : book.citations(key)
         });
         // 위임 조항이 없는 대회요강의 범위 결과 준비
         const without = scopeVerdict(input, swapped([]))!;
@@ -151,7 +151,7 @@ describe("competition VAR scope", () => {
         expect(mixed.delegations).toEqual([]);
     });
 
-    it("refuses league, season, provenance and source-citation mismatches", () => {
+    it("league season provenance mismatch refusal", () => {
         // 규정집 시험용 대회 규정목록 결과 준비
         const book = competitionRules("K리그2", "2026")!;
         // 적용범위 판단 결과의 빈 값 확인
@@ -163,6 +163,6 @@ describe("competition VAR scope", () => {
             scopeVerdict({ ...input, source: { ...source, verification: "USER" } as never }, book)
         ).toBeNull();
         // 적용범위 판단 결과의 빈 값 확인
-        expect(scopeVerdict(input, { ...book, cite: () => [] })).toBeNull();
+        expect(scopeVerdict(input, { ...book, citations: () => [] })).toBeNull();
     });
 });

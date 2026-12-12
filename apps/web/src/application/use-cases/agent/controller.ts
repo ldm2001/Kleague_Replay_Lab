@@ -8,7 +8,7 @@ import {
     type AgentStep
 } from "@replay/shared-types";
 // 빈 기억과 칸 기록과 기억과 칸 자료형 가져오기
-import { agentMemory, memoryWrite, type AgentMemory, type AgentSlot } from "./memory";
+import { agentMemory, memoryFile, type AgentMemory, type AgentSlot } from "./memory";
 // 기술 이름별 판단 함수 가져오기
 import { SKILLS } from "./skills";
 // 결합 시점 자료형 가져오기
@@ -51,7 +51,7 @@ function pending(reasons: readonly string[]): AgentSlot {
 }
 
 // 사실 규칙의 기술과 문턱 호출 결과 반환
-function invoke<S extends AgentSkill>(
+function skillSlot<S extends AgentSkill>(
     entry: AgentFactRule<S>,
     view: AgentView,
     memory: AgentMemory
@@ -61,7 +61,7 @@ function invoke<S extends AgentSkill>(
 }
 
 // 결합 결과와 선행 사실 칸과 기술의 사실 칸 판단 반환
-function judge(
+function factSlot(
     fact: AgentFact,
     bound: AgentBound,
     calibration: AgentCalibration,
@@ -81,11 +81,11 @@ function judge(
         return pending(["PREREQUISITE_UNKNOWN"]);
     }
     // 기술 판단 반환
-    return invoke(entry, bound.view, memory);
+    return skillSlot(entry, bound.view, memory);
 }
 
 // 보정 우선순위 순서의 사실 칸 판단과 기억 기록과 실행 이력 반환
-export function agentRun(bound: AgentBound, calibration: AgentCalibration): AgentRun {
+export function agentSession(bound: AgentBound, calibration: AgentCalibration): AgentRun {
     // 보정 우선순위 오름차순 사실 목록 생성
     const order = [...INCIDENT_OBSERVATION_KEYS.HOLDING_MOTION].sort(
         (x, y) => calibration.facts[x].priority - calibration.facts[y].priority
@@ -94,14 +94,14 @@ export function agentRun(bound: AgentBound, calibration: AgentCalibration): Agen
     return order.reduce<AgentRun>(
         (done, fact, index) => {
             // 사실 칸 판단 생성
-            const slot = judge(fact, bound, calibration, done.memory);
+            const slot = factSlot(fact, bound, calibration, done.memory);
             // 카메라 움직임 미보정 사유를 더한 사유 목록 생성
             const reasons = [...slot.reasons, CAMERA];
             // 미확인 칸 사유 보강과 결정 칸 그대로의 저장 칸 생성
             const stored = slot.state === "UNKNOWN" ? { ...slot, reasons } : slot;
             // 기록한 기억과 추가한 이력 반환
             return {
-                memory: memoryWrite(done.memory, fact, stored),
+                memory: memoryFile(done.memory, fact, stored),
                 trace: [
                     ...done.trace,
                     {

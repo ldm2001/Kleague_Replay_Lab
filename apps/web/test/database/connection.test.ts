@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { client } from "@replay/database";
 
 describe("database client", () => {
-    it("throws a clear error when DATABASE_URL is absent", () => {
+    it("missing DATABASE_URL error", () => {
         // 원본 데이터베이스 주소 시험용 실행환경 환경설정 데이터베이스 주소 준비
         const originalDatabaseUrl = process.env.DATABASE_URL;
         // 입력 조건 처리 수행

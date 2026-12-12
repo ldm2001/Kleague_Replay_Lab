@@ -11,7 +11,7 @@ const VIDEO_ID = "33333333-3333-4333-8333-333333333333";
 // 업로드 요청 경로 의존성 모형
 const dependencies = (): UploadApiDependencies => ({
     issue: async () => ({ sessionId: SESSION_ID, token: "session-token" }),
-    resolve: async () => ({ sessionId: SESSION_ID }),
+    lookup: async () => ({ sessionId: SESSION_ID }),
     upload: async () => ({
         kind: "CREATED",
         uploadIntentId: INTENT_ID,
@@ -19,12 +19,12 @@ const dependencies = (): UploadApiDependencies => ({
         uploadUrl: "http://minio.test/upload-token",
         expiresAt: "2030-01-01T13:00:00.000Z",
     }),
-    complete: async () => ({ kind: "COMPLETED", videoAssetId: VIDEO_ID }),
+    completion: async () => ({ kind: "COMPLETED", videoAssetId: VIDEO_ID }),
     session: { ttlMs: 24 * 60 * 60 * 1000 },
 });
 
 describe("upload API", () => {
-    it("issues an HttpOnly session cookie only when a new session is needed", async () => {
+    it("HttpOnly new session cookie", async () => {
         // 새 익명 세션 업로드 요청 구성
         const response = await upload(
             new Request("http://localhost/api/uploads", {
@@ -36,7 +36,7 @@ describe("upload API", () => {
                 }),
                 headers: { "content-type": "application/json" }
             }),
-            { ...dependencies(), resolve: async () => null }
+            { ...dependencies(), lookup: async () => null }
         );
 
         // 응답 상태의 기대값 201 일치 확인
@@ -49,7 +49,7 @@ describe("upload API", () => {
         expect(await response.json()).toMatchObject({ kind: "CREATED", uploadIntentId: INTENT_ID });
     });
 
-    it("does not issue a session or call the use case for invalid JSON", async () => {
+    it("invalid JSON 400 without session", async () => {
         // 잘못된 본문 요청 구성
         let called = false;
         // 의존성 시험 입력으로 기존 항목 및 업로드 자료 생성
@@ -78,10 +78,10 @@ describe("upload API", () => {
     });
 });
 
-describe("complete API", () => {
-    it("returns unauthorized without a valid session", async () => {
+describe("completion API", () => {
+    it("missing session 401", async () => {
         // 세션 없는 완료 요청 구성
-        const deps = { ...dependencies(), resolve: async () => null };
+        const deps = { ...dependencies(), lookup: async () => null };
 
         // 완료처리 결과를 응답에 저장
         const response = await completion(
@@ -96,7 +96,7 @@ describe("complete API", () => {
         expect(await response.json()).toEqual({ kind: "UNAUTHORIZED" });
     });
 
-    it("returns an accepted completion response without adding layout concerns to the API", async () => {
+    it("accepted completion 202", async () => {
         // 세션 있는 완료 요청 구성
         const response = await completion(
             new Request("http://localhost/api/uploads/intent/complete", {
@@ -113,11 +113,11 @@ describe("complete API", () => {
         expect(await response.json()).toEqual({ kind: "COMPLETED", videoAssetId: VIDEO_ID });
     });
 
-    it("returns the existing video asset with 200 when the completion is replayed", async () => {
+    it("replayed completion 200", async () => {
         // 이미 완료된 같은 의도의 재응답 결과 구성
         const deps: UploadApiDependencies = {
             ...dependencies(),
-            complete: async () => ({ kind: "REPLAYED", videoAssetId: VIDEO_ID })
+            completion: async () => ({ kind: "REPLAYED", videoAssetId: VIDEO_ID })
         };
 
         // 같은 의도의 재완료 요청 실행

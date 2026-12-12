@@ -63,7 +63,7 @@ def _pose() -> PoseObservation:
     return PoseObservation(7, (40, 45, 185, 116), points, ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0)))
 
 # 정확한 원본 시각·배율·좌표 주석을 갖춘 실제 이미지 출력 확인
-def test_renderer_outputs_real_jpeg_with_exact_pts_scale_and_source_space_overlay():
+def test_overlay_jpeg():
     # 시험 시각의 프레임 생성
     frame = _frame(width=2000, height=1000)
     # 변경 전 상태를 보존한 복사본 생성
@@ -113,21 +113,21 @@ def test_renderer_outputs_real_jpeg_with_exact_pts_scale_and_source_space_overla
     assert int(raster[25:90, 23:30].max()) > 50
 
 # 배너의 역할·추적 조각·원시 팔 상태 명시 확인
-def test_banner_role_label_track_fragment_and_raw_arm_state_are_explicit(monkeypatch):
+def test_banner_labels(monkeypatch):
     # 표시 문자열 목록의 빈 누적 공간 생성
     texts = []
     # 교체 전 글자 그리기 함수 준비
     original_put_text = cv2.putText
 
     # 호출 내용 기록
-    def capture(image, text, *args, **kwargs):
+    def text_hook(image, text, *args, **kwargs):
         # 표시 문자열 목록에 현재 관측 추가
         texts.append(text)
         # 기존 함수로 그린 시험 문자열 반환
         return original_put_text(image, text, *args, **kwargs)
 
     # 배너의 역할·추적 조각·원시 팔 상태 명시 의존성의 시험 대역 주입
-    monkeypatch.setattr(cv2, "putText", capture)
+    monkeypatch.setattr(cv2, "putText", text_hook)
     # 원시 검출과 분리된 역할 가설 생성
     role = RoleHypothesis(7, "MATCHED", "referee", 0.8, 2, 0.85)
     # 시험 관측을 그린 미리보기 실행
@@ -151,7 +151,7 @@ def test_banner_role_label_track_fragment_and_raw_arm_state_are_explicit(monkeyp
     assert any("raw-arm LEFT=ARM_RAISED" in text for text in texts)
 
 # 관절 주석의 원본 좌표 사용과 저점수 점 억제 확인
-def test_joint_overlay_uses_source_coordinates_and_suppresses_low_score_points():
+def test_joint_overlay():
     # 시험 시각의 프레임 생성
     frame = _frame()
     # 변경 전 상태를 보존한 복사본 생성
@@ -169,7 +169,7 @@ def test_joint_overlay_uses_source_coordinates_and_suppresses_low_score_points()
     assert np.array_equal(frame.sample.rgb, original)
 
 # 유한한 화면 밖 관절점의 실패 대신 메타데이터 보존 확인
-def test_finite_out_of_image_keypoints_remain_metadata_not_preview_failures():
+def test_outside_keypoints():
     # 시험용 자세 관측 생성
     pose = _pose()
     # 관절 좌표와 점수의 비교 자료 생성
@@ -190,17 +190,17 @@ def test_finite_out_of_image_keypoints_remain_metadata_not_preview_failures():
     # 압축 미리보기 바이트의 선택 항목의 기대 자료 일치 확인
     assert jpeg[:2] == b"\xff\xd8"
     # 가로 좌표 값이 1의 지수 +300인지 확인
-    assert outside.as_record()["keypoints"][5]["x"] == 1e300
+    assert outside.record()["keypoints"][5]["x"] == 1e300
 
 # 오른쪽 경계 역할 라벨의 측정·제한 확인
-def test_right_edge_role_label_is_measured_and_clamped(monkeypatch):
+def test_edge_label(monkeypatch):
     # 글자 배치 위치의 빈 누적 공간 생성
     placements = []
     # 교체 전 글자 그리기 함수 준비
     original_put_text = cv2.putText
 
     # 호출 내용 기록
-    def capture(image, text, origin, font_face, font_scale, color, thickness, *args, **kwargs):
+    def text_hook(image, text, origin, font_face, font_scale, color, thickness, *args, **kwargs):
         # 글자 배치 위치에 현재 관측 추가
         placements.append((text, origin, font_face, font_scale, thickness))
         # 기존 함수로 그린 시험 문자열 반환
@@ -217,7 +217,7 @@ def test_right_edge_role_label_is_measured_and_clamped(monkeypatch):
         )
 
     # 오른쪽 경계 역할 라벨의 측정·제한 의존성의 시험 대역 주입
-    monkeypatch.setattr(cv2, "putText", capture)
+    monkeypatch.setattr(cv2, "putText", text_hook)
     # 시험 시각의 프레임 생성
     frame = _frame(width=200, height=120)
     # 원시 검출과 분리된 역할 가설 생성
@@ -237,14 +237,14 @@ def test_right_edge_role_label_is_measured_and_clamped(monkeypatch):
     assert origin[0] + text_width <= 200
 
 # 작은 프레임 문자의 높이·기준선 맞춤 또는 생략 확인
-def test_tiny_frame_text_is_fitted_with_glyph_height_and_baseline_or_skipped(monkeypatch):
+def test_tiny_frame(monkeypatch):
     # 글자 배치 위치의 빈 누적 공간 생성
     placements = []
     # 교체 전 글자 그리기 함수 준비
     original_put_text = cv2.putText
 
     # 호출 내용 기록
-    def capture(image, text, origin, font_face, font_scale, color, thickness, *args, **kwargs):
+    def text_hook(image, text, origin, font_face, font_scale, color, thickness, *args, **kwargs):
         # 글자 배치 위치에 현재 관측 추가
         placements.append((text, origin, font_face, font_scale, thickness, image.shape[:2]))
         # 기존 함수로 그린 시험 문자열 반환
@@ -261,7 +261,7 @@ def test_tiny_frame_text_is_fitted_with_glyph_height_and_baseline_or_skipped(mon
         )
 
     # 작은 프레임 문자의 높이·기준선 맞춤 또는 생략 의존성의 시험 대역 주입
-    monkeypatch.setattr(cv2, "putText", capture)
+    monkeypatch.setattr(cv2, "putText", text_hook)
     # 시험 시각의 프레임 생성
     base = _frame(width=400, height=12)
     # 원본 표본과 검출을 묶은 기록 프레임 생성
@@ -291,21 +291,21 @@ def test_tiny_frame_text_is_fitted_with_glyph_height_and_baseline_or_skipped(mon
         assert y + baseline <= height
 
 # 팔 미상승 잡음 생략과 유의미한 원시 팔 상태 보존 확인
-def test_preview_omits_not_raised_clutter_but_keeps_actionable_raw_arm_states(monkeypatch):
+def test_arm_labels(monkeypatch):
     # 표시 문자열 목록의 빈 누적 공간 생성
     texts = []
     # 교체 전 글자 그리기 함수 준비
     original_put_text = cv2.putText
 
     # 호출 내용 기록
-    def capture(image, text, *args, **kwargs):
+    def text_hook(image, text, *args, **kwargs):
         # 표시 문자열 목록에 현재 관측 추가
         texts.append(text)
         # 기존 함수로 그린 시험 문자열 반환
         return original_put_text(image, text, *args, **kwargs)
 
     # 팔 미상승 잡음 생략과 유의미한 원시 팔 상태 보존 의존성의 시험 대역 주입
-    monkeypatch.setattr(cv2, "putText", capture)
+    monkeypatch.setattr(cv2, "putText", text_hook)
     # 시험 시각의 프레임 생성
     base = _frame()
     # 검출 목록 준비
@@ -333,7 +333,7 @@ def test_preview_omits_not_raised_clutter_but_keeps_actionable_raw_arm_states(mo
     assert any("LEFT=UNOBSERVABLE" in text for text in texts)
 
 # 24개 상한 내 첫·중간·마지막 미리보기 선택 확인
-def test_preview_selection_is_bounded_at_24_and_spans_first_interior_last(tmp_path):
+def test_preview_cap(tmp_path):
     # 원본 입력 준비
     source = tmp_path / "source"
     # 원본 입력에 시험 바이트 기록
@@ -356,9 +356,9 @@ def test_preview_selection_is_bounded_at_24_and_spans_first_interior_last(tmp_pa
         # 반복할 순번 범위의 항목별 순회
         for index in range(101):
             # 관측 보고서에 현재 관측 추가
-            report.append(_frame(index), (), (), (), (), (), {})
+            report.entry(_frame(index), (), (), (), (), (), {})
         # 종료 시점까지 정리한 관측 결과 생성
-        summary = report.finish("COMPLETE", replay={"replayedFrameCount": 101}, timings={})
+        summary = report.completion("COMPLETE", replay={"replayedFrameCount": 101}, timings={})
 
     # 미리보기 목록 준비
     previews = summary["previews"]

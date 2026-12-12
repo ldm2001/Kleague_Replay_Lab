@@ -23,7 +23,7 @@ _COLORS = {
 # 미리보기와 원본 사이의 시각·좌표 대응 정보를 기록
 def previewRecord(frame: VideoSample, output_width: int, output_height: int) -> dict[str, Any]:
     # 프레임 기록에 저장용 관측 기록 저장
-    frame_record = frame.as_record()
+    frame_record = frame.record()
     # 원본 너비에 프레임 기록의 너비 저장
     source_width = frame_record["width"]
     # 원본 높이에 프레임 기록의 높이 저장

@@ -25,7 +25,7 @@ POSE_REVISION = "0c30b6534bb621af0162b481176742577264e36e"
 
 
 # 실제 외부 실행을 대신할 시험 객체 정의
-class FakeResponse:
+class StubResponse:
 
     # 초기 상태와 입력 계약 구성
     def __init__(self, payload: bytes, *, content_length: object = None):
@@ -60,12 +60,12 @@ class FakeResponse:
 
 # 제한된 자식을 제어된 전송으로 대체
 @pytest.fixture(autouse=True)
-def _replace_bounded_child_with_controlled_transport(monkeypatch):
+def _transport_stub(monkeypatch):
     # 제한된 자식을 제어된 전송으로 대체 의존성의 시험 대역 주입
     monkeypatch.setattr(weights, "_urlopen", None, raising=False)
 
     # 제어된 전송 실행
-    def controlled_transfer(model_key, filename, descriptor, timeout_seconds):
+    def stream_stub(model_key, filename, descriptor, timeout_seconds):
         # 승인 모델에 고정된 자산 명세 읽음
         model = weights.manifestModel(model_key)
         # 조건에 맞는 다음 항목 생성
@@ -161,12 +161,12 @@ def _replace_bounded_child_with_controlled_transport(monkeypatch):
     # 제한된 자식을 제어된 전송으로 대체 의존성의 시험 대역 주입
     monkeypatch.setattr(
         weights,
-        'boundedDownload',
-        controlled_transfer,
+        'boundedStream',
+        stream_stub,
     )
 
 # 승인된 두 관측 모델만 고정한 명세 확인
-def test_packaged_manifest_pins_only_the_two_approved_observer_models():
+def test_observer_manifest():
     # 승인된 관측 모델 전체 명세 읽음
     manifest = catalog.observerManifest()
 
@@ -320,7 +320,7 @@ def test_packaged_manifest_pins_only_the_two_approved_observer_models():
         ("pose", "vitpose_plus_small", POSE_REVISION),
     ],
 )
-def test_default_observer_model_dir_uses_the_external_cache(
+def test_cache_directory(
     monkeypatch, tmp_path, model_key, slug, revision
 ):
     # 기본 관측 모델 경로의 외부 캐시 사용 의존성의 시험 대역 주입
@@ -333,7 +333,7 @@ def test_default_observer_model_dir_uses_the_external_cache(
 
 # 알 수 없는 관측 모델 키 거부 확인
 @pytest.mark.parametrize("model_key", ["", "roles", "ROLE", "rtdetr", None])
-def test_unknown_observer_model_key_is_rejected(model_key):
+def test_key_error(model_key):
     # 모델 계약 오류 발생 기대
     with pytest.raises(ValueError, match="OBSERVER_MODEL_KEY_INVALID"):
         # 시험 모델 파일 폴더 실행
@@ -353,7 +353,7 @@ def test_unknown_observer_model_key_is_rejected(model_key):
         ("pose", "keypoints", ["left_wrist"]),
     ],
 )
-def test_manifest_validation_rejects_unapproved_identity_or_vocabulary(
+def test_manifest_fields(
     model_key, field, replacement
 ):
     # 승인된 관측 모델 전체 명세 읽음
@@ -367,7 +367,7 @@ def test_manifest_validation_rejects_unapproved_identity_or_vocabulary(
         catalog.manifestValidation(manifest)
 
 # 추가 모델 키의 명세 검증 거부 확인
-def test_manifest_validation_rejects_an_added_model_key():
+def test_extra_model():
     # 승인된 관측 모델 전체 명세 읽음
     manifest = catalog.observerManifest()
     # 중첩 자료까지 분리한 복사본 생성
@@ -379,7 +379,7 @@ def test_manifest_validation_rejects_an_added_model_key():
         catalog.manifestValidation(manifest)
 
 # 시험용 모델 자산 명세 생성
-def _test_model(*files: tuple[str, bytes]) -> dict[str, object]:
+def _model_spec(*files: tuple[str, bytes]) -> dict[str, object]:
     # 시험용 모델 자산 명세 결과 반환
     return {
         # 승인 모델 식별자의 시험값 지정
@@ -415,9 +415,9 @@ def _test_model(*files: tuple[str, bytes]) -> dict[str, object]:
     }
 
 # 모든 고정 관측 자산 파일 요구 확인
-def test_verify_observer_assets_requires_every_pinned_file(monkeypatch, tmp_path):
+def test_file_presence(monkeypatch, tmp_path):
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", b"weights"), ("README.md", b"card"))
+    model = _model_spec(("weights.pt", b"weights"), ("README.md", b"card"))
     # 승인 모델에 고정된 자산 명세의 시험 대역 주입
     monkeypatch.setattr(weights, 'manifestModel', lambda _key: model)
     # 시험 파일 경로에 시험 바이트 기록
@@ -429,9 +429,9 @@ def test_verify_observer_assets_requires_every_pinned_file(monkeypatch, tmp_path
         weights.verification("role", tmp_path)
 
 # 변조 관측 자산 거부 확인
-def test_verify_observer_assets_rejects_tampering(monkeypatch, tmp_path):
+def test_hash_error(monkeypatch, tmp_path):
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", b"expected"))
+    model = _model_spec(("weights.pt", b"expected"))
     # 승인 모델에 고정된 자산 명세의 시험 대역 주입
     monkeypatch.setattr(weights, 'manifestModel', lambda _key: model)
     # 시험 파일 경로에 시험 바이트 기록
@@ -443,11 +443,11 @@ def test_verify_observer_assets_rejects_tampering(monkeypatch, tmp_path):
         weights.verification("role", tmp_path)
 
 # 해시 일치 시에도 잘못된 자산 크기 거부 확인
-def test_verify_observer_assets_rejects_wrong_size_even_if_hash_matches(monkeypatch, tmp_path):
+def test_size_error(monkeypatch, tmp_path):
     # 전송 본문 준비
     payload = b"verified"
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", payload))
+    model = _model_spec(("weights.pt", payload))
     # 파일 크기 준비
     model["files"][0]["size"] = len(payload) + 1
     # 승인 모델에 고정된 자산 명세의 시험 대역 주입
@@ -461,13 +461,13 @@ def test_verify_observer_assets_rejects_wrong_size_even_if_hash_matches(monkeypa
         weights.verification("role", tmp_path)
 
 # 관측 자산의 전체 출처 보고 확인
-def test_verify_observer_assets_reports_complete_provenance(monkeypatch, tmp_path):
+def test_asset_provenance(monkeypatch, tmp_path):
     # 관측 자산의 전체 출처 보고 입력 준비
     payloadWeights = b"weights"
     # 관측 자산의 전체 출처 보고 입력 준비
     card = b"card"
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", payloadWeights), ("README.md", card))
+    model = _model_spec(("weights.pt", payloadWeights), ("README.md", card))
     # 승인 모델에 고정된 자산 명세의 시험 대역 주입
     monkeypatch.setattr(weights, 'manifestModel', lambda _key: model)
     # 시험 파일 경로에 시험 바이트 기록
@@ -503,7 +503,7 @@ def test_verify_observer_assets_reports_complete_provenance(monkeypatch, tmp_pat
 
 # 작업 트리 상위 경로의 검증 거부 확인
 @pytest.mark.parametrize("marker_kind", ["file", "directory"])
-def test_verification_rejects_any_git_worktree_ancestor(monkeypatch, tmp_path, marker_kind):
+def test_git_ancestor(monkeypatch, tmp_path, marker_kind):
     # 가중치 저장 폴더 준비
     repository = tmp_path / "repository"
     # 모델 저장 폴더 준비
@@ -520,7 +520,7 @@ def test_verification_rejects_any_git_worktree_ancestor(monkeypatch, tmp_path, m
         # 시험 식별 값 생성
         marker.mkdir()
     # 승인 모델에 고정된 자산 명세의 시험 대역 주입
-    monkeypatch.setattr(weights, 'manifestModel', lambda _key: _test_model())
+    monkeypatch.setattr(weights, 'manifestModel', lambda _key: _model_spec())
 
     # 파일 경로 오류 발생 기대
     with pytest.raises(ValueError, match="OBSERVER_MODEL_PATH_IN_REPOSITORY"):
@@ -528,7 +528,7 @@ def test_verification_rejects_any_git_worktree_ancestor(monkeypatch, tmp_path, m
         weights.verification("role", model_dir)
 
 # 저장소를 가리키는 외부 심볼릭 링크 검증 거부 확인
-def test_verification_rejects_an_outside_symlink_targeting_a_repository(monkeypatch, tmp_path):
+def test_outside_symlink(monkeypatch, tmp_path):
     # 가중치 저장 폴더 준비
     repository = tmp_path / "repository"
     # 가중치 저장 폴더 생성
@@ -540,7 +540,7 @@ def test_verification_rejects_an_outside_symlink_targeting_a_repository(monkeypa
     # 심볼릭 링크 경로의 링크 경로 생성
     alias.symlink_to(repository, target_is_directory=True)
     # 승인 모델에 고정된 자산 명세의 시험 대역 주입
-    monkeypatch.setattr(weights, 'manifestModel', lambda _key: _test_model())
+    monkeypatch.setattr(weights, 'manifestModel', lambda _key: _model_spec())
 
     # 파일 경로 오류 발생 기대
     with pytest.raises(ValueError, match="OBSERVER_MODEL_PATH_IN_REPOSITORY"):
@@ -548,7 +548,7 @@ def test_verification_rejects_an_outside_symlink_targeting_a_repository(monkeypa
         weights.verification("role", alias / "cache")
 
 # 외부로 나가는 저장소 심볼릭 링크 검증 거부 확인
-def test_verification_rejects_a_repository_symlink_that_escapes_outside(monkeypatch, tmp_path):
+def test_repo_symlink(monkeypatch, tmp_path):
     # 가중치 저장 폴더 준비
     repository = tmp_path / "repository"
     # 가중치 저장 폴더 생성
@@ -564,7 +564,7 @@ def test_verification_rejects_a_repository_symlink_that_escapes_outside(monkeypa
     # 심볼릭 링크 경로의 링크 경로 생성
     alias.symlink_to(external, target_is_directory=True)
     # 승인 모델에 고정된 자산 명세의 시험 대역 주입
-    monkeypatch.setattr(weights, 'manifestModel', lambda _key: _test_model())
+    monkeypatch.setattr(weights, 'manifestModel', lambda _key: _model_spec())
 
     # 파일 경로 오류 발생 기대
     with pytest.raises(ValueError, match="OBSERVER_MODEL_PATH_IN_REPOSITORY"):
@@ -572,7 +572,7 @@ def test_verification_rejects_a_repository_symlink_that_escapes_outside(monkeypa
         weights.verification("role", alias)
 
 # 저장소를 가리키는 파일 심볼릭 링크 검증 거부 확인
-def test_verification_rejects_a_file_symlink_targeting_a_repository(monkeypatch, tmp_path):
+def test_file_symlink(monkeypatch, tmp_path):
     # 가중치 저장 폴더 준비
     repository = tmp_path / "repository"
     # 가중치 저장 폴더 생성
@@ -593,7 +593,7 @@ def test_verification_rejects_a_file_symlink_targeting_a_repository(monkeypatch,
     monkeypatch.setattr(
         weights,
         'manifestModel',
-        lambda _key: _test_model(("weights.pt", b"weights")),
+        lambda _key: _model_spec(("weights.pt", b"weights")),
     )
 
     # 파일 경로 오류 발생 기대
@@ -602,11 +602,11 @@ def test_verification_rejects_a_file_symlink_targeting_a_repository(monkeypatch,
         weights.verification("role", model_dir)
 
 # 네트워크 없이 검증된 기존 파일 재사용 확인
-def test_download_reuses_verified_existing_files_without_network(monkeypatch, tmp_path):
+def test_cache_hit(monkeypatch, tmp_path):
     # 전송 본문 준비
     payload = b"already verified"
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", payload))
+    model = _model_spec(("weights.pt", payload))
     # 승인 모델에 고정된 자산 명세의 시험 대역 주입
     monkeypatch.setattr(weights, 'manifestModel', lambda _key: model)
     # 파일 경로 준비
@@ -615,15 +615,15 @@ def test_download_reuses_verified_existing_files_without_network(monkeypatch, tm
     path.write_bytes(payload)
 
     # 금지된 네트워크 호출 검출
-    def network_must_not_run(*_args, **_kwargs):
+    def network_guard(*_args, **_kwargs):
         # 금지된 네트워크 호출 검출의 예외 상황 재현
         raise AssertionError("verified cache files must not use the network")
 
     # 네트워크 없이 검증된 기존 파일 재사용 의존성의 시험 대역 주입
-    monkeypatch.setattr(weights, "_urlopen", network_must_not_run)
+    monkeypatch.setattr(weights, "_urlopen", network_guard)
 
     # 승인 자산 다운로드 결과 생성
-    provenance = weights.download("role", tmp_path)
+    provenance = weights.modelCache("role", tmp_path)
 
     # 파일의 원래 바이트 자료의 기대 자료 일치 확인
     assert path.read_bytes() == payload
@@ -633,18 +633,18 @@ def test_download_reuses_verified_existing_files_without_network(monkeypatch, tm
     }
 
 # 부모 다운로드의 제한된 자식과 임시 파일 사용 확인
-def test_parent_download_uses_bounded_child_for_the_temporary_file(monkeypatch, tmp_path):
+def test_child_worker(monkeypatch, tmp_path):
     # 전송 본문 준비
     payload = b"downloaded in bounded child"
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", payload))
+    model = _model_spec(("weights.pt", payload))
     # 승인 모델에 고정된 자산 명세의 시험 대역 주입
     monkeypatch.setattr(weights, 'manifestModel', lambda _key: model)
     # 호출 이력의 빈 누적 공간 생성
     calls = []
 
     # 모의 제한 자식 실행
-    def fake_bounded_child(model_key, filename, descriptor, timeout_seconds):
+    def child_spy(model_key, filename, descriptor, timeout_seconds):
         # 호출 이력에 현재 관측 추가
         calls.append((model_key, filename, timeout_seconds))
         # 모의 제한 자식 대상 동작 실행
@@ -655,8 +655,8 @@ def test_parent_download_uses_bounded_child_for_the_temporary_file(monkeypatch, 
     # 부모 다운로드의 제한된 자식과 임시 파일 사용 의존성의 시험 대역 주입
     monkeypatch.setattr(
         weights,
-        'boundedDownload',
-        fake_bounded_child,
+        'boundedStream',
+        child_spy,
         raising=False,
     )
     # 부모 다운로드의 제한된 자식과 임시 파일 사용 의존성의 시험 대역 주입
@@ -670,7 +670,7 @@ def test_parent_download_uses_bounded_child_for_the_temporary_file(monkeypatch, 
     )
 
     # 승인 자산 다운로드 결과 생성
-    provenance = weights.download("role", tmp_path)
+    provenance = weights.modelCache("role", tmp_path)
 
     # 호출 이력의 개수 값이 1인지 확인
     assert len(calls) == 1
@@ -684,16 +684,16 @@ def test_parent_download_uses_bounded_child_for_the_temporary_file(monkeypatch, 
     ).hexdigest()
 
 # 종료된 자식의 부분 바이트 정리와 공개 방지 확인
-def test_killed_child_bytes_are_cleaned_and_never_published(monkeypatch, tmp_path):
+def test_timeout_cleanup(monkeypatch, tmp_path):
     # 전송 본문 준비
     payload = b"complete bytes received after deadline"
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", payload))
+    model = _model_spec(("weights.pt", payload))
     # 승인 모델에 고정된 자산 명세의 시험 대역 주입
     monkeypatch.setattr(weights, 'manifestModel', lambda _key: model)
 
     # 자식 시간 초과 모사
-    def timed_out_child(_key, _filename, descriptor, _timeout_seconds):
+    def timeout_child(_key, _filename, descriptor, _timeout_seconds):
         # 자식 시간 초과 모사 대상 동작 실행
         weights.os.write(descriptor, payload)
         # 자식 시간 초과 모사 대상 동작 실행
@@ -704,22 +704,22 @@ def test_killed_child_bytes_are_cleaned_and_never_published(monkeypatch, tmp_pat
     # 종료된 자식의 부분 바이트 정리와 공개 방지 의존성의 시험 대역 주입
     monkeypatch.setattr(
         weights,
-        'boundedDownload',
-        timed_out_child,
+        'boundedStream',
+        timeout_child,
         raising=False,
     )
     # 종료된 자식의 부분 바이트 정리와 공개 방지 의존성의 시험 대역 주입
     monkeypatch.setattr(
         weights,
         "_urlopen",
-        lambda *_args, **_kwargs: FakeResponse(payload, content_length=len(payload)),
+        lambda *_args, **_kwargs: StubResponse(payload, content_length=len(payload)),
         raising=False,
     )
 
     # 제한 시간 초과 발생 기대
     with pytest.raises(TimeoutError, match="OBSERVER_MODEL_DOWNLOAD_TIMEOUT"):
         # 승인 자산 다운로드 결과 실행
-        weights.download("role", tmp_path)
+        weights.modelCache("role", tmp_path)
 
     # 파일 존재 여부의 부재 또는 비활성 확인
     assert not (tmp_path / "weights.pt").exists()
@@ -727,9 +727,9 @@ def test_killed_child_bytes_are_cleaned_and_never_published(monkeypatch, tmp_pat
     assert not list(tmp_path.glob(".*.download-*"))
 
 # 잘못된 기존 파일의 교체 없는 거부 확인
-def test_download_rejects_invalid_existing_file_without_replacing_it(monkeypatch, tmp_path):
+def test_stale_file(monkeypatch, tmp_path):
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", b"approved bytes"))
+    model = _model_spec(("weights.pt", b"approved bytes"))
     # 승인 모델에 고정된 자산 명세의 시험 대역 주입
     monkeypatch.setattr(weights, 'manifestModel', lambda _key: model)
     # 파일 경로 준비
@@ -748,7 +748,7 @@ def test_download_rejects_invalid_existing_file_without_replacing_it(monkeypatch
     # 파일 해시 불일치 발생 기대
     with pytest.raises(ValueError, match="OBSERVER_MODEL_HASH_MISMATCH"):
         # 승인 자산 다운로드 결과 실행
-        weights.download("role", tmp_path)
+        weights.modelCache("role", tmp_path)
 
     # 파일의 원래 바이트 자료의 기대 자료 일치 확인
     assert path.read_bytes() == b"existing user bytes"
@@ -757,7 +757,7 @@ def test_download_rejects_invalid_existing_file_without_replacing_it(monkeypatch
 
 # 디렉터리 생성·통신 전 저장소 상위 경로 거부 확인
 @pytest.mark.parametrize("marker_kind", ["file", "directory"])
-def test_download_rejects_git_ancestor_before_directory_creation_or_network(
+def test_cache_ancestor(
     monkeypatch, tmp_path, marker_kind
 ):
     # 가중치 저장 폴더 준비
@@ -781,7 +781,7 @@ def test_download_rejects_git_ancestor_before_directory_creation_or_network(
     monkeypatch.setattr(
         weights,
         'manifestModel',
-        lambda _key: _test_model(("weights.pt", b"approved")),
+        lambda _key: _model_spec(("weights.pt", b"approved")),
     )
     # 디렉터리 생성·통신 전 저장소 상위 경로 거부 의존성의 시험 대역 주입
     monkeypatch.setattr(
@@ -793,7 +793,7 @@ def test_download_rejects_git_ancestor_before_directory_creation_or_network(
     # 파일 경로 오류 발생 기대
     with pytest.raises(ValueError, match="OBSERVER_MODEL_PATH_IN_REPOSITORY"):
         # 승인 자산 다운로드 결과 실행
-        weights.download("role", model_dir)
+        weights.modelCache("role", model_dir)
 
     # 파일 존재 여부의 부재 또는 비활성 확인
     assert not model_dir.exists()
@@ -801,7 +801,7 @@ def test_download_rejects_git_ancestor_before_directory_creation_or_network(
     assert network_calls == []
 
 # 쓰기·통신 전 저장소 내부 심볼릭 링크 거부 확인
-def test_download_rejects_symlink_into_repository_before_writes_or_network(monkeypatch, tmp_path):
+def test_cache_symlink(monkeypatch, tmp_path):
     # 가중치 저장 폴더 준비
     repository = tmp_path / "repository"
     # 가중치 저장 폴더 생성
@@ -820,7 +820,7 @@ def test_download_rejects_symlink_into_repository_before_writes_or_network(monke
     monkeypatch.setattr(
         weights,
         'manifestModel',
-        lambda _key: _test_model(("weights.pt", b"approved")),
+        lambda _key: _model_spec(("weights.pt", b"approved")),
     )
     # 쓰기·통신 전 저장소 내부 심볼릭 링크 거부 의존성의 시험 대역 주입
     monkeypatch.setattr(
@@ -832,7 +832,7 @@ def test_download_rejects_symlink_into_repository_before_writes_or_network(monke
     # 파일 경로 오류 발생 기대
     with pytest.raises(ValueError, match="OBSERVER_MODEL_PATH_IN_REPOSITORY"):
         # 승인 자산 다운로드 결과 실행
-        weights.download("role", model_dir)
+        weights.modelCache("role", model_dir)
 
     # 파일 존재 여부의 부재 또는 비활성 확인
     assert not model_dir.resolve().exists()
@@ -840,11 +840,11 @@ def test_download_rejects_symlink_into_repository_before_writes_or_network(monke
     assert network_calls == []
 
 # 고정 보안 주소·검증된 연결·제한 시간 사용 확인
-def test_download_uses_fixed_https_url_verified_tls_and_bounded_timeout(monkeypatch, tmp_path):
+def test_tls_request(monkeypatch, tmp_path):
     # 전송 본문 준비
     payload = b"downloaded bytes"
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", payload))
+    model = _model_spec(("weights.pt", payload))
     # 자산 명세 항목 준비
     entry = model["files"][0]
     # 승인 모델에 고정된 자산 명세의 시험 대역 주입
@@ -853,17 +853,17 @@ def test_download_uses_fixed_https_url_verified_tls_and_bounded_timeout(monkeypa
     observed = {}
 
     # 모의 주소 응답 반환
-    def fake_urlopen(request, *, timeout, context):
+    def url_spy(request, *, timeout, context):
         # 관측 결과에 현재 입력 반영
         observed.update(url=request.full_url, timeout=timeout, context=context)
         # 다운로드 본문과 헤더를 가진 모의 응답 반환
-        return FakeResponse(payload, content_length=len(payload))
+        return StubResponse(payload, content_length=len(payload))
 
     # 고정 보안 주소·검증된 연결·제한 시간 사용 의존성의 시험 대역 주입
-    monkeypatch.setattr(weights, "_urlopen", fake_urlopen)
+    monkeypatch.setattr(weights, "_urlopen", url_spy)
 
     # 승인 자산 다운로드 결과 실행
-    weights.download("role", tmp_path)
+    weights.modelCache("role", tmp_path)
 
     # 다운로드 주소의 기대 자료 일치 확인
     assert observed["url"] == entry["url"]
@@ -882,26 +882,26 @@ def test_download_uses_fixed_https_url_verified_tls_and_bounded_timeout(monkeypa
 
 # 잘못된 내용 길이 거부와 임시 파일 정리 확인
 @pytest.mark.parametrize("declared_size", ["not-an-integer", 18, -1])
-def test_download_rejects_invalid_content_length_and_cleans_temporary_file(
+def test_length_error(
     monkeypatch, tmp_path, declared_size
 ):
     # 전송 본문 준비
     payload = b"short"
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", payload))
+    model = _model_spec(("weights.pt", payload))
     # 승인 모델에 고정된 자산 명세의 시험 대역 주입
     monkeypatch.setattr(weights, 'manifestModel', lambda _key: model)
     # 잘못된 내용 길이 거부와 임시 파일 정리 의존성의 시험 대역 주입
     monkeypatch.setattr(
         weights,
         "_urlopen",
-        lambda *_args, **_kwargs: FakeResponse(payload, content_length=declared_size),
+        lambda *_args, **_kwargs: StubResponse(payload, content_length=declared_size),
     )
 
     # 파일 크기 불일치 발생 기대
     with pytest.raises(ValueError, match="OBSERVER_MODEL_SIZE_MISMATCH"):
         # 승인 자산 다운로드 결과 실행
-        weights.download("role", tmp_path)
+        weights.modelCache("role", tmp_path)
 
     # 파일 존재 여부의 부재 또는 비활성 확인
     assert not (tmp_path / "weights.pt").exists()
@@ -910,24 +910,24 @@ def test_download_rejects_invalid_content_length_and_cleans_temporary_file(
 
 # 스트림 크기 불일치 거부와 공개 방지 확인
 @pytest.mark.parametrize("received", [b"shor", b"short-plus-extra"])
-def test_download_rejects_stream_size_mismatch_and_never_publishes(monkeypatch, tmp_path, received):
+def test_stream_size(monkeypatch, tmp_path, received):
     # 기대 자료 준비
     expected = b"short"
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", expected))
+    model = _model_spec(("weights.pt", expected))
     # 승인 모델에 고정된 자산 명세의 시험 대역 주입
     monkeypatch.setattr(weights, 'manifestModel', lambda _key: model)
     # 스트림 크기 불일치 거부와 공개 방지 의존성의 시험 대역 주입
     monkeypatch.setattr(
         weights,
         "_urlopen",
-        lambda *_args, **_kwargs: FakeResponse(received),
+        lambda *_args, **_kwargs: StubResponse(received),
     )
 
     # 파일 크기 불일치 발생 기대
     with pytest.raises(ValueError, match="OBSERVER_MODEL_SIZE_MISMATCH"):
         # 승인 자산 다운로드 결과 실행
-        weights.download("role", tmp_path)
+        weights.modelCache("role", tmp_path)
 
     # 파일 존재 여부의 부재 또는 비활성 확인
     assert not (tmp_path / "weights.pt").exists()
@@ -935,26 +935,26 @@ def test_download_rejects_stream_size_mismatch_and_never_publishes(monkeypatch, 
     assert not list(tmp_path.glob(".*.download-*"))
 
 # 동일 크기 해시 불일치 거부와 공개 방지 확인
-def test_download_rejects_same_size_hash_mismatch_and_never_publishes(monkeypatch, tmp_path):
+def test_stream_hash(monkeypatch, tmp_path):
     # 기대 자료 준비
     expected = b"expected"
     # 실제로 수신한 바이트 수 준비
     received = b"tampered"
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", expected))
+    model = _model_spec(("weights.pt", expected))
     # 승인 모델에 고정된 자산 명세의 시험 대역 주입
     monkeypatch.setattr(weights, 'manifestModel', lambda _key: model)
     # 동일 크기 해시 불일치 거부와 공개 방지 의존성의 시험 대역 주입
     monkeypatch.setattr(
         weights,
         "_urlopen",
-        lambda *_args, **_kwargs: FakeResponse(received, content_length=len(received)),
+        lambda *_args, **_kwargs: StubResponse(received, content_length=len(received)),
     )
 
     # 파일 해시 불일치 발생 기대
     with pytest.raises(ValueError, match="OBSERVER_MODEL_HASH_MISMATCH"):
         # 승인 자산 다운로드 결과 실행
-        weights.download("role", tmp_path)
+        weights.modelCache("role", tmp_path)
 
     # 파일 존재 여부의 부재 또는 비활성 확인
     assert not (tmp_path / "weights.pt").exists()
@@ -962,16 +962,16 @@ def test_download_rejects_same_size_hash_mismatch_and_never_publishes(monkeypatc
     assert not list(tmp_path.glob(".*.download-*"))
 
 # 다운로드 시간 초과의 부분 바이트 정리와 고정 오류 확인
-def test_download_timeout_cleans_partial_bytes_and_has_stable_error(monkeypatch, tmp_path):
+def test_stream_timeout(monkeypatch, tmp_path):
     # 전송 본문 준비
     payload = b"expected"
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", payload))
+    model = _model_spec(("weights.pt", payload))
     # 승인 모델에 고정된 자산 명세의 시험 대역 주입
     monkeypatch.setattr(weights, 'manifestModel', lambda _key: model)
 
     # 실제 외부 실행을 대신할 시험 객체 정의
-    class TimedOutResponse(FakeResponse):
+    class TimeoutResponse(StubResponse):
 
         # 자료 읽음
         def read(self, _amount):
@@ -982,13 +982,13 @@ def test_download_timeout_cleans_partial_bytes_and_has_stable_error(monkeypatch,
     monkeypatch.setattr(
         weights,
         "_urlopen",
-        lambda *_args, **_kwargs: TimedOutResponse(payload, content_length=len(payload)),
+        lambda *_args, **_kwargs: TimeoutResponse(payload, content_length=len(payload)),
     )
 
     # 제한 시간 초과 발생 기대
     with pytest.raises(TimeoutError, match="OBSERVER_MODEL_DOWNLOAD_TIMEOUT"):
         # 승인 자산 다운로드 결과 실행
-        weights.download("role", tmp_path)
+        weights.modelCache("role", tmp_path)
 
     # 파일 존재 여부의 부재 또는 비활성 확인
     assert not (tmp_path / "weights.pt").exists()
@@ -996,16 +996,16 @@ def test_download_timeout_cleans_partial_bytes_and_has_stable_error(monkeypatch,
     assert not list(tmp_path.glob(".*.download-*"))
 
 # 다운로드 중단의 부분 바이트 정리와 공개 방지 확인
-def test_download_interruption_cleans_partial_bytes_and_does_not_publish(monkeypatch, tmp_path):
+def test_stream_signal(monkeypatch, tmp_path):
     # 전송 본문 준비
     payload = b"expected"
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", payload))
+    model = _model_spec(("weights.pt", payload))
     # 승인 모델에 고정된 자산 명세의 시험 대역 주입
     monkeypatch.setattr(weights, 'manifestModel', lambda _key: model)
 
     # 실제 외부 실행을 대신할 시험 객체 정의
-    class InterruptedResponse(FakeResponse):
+    class SignalResponse(StubResponse):
 
         # 자료 읽음
         def read(self, _amount):
@@ -1016,13 +1016,13 @@ def test_download_interruption_cleans_partial_bytes_and_does_not_publish(monkeyp
     monkeypatch.setattr(
         weights,
         "_urlopen",
-        lambda *_args, **_kwargs: InterruptedResponse(payload, content_length=len(payload)),
+        lambda *_args, **_kwargs: SignalResponse(payload, content_length=len(payload)),
     )
 
     # 지정한 예외 발생 기대
     with pytest.raises(KeyboardInterrupt):
         # 승인 자산 다운로드 결과 실행
-        weights.download("role", tmp_path)
+        weights.modelCache("role", tmp_path)
 
     # 파일 존재 여부의 부재 또는 비활성 확인
     assert not (tmp_path / "weights.pt").exists()
@@ -1030,11 +1030,11 @@ def test_download_interruption_cleans_partial_bytes_and_does_not_publish(monkeyp
     assert not list(tmp_path.glob(".*.download-*"))
 
 # 공개 전 늦은 파일 끝 도달 거부 확인
-def test_download_rejects_late_eof_before_publishing(monkeypatch, tmp_path):
+def test_late_eof(monkeypatch, tmp_path):
     # 전송 본문 준비
     payload = b"expected"
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", payload))
+    model = _model_spec(("weights.pt", payload))
     # 승인 모델에 고정된 자산 명세의 시험 대역 주입
     monkeypatch.setattr(weights, 'manifestModel', lambda _key: model)
     # 공개 전 늦은 파일 끝 도달 거부 의존성의 시험 대역 주입
@@ -1045,7 +1045,7 @@ def test_download_rejects_late_eof_before_publishing(monkeypatch, tmp_path):
     monkeypatch.setattr(weights.time, "monotonic", lambda: clock["now"])
 
     # 실제 외부 실행을 대신할 시험 객체 정의
-    class LateEOFResponse(FakeResponse):
+    class LateResponse(StubResponse):
 
         # 자료 읽음
         def read(self, amount):
@@ -1062,13 +1062,13 @@ def test_download_rejects_late_eof_before_publishing(monkeypatch, tmp_path):
     monkeypatch.setattr(
         weights,
         "_urlopen",
-        lambda *_args, **_kwargs: LateEOFResponse(payload, content_length=len(payload)),
+        lambda *_args, **_kwargs: LateResponse(payload, content_length=len(payload)),
     )
 
     # 제한 시간 초과 발생 기대
     with pytest.raises(TimeoutError, match="OBSERVER_MODEL_DOWNLOAD_TIMEOUT"):
         # 승인 자산 다운로드 결과 실행
-        weights.download("role", tmp_path)
+        weights.modelCache("role", tmp_path)
 
     # 파일 존재 여부의 부재 또는 비활성 확인
     assert not (tmp_path / "weights.pt").exists()
@@ -1076,16 +1076,16 @@ def test_download_rejects_late_eof_before_publishing(monkeypatch, tmp_path):
     assert not list(tmp_path.glob(".*.download-*"))
 
 # 청크 충전 대기 없는 가용 바이트 읽기 확인
-def test_download_reads_available_bytes_without_waiting_to_fill_chunk(monkeypatch, tmp_path):
+def test_chunk_reader(monkeypatch, tmp_path):
     # 전송 본문 준비
     payload = b"expected"
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", payload))
+    model = _model_spec(("weights.pt", payload))
     # 승인 모델에 고정된 자산 명세의 시험 대역 주입
     monkeypatch.setattr(weights, 'manifestModel', lambda _key: model)
 
     # 실제 외부 실행을 대신할 시험 객체 정의
-    class ReadOneResponse(FakeResponse):
+    class ChunkResponse(StubResponse):
 
         # 자료 읽음
         def read(self, _amount):
@@ -1101,11 +1101,11 @@ def test_download_reads_available_bytes_without_waiting_to_fill_chunk(monkeypatc
     monkeypatch.setattr(
         weights,
         "_urlopen",
-        lambda *_args, **_kwargs: ReadOneResponse(payload, content_length=len(payload)),
+        lambda *_args, **_kwargs: ChunkResponse(payload, content_length=len(payload)),
     )
 
     # 승인 자산 다운로드 결과 생성
-    provenance = weights.download("role", tmp_path)
+    provenance = weights.modelCache("role", tmp_path)
 
     # 저장한 가중치의 출처 해시가 원본 바이트 해시와 같은지 확인
     assert provenance["files"]["weights.pt"] == hashlib.sha256(
@@ -1114,36 +1114,36 @@ def test_download_reads_available_bytes_without_waiting_to_fill_chunk(monkeypatc
 
 # 동시 캐시 기록을 덮어쓰지 않는 배타적 공개 확인
 @pytest.mark.parametrize("competing", [b"downloaded", b"other writer"])
-def test_exclusive_publish_never_clobbers_a_concurrent_cache_writer(
+def test_link_race(
     monkeypatch, tmp_path, competing
 ):
     # 다운로드한 바이트 자료 준비
     downloaded = b"downloaded"
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", downloaded))
+    model = _model_spec(("weights.pt", downloaded))
     # 승인 모델에 고정된 자산 명세의 시험 대역 주입
     monkeypatch.setattr(weights, 'manifestModel', lambda _key: model)
     # 동시 캐시 기록을 덮어쓰지 않는 배타적 공개 의존성의 시험 대역 주입
     monkeypatch.setattr(
         weights,
         "_urlopen",
-        lambda *_args, **_kwargs: FakeResponse(downloaded, content_length=len(downloaded)),
+        lambda *_args, **_kwargs: StubResponse(downloaded, content_length=len(downloaded)),
     )
 
     # 동시 파일 공개 모사
-    def racing_link(_source, destination):
+    def link_race(_source, destination):
         # 시험 파일 경로에 시험 바이트 기록
         Path(destination).write_bytes(competing)
         # 동시 파일 공개 모사의 예외 상황 재현
         raise FileExistsError(destination)
 
     # 후보 연결 기록의 시험 대역 주입
-    monkeypatch.setattr(weights.os, "link", racing_link)
+    monkeypatch.setattr(weights.os, "link", link_race)
 
     # 경쟁하는 근접 관측의 비교 결과별 분기
     if competing == downloaded:
         # 승인 자산 다운로드 결과 생성
-        provenance = weights.download("role", tmp_path)
+        provenance = weights.modelCache("role", tmp_path)
         # 검증한 가중치의 출처 해시가 다운로드한 바이트와 일치하는지 확인
         assert provenance["files"]["weights.pt"] == hashlib.sha256(
             downloaded
@@ -1152,7 +1152,7 @@ def test_exclusive_publish_never_clobbers_a_concurrent_cache_writer(
         # 파일 해시 불일치 발생 기대
         with pytest.raises(ValueError, match="OBSERVER_MODEL_HASH_MISMATCH"):
             # 승인 자산 다운로드 결과 실행
-            weights.download("role", tmp_path)
+            weights.modelCache("role", tmp_path)
 
     # 파일의 원래 바이트 자료의 기대 자료 일치 확인
     assert (tmp_path / "weights.pt").read_bytes() == competing
@@ -1160,7 +1160,7 @@ def test_exclusive_publish_never_clobbers_a_concurrent_cache_writer(
     assert not list(tmp_path.glob(".*.download-*"))
 
 # 받은 바이트를 기록하고 정상 종료하는 자식 대역 생성
-def _child_writing(received: bytes):
+def _child_writer(received: bytes):
     # 자식 대역 실행
     def child(_key, _filename, descriptor, _timeout_seconds):
         # 받은 바이트를 넘겨받은 파일 핸들에 기록
@@ -1172,23 +1172,23 @@ def _child_writing(received: bytes):
     return child
 
 # 다른 기록자가 먼저 공개한 파일을 남기고 연결에 실패하는 대역 생성
-def _racing_link(competing: bytes):
+def _link_race(competing: bytes):
     # 동시 파일 공개 모사
-    def racing_link(_source, destination):
+    def link_race(_source, destination):
         # 경쟁 기록자의 바이트를 최종 경로에 기록
         Path(destination).write_bytes(competing)
         # 이미 존재하는 경로 오류 재현
         raise FileExistsError(destination)
 
     # 생성한 대역 반환
-    return racing_link
+    return link_race
 
 # 자식이 성공으로 끝나도 부모가 임시 파일을 승인 명세로 검증하고 공개하지 않는 것 확인
 @pytest.mark.parametrize(
     "received",
     [b"tampered-bytes", b"short", b"approved-bytes-with-extra-tail"],
 )
-def test_parent_validates_the_temporary_file_even_when_the_child_reports_success(
+def test_temp_validation(
     monkeypatch,
     tmp_path,
     received,
@@ -1196,21 +1196,21 @@ def test_parent_validates_the_temporary_file_even_when_the_child_reports_success
     # 승인된 바이트 자료 준비
     approved = b"approved-bytes"
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", approved))
+    model = _model_spec(("weights.pt", approved))
     # 승인 모델에 고정된 자산 명세의 시험 대역 주입
     monkeypatch.setattr(weights, 'manifestModel', lambda _key: model)
     # 승인과 다른 바이트를 기록하고 정상 종료하는 자식 대역 주입
     monkeypatch.setattr(
         weights,
-        'boundedDownload',
-        _child_writing(received),
+        'boundedStream',
+        _child_writer(received),
         raising=False,
     )
 
     # 모델 계약 오류 발생 기대
     with pytest.raises(ValueError) as caught:
         # 승인 자산 다운로드 실행
-        weights.download("role", tmp_path)
+        weights.modelCache("role", tmp_path)
 
     # 부모가 고정 사유로 불일치를 알렸는지 확인
     assert str(caught.value) in {
@@ -1223,16 +1223,16 @@ def test_parent_validates_the_temporary_file_even_when_the_child_reports_success
     assert not list(tmp_path.glob(".*.download-*"))
 
 # 자식이 실패해도 부모가 임시 파일 핸들을 닫는 것 확인
-def test_failed_child_never_leaks_the_temporary_file_descriptor(monkeypatch, tmp_path):
+def test_fault_descriptor(monkeypatch, tmp_path):
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", b"approved"))
+    model = _model_spec(("weights.pt", b"approved"))
     # 승인 모델에 고정된 자산 명세의 시험 대역 주입
     monkeypatch.setattr(weights, 'manifestModel', lambda _key: model)
     # 자식이 받은 파일 핸들의 빈 누적 공간 생성
     handles = []
 
     # 받은 핸들을 기록하고 일부만 쓴 채 실패하는 자식 대역 실행
-    def failing_child(_key, _filename, descriptor, _timeout_seconds):
+    def fault_child(_key, _filename, descriptor, _timeout_seconds):
         # 받은 파일 핸들 기록
         handles.append(descriptor)
         # 일부 바이트만 기록
@@ -1243,15 +1243,15 @@ def test_failed_child_never_leaks_the_temporary_file_descriptor(monkeypatch, tmp
     # 실패하는 자식 대역 주입
     monkeypatch.setattr(
         weights,
-        'boundedDownload',
-        failing_child,
+        'boundedStream',
+        fault_child,
         raising=False,
     )
 
     # 고정 실패 오류 발생 기대
     with pytest.raises(RuntimeError, match="OBSERVER_MODEL_DOWNLOAD_FAILED"):
         # 승인 자산 다운로드 실행
-        weights.download("role", tmp_path)
+        weights.modelCache("role", tmp_path)
 
     # 자식 대역이 핸들을 하나 받았는지 확인
     assert len(handles) == 1
@@ -1263,20 +1263,20 @@ def test_failed_child_never_leaks_the_temporary_file_descriptor(monkeypatch, tmp
     assert list(tmp_path.iterdir()) == []
 
 # 자식이 성공해도 부모가 임시 파일 핸들을 닫고 임시 파일만 정리하는 것 확인
-def test_successful_child_never_leaks_the_temporary_file_descriptor(monkeypatch, tmp_path):
+def test_success_descriptor(monkeypatch, tmp_path):
     # 승인된 바이트 자료 준비
     approved = b"approved-bytes"
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", approved))
+    model = _model_spec(("weights.pt", approved))
     # 승인 모델에 고정된 자산 명세의 시험 대역 주입
     monkeypatch.setattr(weights, 'manifestModel', lambda _key: model)
     # 자식이 받은 파일 핸들의 빈 누적 공간 생성
     handles = []
     # 승인 바이트를 기록하고 정상 종료하는 자식 대역 생성
-    writing = _child_writing(approved)
+    writing = _child_writer(approved)
 
     # 받은 핸들을 기록한 뒤 승인 바이트를 쓰는 자식 대역 실행
-    def recording_child(key, filename, descriptor, timeout_seconds):
+    def spy(key, filename, descriptor, timeout_seconds):
         # 받은 파일 핸들 기록
         handles.append(descriptor)
         # 승인 바이트 기록과 저장 장치 반영 위임
@@ -1285,13 +1285,13 @@ def test_successful_child_never_leaks_the_temporary_file_descriptor(monkeypatch,
     # 핸들을 기록하는 자식 대역 주입
     monkeypatch.setattr(
         weights,
-        'boundedDownload',
-        recording_child,
+        'boundedStream',
+        spy,
         raising=False,
     )
 
     # 승인 자산 다운로드 실행
-    weights.download("role", tmp_path)
+    weights.modelCache("role", tmp_path)
 
     # 자식 대역이 핸들을 하나 받았는지 확인
     assert len(handles) == 1
@@ -1303,7 +1303,7 @@ def test_successful_child_never_leaks_the_temporary_file_descriptor(monkeypatch,
     assert [item.name for item in tmp_path.iterdir()] == ["weights.pt"]
 
 # 저장소 하위 폴더를 가리키는 링크를 폴더 생성 전에 거부하고 저장소에 아무것도 만들지 않는 것 확인
-def test_cache_download_rejects_a_link_into_a_repository_subdirectory_before_creating_anything(
+def test_subdir_symlink(
     monkeypatch,
     tmp_path,
 ):
@@ -1318,13 +1318,13 @@ def test_cache_download_rejects_a_link_into_a_repository_subdirectory_before_cre
     # 링크 아래에 아직 없는 모델 폴더 경로 준비
     model_dir = alias / "not-created"
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", b"approved"))
+    model = _model_spec(("weights.pt", b"approved"))
     # 자식 호출 이력의 빈 누적 공간 생성
     calls = []
     # 호출을 기록만 하는 자식 대역 주입
     monkeypatch.setattr(
         weights,
-        'boundedDownload',
+        'boundedStream',
         lambda *args: calls.append(args),
         raising=False,
     )
@@ -1332,7 +1332,7 @@ def test_cache_download_rejects_a_link_into_a_repository_subdirectory_before_cre
     # 파일 경로 오류 발생 기대
     with pytest.raises(ValueError) as caught:
         # 승인 명세의 파일을 캐시 폴더에 채우는 동작 실행
-        weights.cacheDownload("role", model_dir, model["files"])
+        weights.cachedDirectory("role", model_dir, model["files"])
 
     # 저장소 내부 경로 사유의 기대 자료 일치 확인
     assert str(caught.value).startswith("OBSERVER_MODEL_PATH_IN_REPOSITORY: ")
@@ -1342,9 +1342,9 @@ def test_cache_download_rejects_a_link_into_a_repository_subdirectory_before_cre
     assert calls == []
 
 # 끊어진 심볼릭 링크를 내려받기 없이 누락으로 거부하고 그대로 두는 것 확인
-def test_cache_download_rejects_a_dangling_symlink_without_downloading(monkeypatch, tmp_path):
+def test_orphan_symlink(monkeypatch, tmp_path):
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", b"approved"))
+    model = _model_spec(("weights.pt", b"approved"))
     # 존재하지 않는 대상을 가리키는 링크 경로 준비
     link = tmp_path / "weights.pt"
     # 끊어진 심볼릭 링크 생성
@@ -1354,7 +1354,7 @@ def test_cache_download_rejects_a_dangling_symlink_without_downloading(monkeypat
     # 호출을 기록만 하는 자식 대역 주입
     monkeypatch.setattr(
         weights,
-        'boundedDownload',
+        'boundedStream',
         lambda *args: calls.append(args),
         raising=False,
     )
@@ -1362,7 +1362,7 @@ def test_cache_download_rejects_a_dangling_symlink_without_downloading(monkeypat
     # 파일 누락 오류 발생 기대
     with pytest.raises(FileNotFoundError) as caught:
         # 승인 명세의 파일을 캐시 폴더에 채우는 동작 실행
-        weights.cacheDownload("role", tmp_path, model["files"])
+        weights.cachedDirectory("role", tmp_path, model["files"])
 
     # 고정 사유의 기대 자료 일치 확인
     assert str(caught.value) == "OBSERVER_MODEL_FILE_MISSING: weights.pt"
@@ -1376,20 +1376,20 @@ def test_cache_download_rejects_a_dangling_symlink_without_downloading(monkeypat
     assert not list(tmp_path.glob(".*.download-*"))
 
 # 저장소 안쪽 경로를 임시 파일 생성과 내려받기 전에 거부하는 것 확인
-def test_entry_download_rejects_a_repository_path_before_creating_a_temporary_file(
+def test_entry_repo(
     monkeypatch,
     tmp_path,
 ):
     # 저장소 표식 폴더 생성
     (tmp_path / "repository" / ".git").mkdir(parents=True)
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", b"approved"))
+    model = _model_spec(("weights.pt", b"approved"))
     # 자식 호출 이력의 빈 누적 공간 생성
     calls = []
     # 호출을 기록만 하는 자식 대역 주입
     monkeypatch.setattr(
         weights,
-        'boundedDownload',
+        'boundedStream',
         lambda *args: calls.append(args),
         raising=False,
     )
@@ -1397,7 +1397,7 @@ def test_entry_download_rejects_a_repository_path_before_creating_a_temporary_fi
     # 파일 경로 오류 발생 기대
     with pytest.raises(ValueError) as caught:
         # 저장소 안쪽 경로로 자산 항목 내려받기 실행
-        weights.entryDownload(tmp_path / "repository" / "weights.pt", "role", model["files"][0])
+        weights.cachedEntry(tmp_path / "repository" / "weights.pt", "role", model["files"][0])
 
     # 저장소 내부 경로 사유의 기대 자료 일치 확인
     assert str(caught.value).startswith("OBSERVER_MODEL_PATH_IN_REPOSITORY: ")
@@ -1407,28 +1407,28 @@ def test_entry_download_rejects_a_repository_path_before_creating_a_temporary_fi
     assert [item.name for item in (tmp_path / "repository").iterdir()] == [".git"]
 
 # 동시 기록자가 먼저 공개한 파일이 승인 내용이면 그대로 받아들이는 것 확인
-def test_entry_download_accepts_a_file_a_concurrent_writer_published_with_the_approved_content(
+def test_entry_race(
     monkeypatch,
     tmp_path,
 ):
     # 승인된 바이트 자료 준비
     approved = b"approved-bytes"
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", approved))
+    model = _model_spec(("weights.pt", approved))
     # 최종 경로 준비
     destination = tmp_path / "weights.pt"
     # 승인 바이트를 기록하고 정상 종료하는 자식 대역 주입
     monkeypatch.setattr(
         weights,
-        'boundedDownload',
-        _child_writing(approved),
+        'boundedStream',
+        _child_writer(approved),
         raising=False,
     )
     # 승인 바이트를 먼저 공개한 동시 기록자 대역 주입
-    monkeypatch.setattr(weights.os, "link", _racing_link(approved))
+    monkeypatch.setattr(weights.os, "link", _link_race(approved))
 
     # 승인 명세 항목 내려받기 실행
-    weights.entryDownload(destination, "role", model["files"][0])
+    weights.cachedEntry(destination, "role", model["files"][0])
 
     # 먼저 공개된 파일의 기대 자료 일치 확인
     assert destination.read_bytes() == approved
@@ -1436,7 +1436,7 @@ def test_entry_download_accepts_a_file_a_concurrent_writer_published_with_the_ap
     assert not list(tmp_path.glob(".*.download-*"))
 
 # 동시 기록자가 먼저 공개한 파일이 다른 내용이면 덮어쓰지 않고 거부하는 것 확인
-def test_entry_download_rejects_a_file_a_concurrent_writer_published_with_other_content(
+def test_entry_conflict(
     monkeypatch,
     tmp_path,
 ):
@@ -1445,23 +1445,23 @@ def test_entry_download_rejects_a_file_a_concurrent_writer_published_with_other_
     # 다른 기록자가 공개한 바이트 자료 준비
     other = b"other writer!!"
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", approved))
+    model = _model_spec(("weights.pt", approved))
     # 최종 경로 준비
     destination = tmp_path / "weights.pt"
     # 승인 바이트를 기록하고 정상 종료하는 자식 대역 주입
     monkeypatch.setattr(
         weights,
-        'boundedDownload',
-        _child_writing(approved),
+        'boundedStream',
+        _child_writer(approved),
         raising=False,
     )
     # 다른 바이트를 먼저 공개한 동시 기록자 대역 주입
-    monkeypatch.setattr(weights.os, "link", _racing_link(other))
+    monkeypatch.setattr(weights.os, "link", _link_race(other))
 
     # 파일 해시 불일치 발생 기대
     with pytest.raises(ValueError) as caught:
         # 승인 명세 항목 내려받기 실행
-        weights.entryDownload(destination, "role", model["files"][0])
+        weights.cachedEntry(destination, "role", model["files"][0])
 
     # 고정 사유의 기대 자료 일치 확인
     assert str(caught.value) == "OBSERVER_MODEL_HASH_MISMATCH: weights.pt"
@@ -1471,28 +1471,28 @@ def test_entry_download_rejects_a_file_a_concurrent_writer_published_with_other_
     assert not list(tmp_path.glob(".*.download-*"))
 
 # 임시 파일 검증 뒤 저장소 표식이 나타나면 공개하지 않고 거부하는 것 확인
-def test_entry_download_rechecks_the_repository_boundary_right_before_publishing(
+def test_entry_boundary(
     monkeypatch,
     tmp_path,
 ):
     # 승인된 바이트 자료 준비
     approved = b"approved-bytes"
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", approved))
+    model = _model_spec(("weights.pt", approved))
     # 최종 경로 준비
     destination = tmp_path / "weights.pt"
     # 승인 바이트를 기록하고 정상 종료하는 자식 대역 주입
     monkeypatch.setattr(
         weights,
-        'boundedDownload',
-        _child_writing(approved),
+        'boundedStream',
+        _child_writer(approved),
         raising=False,
     )
     # 원래 항목 검증 함수 저장
     original = weights.entryValidation
 
     # 임시 파일 검증을 마친 직후 저장소 표식을 만드는 검증 대역 실행
-    def validate_then_mark(path, entry, model_key):
+    def marker_hook(path, entry, model_key):
         # 원래 항목 검증 실행
         original(path, entry, model_key)
         # 임시 파일 검증인지 확인
@@ -1501,12 +1501,12 @@ def test_entry_download_rechecks_the_repository_boundary_right_before_publishing
             (tmp_path / ".git").mkdir()
 
     # 항목 검증 대역 주입
-    monkeypatch.setattr(weights, 'entryValidation', validate_then_mark)
+    monkeypatch.setattr(weights, 'entryValidation', marker_hook)
 
     # 파일 경로 오류 발생 기대
     with pytest.raises(ValueError) as caught:
         # 승인 명세 항목 내려받기 실행
-        weights.entryDownload(destination, "role", model["files"][0])
+        weights.cachedEntry(destination, "role", model["files"][0])
 
     # 저장소 내부 경로 사유의 기대 자료 일치 확인
     assert str(caught.value).startswith("OBSERVER_MODEL_PATH_IN_REPOSITORY: ")
@@ -1516,40 +1516,40 @@ def test_entry_download_rechecks_the_repository_boundary_right_before_publishing
     assert not list(tmp_path.glob(".*.download-*"))
 
 # 연결은 성공했으나 공개된 내용이 승인과 다르면 성공으로 알리지 않는 것 확인
-def test_entry_download_rejects_a_published_file_that_no_longer_matches_the_approved_content(
+def test_entry_hash(
     monkeypatch,
     tmp_path,
 ):
     # 승인된 바이트 자료 준비
     approved = b"approved-bytes"
     # 고정 시험 모델 생성
-    model = _test_model(("weights.pt", approved))
+    model = _model_spec(("weights.pt", approved))
     # 최종 경로 준비
     destination = tmp_path / "weights.pt"
     # 승인 바이트를 기록하고 정상 종료하는 자식 대역 주입
     monkeypatch.setattr(
         weights,
-        'boundedDownload',
-        _child_writing(approved),
+        'boundedStream',
+        _child_writer(approved),
         raising=False,
     )
     # 원래 연결 함수 저장
     original = weights.os.link
 
     # 연결 직후 같은 파일 실체를 변조하는 연결 대역 실행
-    def tampering_link(source, target):
+    def mutation_hook(source, target):
         # 원래 연결 실행
         original(source, target)
         # 연결된 파일 실체에 다른 바이트 기록
         Path(target).write_bytes(b"tampered-bytes")
 
     # 연결 대역 주입
-    monkeypatch.setattr(weights.os, "link", tampering_link)
+    monkeypatch.setattr(weights.os, "link", mutation_hook)
 
     # 파일 해시 불일치 발생 기대
     with pytest.raises(ValueError) as caught:
         # 승인 명세 항목 내려받기 실행
-        weights.entryDownload(destination, "role", model["files"][0])
+        weights.cachedEntry(destination, "role", model["files"][0])
 
     # 고정 사유의 기대 자료 일치 확인
     assert str(caught.value) == "OBSERVER_MODEL_HASH_MISMATCH: weights.pt"
@@ -1558,7 +1558,7 @@ def test_entry_download_rejects_a_published_file_that_no_longer_matches_the_appr
 
 # 선택한 모델만 준비하는 가져오기 명령 확인
 @pytest.mark.parametrize("model_key", ["role", "pose"])
-def test_fetch_cli_prepares_only_the_selected_model(monkeypatch, tmp_path, capsys, model_key):
+def test_cli_single(monkeypatch, tmp_path, capsys, model_key):
     # 호출 이력의 빈 누적 공간 생성
     calls = []
     # 작업 폴더의 시험 대역 주입
@@ -1569,14 +1569,14 @@ def test_fetch_cli_prepares_only_the_selected_model(monkeypatch, tmp_path, capsy
     )
 
     # 모의 다운로드 실행
-    def fake_download(key, directory):
+    def cache_spy(key, directory):
         # 호출 이력에 현재 관측 추가
         calls.append((key, directory))
         # 모의 다운로드 결과 반환
         return {"model_key": key, "revision": f"{key}-revision"}
 
     # 승인 자산 다운로드 결과의 시험 대역 주입
-    monkeypatch.setattr(observercache, 'download', fake_download)
+    monkeypatch.setattr(observercache, 'modelCache', cache_spy)
 
     # 명령줄 진입점 실행 결과 값이 0인지 확인
     assert observercache.main([model_key]) == 0
@@ -1593,7 +1593,7 @@ def test_fetch_cli_prepares_only_the_selected_model(monkeypatch, tmp_path, capsy
     }
 
 # 승인된 두 모델을 기본 준비하는 가져오기 명령 확인
-def test_fetch_cli_defaults_to_preparing_both_approved_models(monkeypatch, tmp_path, capsys):
+def test_cli_default(monkeypatch, tmp_path, capsys):
     # 호출 이력의 빈 누적 공간 생성
     calls = []
     # 작업 폴더의 시험 대역 주입
@@ -1604,14 +1604,14 @@ def test_fetch_cli_defaults_to_preparing_both_approved_models(monkeypatch, tmp_p
     )
 
     # 모의 다운로드 실행
-    def fake_download(key, directory):
+    def cache_spy(key, directory):
         # 호출 이력에 현재 관측 추가
         calls.append((key, directory))
         # 모의 다운로드 결과 반환
         return {"model_key": key}
 
     # 승인 자산 다운로드 결과의 시험 대역 주입
-    monkeypatch.setattr(observercache, 'download', fake_download)
+    monkeypatch.setattr(observercache, 'modelCache', cache_spy)
 
     # 명령줄 진입점 실행 결과 값이 0인지 확인
     assert observercache.main([]) == 0
@@ -1629,7 +1629,7 @@ def test_fetch_cli_defaults_to_preparing_both_approved_models(monkeypatch, tmp_p
     }
 
 # 미승인 모델 선택의 가져오기 명령 거부 확인
-def test_fetch_cli_rejects_unapproved_model_selector():
+def test_cli_error():
     # 지정한 예외 발생 기대
     with pytest.raises(SystemExit) as failure:
         # 명령줄 진입점 실행 결과 실행

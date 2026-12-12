@@ -58,7 +58,7 @@ function numbers(path: string): string[] {
     // 허용 밖 숫자 문자 위치 목록 정의
     const found: string[] = [];
     // 구문 노드별 숫자 문자 검사
-    const visit = (node: ts.Node): void => {
+    const visitor = (node: ts.Node): void => {
         // 0과 1 외 숫자 문자 확인
         if (ts.isNumericLiteral(node) && !["0", "1"].includes(node.getText(source))) {
             // 숫자 문자의 줄 번호 생성
@@ -67,54 +67,54 @@ function numbers(path: string): string[] {
             found.push(`${relative(REPO, path)}:${line} ${node.getText(source)}`);
         }
         // 하위 노드 방문
-        ts.forEachChild(node, visit);
+        ts.forEachChild(node, visitor);
     };
     // 파일 전체 방문
-    visit(source);
+    visitor(source);
     // 허용 밖 숫자 문자 위치 반환
     return found;
 }
 
 describe("agent diagnostic path scope", () => {
-    it("keeps the misjudgment word out of the agent paths", () => {
+    it("absent misjudgment term in agent paths", () => {
         // 검사 대상 파일 목록 생성
         const paths = SCOPE.flatMap((path) => files(path));
         // 오심 단어 위치 없음 확인
         expect(hits(paths, /오심/)).toEqual([]);
     });
 
-    it("keeps randomness and clocks and network calls out of the agent folder", () => {
+    it("pure deterministic agent folder", () => {
         // 에이전트 폴더 TS 파일 목록 생성
         const sources = files(AGENT).filter((path) => path.endsWith(".ts"));
         // 난수와 현재 시각과 네트워크 호출 위치 없음 확인
         expect(hits(sources, /Math\.random|Date\.now|new Date\(|fetch\(/)).toEqual([]);
     });
 
-    it("has no diagnostic-only marker in the web source", () => {
+    it("absent diagnostic-only marker in web src", () => {
         // 웹 원본 파일 목록 생성
         const sources = files(join(REPO, "apps/web/src"));
         // 진단 전용 표시 위치 없음 확인
         expect(hits(sources, /diagnostic-only/)).toEqual([]);
     });
 
-    it("has no quote-bounded VERIFIED in the agent folder", () => {
+    it("absent VERIFIED literal in agent folder", () => {
         // 따옴표 경계 검증 완료 문자열 위치 없음 확인
         expect(hits(files(AGENT), /["'`]VERIFIED["'`]/)).toEqual([]);
     });
 
-    it("does not reference incidentPublic in the agent folder", () => {
+    it("absent incidentPublic in agent folder", () => {
         // 공개 변환 참조 위치 없음 확인
         expect(hits(files(AGENT), /incidentPublic/)).toEqual([]);
     });
 
-    it("allows only 0 and 1 as numeric literals in the six skill files", () => {
+    it("skill files 0 1 literals only", () => {
         // 존재하는 기술 파일 목록 생성
         const skills = SKILLS.filter((path) => existsSync(path));
         // 허용 밖 숫자 문자 위치 없음 확인
         expect(skills.flatMap((path) => numbers(path))).toEqual([]);
     });
 
-    it("includes the agent folder in the edition check", () => {
+    it("agent folder edition script coverage", () => {
         // 에이전트 폴더 존재 확인
         expect(existsSync(AGENT) && statSync(AGENT).isDirectory()).toBe(true);
         // 판본 검사 실행 결과 생성
@@ -128,14 +128,14 @@ describe("agent diagnostic path scope", () => {
         expect(run.stdout).toContain("apps/web/src/application/use-cases/agent");
     });
 
-    it("keeps the agent folder out of the application public index", () => {
+    it("agent folder public index exclusion", () => {
         // 응용 계층 공개 목록 경로 정의
         const index = join(REPO, "apps/web/src/application/index.ts");
         // 공개 목록의 에이전트 폴더 참조 줄 없음 확인
         expect(hits([index], /use-cases\/agent/)).toEqual([]);
     });
 
-    it("keeps exactly one factKey line in the label README", () => {
+    it("single factKey line in label README", () => {
         // 라벨 README 줄 목록 읽음
         const lines = readFileSync(join(REPO, "datasets/labeled-cases/README.md"), "utf8")
             .split("\n");

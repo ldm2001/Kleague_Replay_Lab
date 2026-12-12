@@ -15,7 +15,7 @@ const ARTIFACT = "b".repeat(64);
 const EVIDENCE = "c".repeat(64);
 
 // 표본 처리는 완료됐지만 접촉과 심판 판단은 미검증인 인식 입력 생성
-const run = (): PerceptionRun => ({
+const perception = (): PerceptionRun => ({
     schemaVersion: "perception-run-v1",
     sourceSha256: SOURCE,
     // 예정된 표본 처리 완료 표시이며 파울 판정 완료와 별개
@@ -99,7 +99,7 @@ const context = (): PerceptionAdmissionContext => ({
     serverVerified: true,
     pipelineVersion: "video-local-observers-v1",
     sourceSha256: SOURCE,
-    artifact: { objectKey: run().artifact.objectKey, contentSha256: ARTIFACT, sizeBytes: 1_024 },
+    artifact: { objectKey: perception().artifact.objectKey, contentSha256: ARTIFACT, sizeBytes: 1_024 },
     // 후보별 근거 위치와 내용 해시를 대조할 참조 목록 구성
     references: [{ evidenceIndex: 0, candidateIndex: 1, startMs: 1_000, endMs: 1_000,
         declaredContentSha256: EVIDENCE, verifiedContentSha256: EVIDENCE }],
@@ -109,7 +109,7 @@ const context = (): PerceptionAdmissionContext => ({
 });
 
 describe("perception admission", () => {
-    it("keeps a truncated-away audio cue method unverified", () => {
+    it("truncated audio cue unverified method", () => {
         // 음향 단서가 포함된 시청각 인식 자료 준비
         const value = avPerceptionPayload().perception as any;
         // 요약에서 빠진 음향 단서 상황을 만들도록 단서 목록 비움
@@ -128,11 +128,11 @@ describe("perception admission", () => {
             }).reasons
         ).toContain("AUDIO_CUE_METHOD_NOT_VERIFIED");
     });
-    it("keeps pinned and storage-verified observations private while recognition methods are closed", () => {
+    it("closed recognition methods privacy", () => {
         // 운영 인식 방법 중 승인 완료 상태가 없음 확인
         expect(Object.values(perceptionRecognitionMethods)).not.toContain("VERIFIED");
         // 저장 무결성 확인만으로 규정 사실 채택이 가능한지 평가
-        const result = perceptionAdmission(run(), context());
+        const result = perceptionAdmission(perception(), context());
         // 결과가 규정 입력 채택 거부 상태로 유지됨 확인
         expect(result.status).toBe("NOT_ADMITTED");
         // 역할 인식 방법 미검증 및 심판 신호 인식 방법 미검증 및 접촉 인식 방법 미검증 및 파울 인식 방법 미검증 및 원심 인식 방법 미검증 및 재개 인식 방법 미검증 조건을 포함한 기대 결과 일치 확인
@@ -152,20 +152,20 @@ describe("perception admission", () => {
         expect(JSON.stringify(result)).not.toContain("NO_FOUL");
     });
 
-    it("revokes admission evidence when any incident reference is removed or changed", () => {
+    it("changed reference admission revocation", () => {
         // 근거 참조 누락을 시험할 서버 맥락 준비
         const missing = context() as any;
         // 누락 참조목록을 0개 항목 목록 값으로 설정
         missing.references = [];
         // 첫 근거 참조 누락 사유가 결과에 포함됨 확인
-        expect(perceptionAdmission(run(), missing).reasons).toContain("REFERENCE_MISSING:0");
+        expect(perceptionAdmission(perception(), missing).reasons).toContain("REFERENCE_MISSING:0");
 
         // 다른 후보에 연결된 근거를 시험할 서버 맥락 준비
         const wrongCandidate = context() as any;
         // 후보 참조목록 중 선택 항목 후보 순번을 2 값으로 설정
         wrongCandidate.references[0]!.candidateIndex = 2;
         // 첫 근거 참조의 후보 불일치 사유가 결과에 포함됨 확인
-        expect(perceptionAdmission(run(), wrongCandidate).reasons).toContain(
+        expect(perceptionAdmission(perception(), wrongCandidate).reasons).toContain(
             "REFERENCE_CANDIDATE_MISMATCH:0"
         );
 
@@ -174,12 +174,12 @@ describe("perception admission", () => {
         // 해시 참조목록 중 선택 항목 검증완료 내용 해시를 지정 문자열 반복문자열 결과 값으로 설정
         wrongHash.references[0]!.verifiedContentSha256 = "d".repeat(64);
         // 첫 근거 참조의 해시 미검증 값이 결과에 포함됨 확인
-        expect(perceptionAdmission(run(), wrongHash).reasons).toContain(
+        expect(perceptionAdmission(perception(), wrongHash).reasons).toContain(
             "REFERENCE_HASH_UNVERIFIED:0"
         );
     });
 
-    it("rejects cross-cut references without demanding a clip cover the whole incident", () => {
+    it("cross-cut reference rejection", () => {
         // 사건 시간 밖에 위치한 근거를 시험할 맥락 준비
         const crossCut = context() as any;
         // 시험자료 참조목록 중 선택 항목 시작시각을 1_500 값으로 설정
@@ -187,7 +187,7 @@ describe("perception admission", () => {
         // 시험자료 참조목록 중 선택 항목 종료시각을 1_600 값으로 설정
         crossCut.references[0]!.endMs = 1_600;
         // 첫 사건을 뒷받침하는 근거 시간 범위 부족 사유가 결과에 포함됨 확인
-        expect(perceptionAdmission(run(), crossCut).reasons).toContain(
+        expect(perceptionAdmission(perception(), crossCut).reasons).toContain(
             "REFERENCE_COVERAGE_INSUFFICIENT:incident-1"
         );
 
@@ -198,14 +198,14 @@ describe("perception admission", () => {
         // 시험자료 참조목록 중 선택 항목 종료시각을 800 값으로 설정
         oneFrame.references[0]!.endMs = 800;
         // 첫 사건을 뒷받침하는 근거 시간 범위 부족 사유가 결과에 포함되지 않음 확인
-        expect(perceptionAdmission(run(), oneFrame).reasons).not.toContain(
+        expect(perceptionAdmission(perception(), oneFrame).reasons).not.toContain(
             "REFERENCE_COVERAGE_INSUFFICIENT:incident-1"
         );
     });
 
-    it("records partial, truncated, unknown, source, object, pin and edition gates as concrete reasons", () => {
+    it("concrete admission gate reasons", () => {
         // 여러 채택 전제조건의 동시 실패를 시험할 인식 자료 준비
-        const value = run() as any;
+        const value = perception() as any;
         // 표본 처리가 일부만 완료된 상태 설정
         value.processingStatus = "PARTIAL";
         // 전체 관측이 남지 않은 잘린 요약 상태 설정

@@ -183,13 +183,13 @@ def inspection(
                     # 추적 시작 시각에 경과 시간 측정용 현재 시각 저장
                     tracking_started = time.perf_counter()
                     # 관측된에 갱신 처리 결과 저장
-                    observed = associator.update(detections, frame.timestamp_ms, context_id)
+                    observed = associator.tracks(detections, frame.timestamp_ms, context_id)
                     # 연결 초에 경과 시간 측정용 현재 시각 및 추적 시작 시각의 차이를 더해 누적
                     association_seconds += time.perf_counter() - tracking_started
                     # 연결된에 1을 더해 누적
                     associated += 1
                     # 보고서에 프레임 추가
-                    report.append(frame, observed, context_id, inference_elapsed)
+                    report.entry(frame, observed, context_id, inference_elapsed)
                     # 진행 알림이 있는지 확인
                     if progress is not None:
                         # 진행 알림에 필요한 입력을 전달해 처리
@@ -203,14 +203,14 @@ def inspection(
         # 발생한 예외를 받아 원인 보존과 후속 처리 수행
         except Exception as error:
             # 마감 처리 결과 반환
-            return report.finish(
+            return report.completion(
                 "FAILED",
-                video=reader.as_record(),
+                video=reader.record(),
                 timings=timings(),
                 failure_reason=failureReason(error),
             )
         # 마감 처리 결과 반환
-        return report.finish("COMPLETE", video=reader.as_record(), timings=timings())
+        return report.completion("COMPLETE", video=reader.record(), timings=timings())
 
 # 명령행 인자 검증과 진단·영상 작업 실행
 def main() -> int:

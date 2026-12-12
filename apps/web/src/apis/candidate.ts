@@ -12,7 +12,7 @@ import { token } from "./cookie";
 // 규정 평가 요청 처리 의존 기능 계약 정의
 export type EvaluationApiDependencies = Readonly<{
     // 접근 토큰에서 세션 기록을 찾는 기능
-    resolve: (token: string) => Promise<SessionRecord | null>;
+    lookup: (token: string) => Promise<SessionRecord | null>;
     // 확인된 출처와 판본을 보존하는 규정 사실 자료
     facts: (input: FactInput) => Promise<FactResult>;
     // 사실과 규정을 대조하는 판단 처리
@@ -133,7 +133,7 @@ export const facts = async (
     dependencies: EvaluationApiDependencies,
 ): Promise<Response> => {
     // 세션 쿠키로 익명 세션 조회
-    const session = await dependencies.resolve(token(request) ?? "");
+    const session = await dependencies.lookup(token(request) ?? "");
     // 세션이 없으면 사실 저장 차단
     if (!session) return json({ kind: "UNAUTHORIZED" }, 401);
     // 사실 요청 본문 조회
@@ -163,7 +163,7 @@ export const decision = async (
     dependencies: EvaluationApiDependencies,
 ): Promise<Response> => {
     // 세션 쿠키로 익명 세션 조회
-    const session = await dependencies.resolve(token(request) ?? "");
+    const session = await dependencies.lookup(token(request) ?? "");
     // 세션이 없으면 판정 저장 차단
     if (!session) return json({ kind: "UNAUTHORIZED" }, 401);
     // 판정 계산 유스케이스 호출

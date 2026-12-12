@@ -195,7 +195,7 @@ const logged = (text = "") => {
 };
 
 // 같은 식별 번호의 파일 내용을 바꿈
-const swap = (box: ReturnType<typeof fake>, path: string, text: string) => {
+const fileContent = (box: ReturnType<typeof fake>, path: string, text: string) => {
     // 내용을 바꿀 기존 파일
     const file = box.files.get(path);
     if (!file) throw new Error("missing");
@@ -224,15 +224,15 @@ const GONE = "2026-11-12 09:00:00 ALERT service validate 기록 있음 · 그룹
 const glance = (box: ReturnType<typeof fake>, ...values: string[]) =>
     round(box, ...values.flatMap((value) => ["--service", value]), "--grace", "95").lines;
 
-describe("watch script entry and query", () => {
-    it("builds the lease query around the host time", () => {
+describe("watch script entry query", () => {
+    it("host-time lease query", () => {
         // 호스트 시각을 두 비교 자리에 넣은 조회문 확인
         expect(query("2026-11-12T00:00:00.000Z")).toBe(LEASE);
         // 초 단위 시각 허용 확인
         expect(query("2000-01-01T00:00:00Z")).toContain("lease_until <= '2000-01-01T00:00:00Z'::timestamptz");
     });
 
-    it("refuses a host time that is not a UTC instant", () => {
+    it("non-UTC host time refusal", () => {
         // 현지 시각 형식 거부 확인
         expect(() => query("2026-11-12 09:00:00")).toThrow();
         // 조회문을 끊는 문자가 든 값 거부 확인
@@ -241,14 +241,14 @@ describe("watch script entry and query", () => {
         expect(() => query("")).toThrow();
     });
 
-    it("treats a missing script path as an import", () => {
+    it("missing script path import mode", () => {
         // 실행 경로가 없는 경우 확인
         expect(entry("file:///nowhere/watch.mjs", undefined)).toBe(false);
         // 실제 경로를 찾을 수 없는 경우 확인
         expect(entry("file:///nowhere/watch.mjs", "/nowhere/watch.mjs")).toBe(false);
     });
 
-    it("does not run a check when imported", () => {
+    it("import-only idle entry", () => {
         // 가져오기만 하는 별도 프로세스 실행
         const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
 import { watch } from './scripts/watch.mjs';
@@ -260,7 +260,7 @@ console.log(typeof watch);
         expect(result.stdout).toBe("function\n");
     });
 
-    it("parses arguments when run directly", () => {
+    it("direct entry CLI args", () => {
         // 알 수 없는 인자를 준 직접 실행
         const result = spawnSync(process.execPath, ["scripts/watch.mjs", "--bogus"], { encoding: "utf8" });
 
@@ -269,7 +269,7 @@ console.log(typeof watch);
         expect(result.stdout).toBe("");
     });
 
-    it("parses arguments when run through a linked path", () => {
+    it("symlink entry CLI args", () => {
         // 링크를 둘 임시 폴더
         const folder = mkdtempSync(join(tmpdir(), "watch-link-"));
         try {
@@ -319,7 +319,7 @@ describe("watch script arguments", () => {
         ["a repeated log", [...BASE, "--log", "web=/a.log", "--log", "web=/b.log", "--service", "web=1:1:1:5", "--grace", "95"]],
         ["a report mixed with a check flag", ["--report", ...BASE, "--silent"]],
         ["a report mixed with a container", ["--report", ...BASE, "--container", "a"]]
-    ])("rejects %s as a usage error", (_name, argv) => {
+    ])("usage error %s", (_name, argv) => {
         // 가짜 실행 환경
         const box = fake();
 
@@ -331,7 +331,7 @@ describe("watch script arguments", () => {
         expect(box.order).toEqual([]);
     });
 
-    it("accepts every documented argument together", () => {
+    it("full documented arguments", () => {
         // 가짜 실행 환경
         const box = fake();
         // 문서의 호출 형식에 있는 모든 인자
@@ -359,7 +359,7 @@ describe("watch script arguments", () => {
 });
 
 describe("watch script state file", () => {
-    it("starts fresh with a note when no state file exists", () => {
+    it("missing state file fresh note", () => {
         // 가짜 실행 환경
         const box = fake();
         // 첫 회차
@@ -375,7 +375,7 @@ describe("watch script state file", () => {
         expect(box.order).toEqual(["print", "save"]);
     });
 
-    it("stays silent once the saved state is read back", () => {
+    it("persisted state silent reload", () => {
         // 가짜 실행 환경
         const box = fake();
         round(box);
@@ -388,7 +388,7 @@ describe("watch script state file", () => {
         ["broken text", "{ broken"],
         ["a missing field", JSON.stringify({ version: 1 })],
         ["a field of the wrong kind", JSON.stringify({ version: 1, checkedAt: null, quiet: false, signals: 5 })]
-    ])("starts fresh with a note when the state file holds %s", (_name, text) => {
+    ])("corrupt state file %s fresh note", (_name, text) => {
         // 읽을 수 없는 상태 파일을 둔 가짜 실행 환경
         const box = fake();
         box.put(STATE, text);
@@ -398,7 +398,7 @@ describe("watch script state file", () => {
         expect(round(box).lines).toEqual([]);
     });
 
-    it("starts fresh with a note when the state version differs", () => {
+    it("mismatched state version fresh note", () => {
         // 다른 판 번호의 상태 파일을 둔 가짜 실행 환경
         const box = fake();
         round(box);
@@ -409,7 +409,7 @@ describe("watch script state file", () => {
         expect(box.saved().version).toBe(1);
     });
 
-    it("reports no record and writes nothing when no state file exists", () => {
+    it("missing state file status output", () => {
         // 가짜 실행 환경
         const box = fake();
 
@@ -422,7 +422,7 @@ describe("watch script state file", () => {
         expect(box.calls).toEqual([]);
     });
 
-    it("reports no record when the state file cannot be used", () => {
+    it("unusable state file status output", () => {
         // 다른 판 번호의 상태 파일과 표시 파일을 둔 가짜 실행 환경
         const box = fake();
         box.put(STATE, JSON.stringify({ version: 0 }));
@@ -437,7 +437,7 @@ describe("watch script state file", () => {
 });
 
 describe("watch script container signal", () => {
-    it("inspects each container once with a fixed argument list and a ten second limit", () => {
+    it("single container inspect 10s limit", () => {
         // 정상 컨테이너 둘을 둔 가짜 실행 환경
         const box = fake();
         docker(box, { "rlprobe-a": shown("running", "healthy", 0), "rlprobe-b": shown("running", "-", 0, SECOND) });
@@ -462,7 +462,7 @@ describe("watch script container signal", () => {
         ["running", "starting", null],
         ["running", "healthy", null],
         ["running", "-", null]
-    ])("judges Status %s with Health %s after a normal check", (status, health, text) => {
+    ])("container status %s health %s", (status, health, text) => {
         // 정상으로 한 번 점검한 가짜 실행 환경
         const box = fake();
         const table = docker(box, { "rlprobe-a": shown("running", "healthy", 0) });
@@ -475,7 +475,7 @@ describe("watch script container signal", () => {
         );
     });
 
-    it("alerts once while a problem lasts and recovers once", () => {
+    it("single container alert recovery", () => {
         // 정지한 컨테이너를 둔 가짜 실행 환경
         const box = fake();
         const table = docker(box, { "rlprobe-a": shown("running", "healthy", 0) });
@@ -496,7 +496,7 @@ describe("watch script container signal", () => {
         expect(round(box, "--container", "rlprobe-a").lines).toEqual([]);
     });
 
-    it("keeps the alert while a restarted container is still starting", () => {
+    it("restarting container sustained alert", () => {
         // 정지 뒤 다시 시작한 컨테이너를 둔 가짜 실행 환경
         const box = fake();
         const table = docker(box, { "rlprobe-a": shown("exited", "unhealthy", 0) });
@@ -528,7 +528,7 @@ describe("watch script container signal", () => {
         ["a short Id", shown("running", "healthy", 0, "1a2b"), "형식 불일치"],
         ["a creation time that is not a UTC instant", shown("running", "healthy", 0, FIRST, "yesterday"), "형식 불일치"],
         ["a RestartCount that is not a number", `${FIRST}|2026-11-10T01:02:03.123456789Z|running|healthy|many\n`, "형식 불일치"]
-    ])("treats %s as an inspect failure", (_name, answer, text) => {
+    ])("inspect failure %s", (_name, answer, text) => {
         // 실패하는 inspect를 둔 가짜 실행 환경
         const box = fake();
         docker(box, { "rlprobe-a": answer });
@@ -540,7 +540,7 @@ describe("watch script container signal", () => {
         ]);
     });
 
-    it("judges each container on its own", () => {
+    it("independent container verdicts", () => {
         // 정상 하나와 정지 하나를 둔 가짜 실행 환경
         const box = fake();
         const table = docker(box, { "rlprobe-a": shown("running", "healthy", 0), "rlprobe-b": shown("running", "-", 0, SECOND) });
@@ -555,7 +555,7 @@ describe("watch script container signal", () => {
 });
 
 describe("watch script restart signal", () => {
-    it("notes the first observed count when no baseline exists and stays silent while it holds", () => {
+    it("initial restart count baseline note", () => {
         // 재시작 2회의 컨테이너를 처음 보는 가짜 실행 환경
         const box = fake();
         docker(box, { "rlprobe-a": shown("running", "healthy", 2) });
@@ -568,7 +568,7 @@ describe("watch script restart signal", () => {
         expect(round(box, "--container", "rlprobe-a").lines).toEqual([]);
     });
 
-    it("alerts once for every check that sees the count grow", () => {
+    it("restart count growth alert", () => {
         // 재시작 횟수가 두 번 늘어나는 가짜 실행 환경
         const box = fake();
         const table = docker(box, { "rlprobe-a": shown("running", "-", 0) });
@@ -589,7 +589,7 @@ describe("watch script restart signal", () => {
         ]);
     });
 
-    it("compares a replaced container against zero", () => {
+    it("replaced container zero baseline", () => {
         // 같은 이름의 컨테이너가 새 Id로 바뀌는 가짜 실행 환경
         const box = fake();
         const table = docker(box, { "rlprobe-a": shown("running", "-", 3) });
@@ -622,7 +622,7 @@ describe("watch script restart signal", () => {
         ["zero without an alert when a container created after the record has not restarted", "2026-11-12T00:00:00.000000000Z", 0, [
             "2026-11-12 09:00:00 NOTE restart rlprobe-a 기준 0 · 기준값 기록 뒤 재생성"
         ]]
-    ])("starts from %s", (_name, created, restarts, lines) => {
+    ])("restart baseline %s", (_name, created, restarts, lines) => {
         // 재시작 3회를 적은 기준값 파일을 둔 가짜 실행 환경
         const box = fake();
         box.put(ORIGIN, origin("2026-11-11T03:00:00Z", "rlprobe-a", "3"));
@@ -642,7 +642,7 @@ describe("watch script restart signal", () => {
         ["has a local time in its first line", origin("2026-11-11 03:00:00", "rlprobe-a", "0")],
         ["has a count that is not a number", origin("2026-11-11T03:00:00Z", "rlprobe-a", "many")],
         ["has a short line for the container", "recordedAt|2026-11-11T03:00:00Z\n/rlprobe-a|running|healthy|no\n"]
-    ])("starts from the first observed count when the baseline file %s", (_name, text) => {
+    ])("observed baseline fallback %s", (_name, text) => {
         // 쓸 수 없는 기준값 파일을 둔 가짜 실행 환경
         const box = fake();
         if (text !== null) box.put(ORIGIN, text);
@@ -655,7 +655,7 @@ describe("watch script restart signal", () => {
         ]);
     });
 
-    it("reads the baseline file only while it holds no count of its own", () => {
+    it("single baseline file lookup", () => {
         // 기준값 파일로 시작한 가짜 실행 환경
         const box = fake();
         box.put(ORIGIN, origin("2026-11-11T03:00:00Z", "rlprobe-a", "3"));
@@ -667,7 +667,7 @@ describe("watch script restart signal", () => {
         expect(round(box, "--container", "rlprobe-a", "--baseline", ORIGIN).lines).toEqual([]);
     });
 
-    it("compares against zero again when the count goes down", () => {
+    it("lower restart count zero baseline", () => {
         // 재시작 5회를 본 가짜 실행 환경
         const box = fake();
         const table = docker(box, { "rlprobe-a": shown("running", "-", 5) });
@@ -687,7 +687,7 @@ describe("watch script restart signal", () => {
         ]);
     });
 
-    it("skips the comparison and keeps the stored count when inspect fails", () => {
+    it("inspect failure stored count retention", () => {
         // 재시작 0회를 본 가짜 실행 환경
         const box = fake();
         const table = docker(box, { "rlprobe-a": shown("running", "-", 0) });
@@ -708,8 +708,8 @@ describe("watch script restart signal", () => {
     });
 });
 
-describe("watch script claim signal", () => {
-    it("skips what the log already held and reports the first 500 line added afterwards", () => {
+describe("watch script 500 signal", () => {
+    it("new 500 line alert after offset", () => {
         // 과거 500 줄이 든 로그
         const box = fake();
         box.put(LOG, `${FAIL}\n`);
@@ -721,7 +721,7 @@ describe("watch script claim signal", () => {
         ]);
     });
 
-    it("alerts once for a run of 500 lines and names its first line", () => {
+    it("500 streak single alert first line", () => {
         // 읽기 위치를 잡은 빈 로그
         const box = logged();
         box.add(LOG, `${FAIL}\n${NEXT}\n`);
@@ -735,7 +735,7 @@ describe("watch script claim signal", () => {
     it.each([
         ["a 200 claim line", DONE],
         ["an idle summary line", IDLE]
-    ])("recovers after a read without 500 that holds %s", (_label, proof) => {
+    ])("500 recovery on %s", (_label, proof) => {
         // 500 줄로 이상에 들어선 로그
         const box = logged();
         box.add(LOG, `${FAIL}\n`);
@@ -746,7 +746,7 @@ describe("watch script claim signal", () => {
         expect(round(box, ...WEB).lines).toEqual([]);
     });
 
-    it("recovers on the next read when proof follows the last 500 inside one read", () => {
+    it("same-chunk trailing proof recovery", () => {
         // 500 줄 뒤에 유휴 요약 줄이 온 읽기
         const box = logged();
         box.add(LOG, `${FAIL}\n${IDLE}\n`);
@@ -755,7 +755,7 @@ describe("watch script claim signal", () => {
         expect(round(box, ...WEB).lines).toEqual([RELIEF]);
     });
 
-    it("keeps the alert when a 500 follows the proof inside one read", () => {
+    it("trailing 500 sustained alert", () => {
         // 회복 증거 뒤에 다시 500 줄이 온 읽기
         const box = logged();
         box.add(LOG, `${FAIL}\n`);
@@ -766,7 +766,7 @@ describe("watch script claim signal", () => {
         expect(round(box, ...WEB).lines).toEqual([]);
     });
 
-    it("does not count a 200 line seen before the run as proof", () => {
+    it("pre-streak 200 non-proof", () => {
         // 연속 구간이 없을 때의 200 줄과 요약 줄
         const box = logged();
         box.add(LOG, `${DONE}\n${IDLE}\n`);
@@ -785,7 +785,7 @@ describe("watch script claim signal", () => {
         ["a four digit status", "2026-11-12 09:01:00  POST /api/internal/jobs/claim 2000 in 3ms"],
         ["a 200 line of another route", "2026-11-12 09:01:00  POST /api/internal/jobs/7d1e/progress 200 in 8ms"],
         ["the final summary line", LAST]
-    ])("does not take %s as proof", (_label, row) => {
+    ])("non-proof line %s", (_label, row) => {
         // 500 줄로 이상에 들어선 로그
         const box = logged();
         box.add(LOG, `${FAIL}\n`);
@@ -801,7 +801,7 @@ describe("watch script claim signal", () => {
         ["a 409 claim line", "2026-11-12 09:01:00  POST /api/internal/jobs/claim 409 in 3ms"],
         ["a four digit status starting with 500", "2026-11-12 09:01:00  POST /api/internal/jobs/claim 5000 in 3ms"],
         ["a 500 line of another route", "2026-11-12 09:01:00  POST /api/internal/jobs/7d1e/progress 500 in 8ms"]
-    ])("does not alert for %s", (_label, row) => {
+    ])("non-alert line %s", (_label, row) => {
         // 읽기 위치를 잡은 빈 로그
         const box = logged();
         box.add(LOG, `${row}\n`);
@@ -809,7 +809,7 @@ describe("watch script claim signal", () => {
         expect(round(box, ...WEB).lines).toEqual([]);
     });
 
-    it("leaves an unfinished line for the next check", () => {
+    it("partial trailing line deferral", () => {
         // 줄바꿈 없이 끝난 500 줄의 앞부분
         const box = logged();
         box.add(LOG, "2026-11-12 08:59:30  POST /api/internal/jobs/claim 5");
@@ -819,7 +819,7 @@ describe("watch script claim signal", () => {
         expect(round(box, ...WEB).lines).toEqual([ALARM]);
     });
 
-    it("advances by bytes when a line holds multi-byte text", () => {
+    it("multi-byte utf8 offset advance", () => {
         // 한글 서른 자가 앞에 붙은 500 줄
         const box = logged();
         box.add(LOG, `${"가".repeat(30)} ${FAIL}\n`);
@@ -831,7 +831,7 @@ describe("watch script claim signal", () => {
         expect(round(box, ...WEB).lines).toEqual([RELIEF]);
     });
 
-    it("cuts the first line to 200 characters and drops control characters", () => {
+    it("200-char sanitized first line", () => {
         // 제어 문자가 섞인 긴 500 줄
         const box = logged();
         box.add(LOG, `\u001b${FAIL} ${"x".repeat(100)}\u0007${"x".repeat(200)}\n`);
@@ -840,8 +840,8 @@ describe("watch script claim signal", () => {
     });
 });
 
-describe("watch script log reading", () => {
-    it("starts again from the beginning and notes it when the log is replaced", () => {
+describe("watch script log offsets", () => {
+    it("replaced log offset reset note", () => {
         // 읽기 위치를 잡은 뒤 새 식별 번호로 바뀐 로그
         const box = logged(`${DONE}\n`);
         box.put(LOG, `${FAIL}\n`);
@@ -850,16 +850,16 @@ describe("watch script log reading", () => {
         expect(round(box, ...WEB).lines).toEqual([]);
     });
 
-    it("starts again from the beginning and notes it when the log shrinks", () => {
+    it("shrunk log offset reset note", () => {
         // 읽기 위치를 잡은 뒤 같은 식별 번호로 줄어든 로그
         const box = logged(`${DONE}\n${DONE}\n${DONE}\n`);
-        swap(box, LOG, `${FAIL}\n`);
+        fileContent(box, LOG, `${FAIL}\n`);
 
         expect(round(box, ...WEB).lines).toEqual(["2026-11-12 09:00:00 NOTE log web 로그 축소 · 처음부터 읽음", ALARM]);
         expect(round(box, ...WEB).lines).toEqual([]);
     });
 
-    it("keeps the run of 500 lines across a replaced log", () => {
+    it("500 streak across replaced log", () => {
         // 이상에 들어선 뒤 200 줄만 든 새 로그로 교체
         const box = logged();
         box.add(LOG, `${FAIL}\n`);
@@ -869,7 +869,7 @@ describe("watch script log reading", () => {
         expect(round(box, ...WEB).lines).toEqual(["2026-11-12 09:00:00 NOTE log web 로그 교체 · 처음부터 읽음", RELIEF]);
     });
 
-    it("skips lines written before a fresh start", () => {
+    it("fresh start existing lines omission", () => {
         // 감시가 꺼진 사이 늘어난 500 줄
         const box = logged();
         box.add(LOG, `${FAIL}\n`);
@@ -881,7 +881,7 @@ describe("watch script log reading", () => {
         ]);
     });
 
-    it("does not note a replaced log on a fresh start", () => {
+    it("fresh start silent log replacement", () => {
         // 감시가 꺼진 사이 교체된 로그
         const box = logged(`${DONE}\n`);
         box.put(LOG, `${FAIL}\n`);
@@ -889,7 +889,7 @@ describe("watch script log reading", () => {
         expect(round(box, ...WEB, "--fresh").lines).toEqual([]);
     });
 
-    it("reads a log that appears later from its beginning and notes it", () => {
+    it("late-appearing log start note", () => {
         // 로그 없이 지난 첫 점검
         const box = fake();
 
@@ -898,7 +898,7 @@ describe("watch script log reading", () => {
         expect(round(box, ...DOWN).lines).toEqual(["2026-11-12 09:00:00 NOTE log web 로그 생김 · 처음부터 읽음", ALARM]);
     });
 
-    it("keeps the claim verdict while the log is missing", () => {
+    it("missing log verdict retention", () => {
         // 회복 증거까지 읽은 뒤 사라진 로그
         const box = logged();
         box.add(LOG, `${FAIL}\n${DONE}\n`);
@@ -910,7 +910,7 @@ describe("watch script log reading", () => {
 });
 
 describe("watch script log signal", () => {
-    it("alerts once when the web is ready without its log and recovers when the log appears", () => {
+    it("missing log alert recovery", () => {
         // 로그가 없는 준비된 웹
         const box = fake();
 
@@ -923,7 +923,7 @@ describe("watch script log signal", () => {
         ]);
     });
 
-    it("recovers when the web stops being ready", () => {
+    it("unready web log recovery", () => {
         // 로그 없는 준비 상태로 이상에 들어선 웹
         const box = fake();
         round(box, ...WEB);
@@ -931,7 +931,7 @@ describe("watch script log signal", () => {
         expect(round(box, ...DOWN).lines).toEqual(["2026-11-12 09:00:00 RECOVER log web 서비스 준비 아님"]);
     });
 
-    it.each(["web=0:0:0:-", "web=1:0:0:5", "web=1:1:0:5"])("stays normal for a missing log while the web is seen as %s", (seen) => {
+    it.each(["web=0:0:0:-", "web=1:0:0:5", "web=1:1:0:5"])("normal missing log while web %s", (seen) => {
         // 준비 상태가 아닌 웹
         const box = fake();
 
@@ -940,7 +940,7 @@ describe("watch script log signal", () => {
 });
 
 describe("watch script db signal", () => {
-    it("runs one read-only query with a fixed argument list and a ten second limit", () => {
+    it("readonly DB query 10s limit", () => {
         // UTC 자정의 가짜 시계와 빈 표의 응답
         const box = fake();
         box.clock = new Date("2026-11-12T00:00:00.000Z");
@@ -969,7 +969,7 @@ describe("watch script db signal", () => {
         ["a count that is not a number", "many|0|-\n", "형식 불일치"],
         ["a negative count", "-1|0|-\n", "형식 불일치"],
         ["a heartbeat that is not a UTC second", "2|1|2026-11-10 07:29:00+00\n", "형식 불일치"]
-    ])("alerts for %s", (_name, answer, text) => {
+    ])("DB failure alert %s", (_name, answer, text) => {
         // 조회가 실패하는 가짜 실행 환경
         const box = fake();
         psql(box, answer);
@@ -977,7 +977,7 @@ describe("watch script db signal", () => {
         expect(round(box, ...DB).lines).toEqual([BEGIN, `2026-11-12 09:00:00 ALERT db rlprobe-db 조회 실패 · ${text}`]);
     });
 
-    it("alerts once while the query keeps failing and recovers once", () => {
+    it("single DB alert recovery", () => {
         // 조회가 실패하는 가짜 실행 환경
         const box = fake();
         psql(box, { code: null, out: "", err: "" });
@@ -995,7 +995,7 @@ describe("watch script db signal", () => {
         expect(round(box, ...DB).lines).toEqual([]);
     });
 
-    it("does not query without the DB arguments", () => {
+    it("absent DB args query omission", () => {
         // DB 인자 없이 컨테이너 하나만 점검하는 가짜 실행 환경
         const box = fake();
         docker(box, { "rlprobe-a": shown("running", "healthy", 0) });
@@ -1006,7 +1006,7 @@ describe("watch script db signal", () => {
 });
 
 describe("watch script lease signal", () => {
-    it("alerts once with the expired count and the oldest heartbeat and recovers once", () => {
+    it("expired lease alert recovery", () => {
         // 만료 행 셋이 있는 가짜 실행 환경
         const box = fake();
         psql(box, "4|3|2026-11-10T07:29:00Z\n");
@@ -1025,7 +1025,7 @@ describe("watch script lease signal", () => {
         expect(round(box, ...DB).lines).toEqual([]);
     });
 
-    it("reports a missing heartbeat on the expired rows", () => {
+    it("expired rows missing heartbeat", () => {
         // heartbeat가 비어 있는 만료 행 둘
         const box = fake();
         psql(box, "2|2|-\n");
@@ -1036,7 +1036,7 @@ describe("watch script lease signal", () => {
         ]);
     });
 
-    it("stays normal while rows are processing without an expired lease", () => {
+    it("active processing rows normal state", () => {
         // 진행 중 행 넷과 만료 행 없음
         const box = fake();
         psql(box, "4|0|-\n");
@@ -1050,7 +1050,7 @@ describe("watch script lease signal", () => {
     it.each<[string, string | Result, string]>([
         ["cannot run", { code: null, out: "", err: "" }, "실행 불가 또는 시간 초과"],
         ["returns a malformed result", "garbage\n", "형식 불일치"]
-    ])("keeps the lease alert while the query %s", (_name, answer, text) => {
+    ])("sustained lease alert on query %s", (_name, answer, text) => {
         // 만료 행을 알린 가짜 실행 환경
         const box = fake();
         psql(box, "4|3|2026-11-10T07:29:00Z\n");
@@ -1068,7 +1068,7 @@ describe("watch script lease signal", () => {
         ]);
     });
 
-    it("keeps the lease normal while the query fails and alerts when it works again", () => {
+    it("query failure normal lease state", () => {
         // 만료 행 없이 한 번 점검한 가짜 실행 환경
         const box = fake();
         psql(box, "1|0|-\n");
@@ -1088,7 +1088,7 @@ describe("watch script lease signal", () => {
 });
 
 describe("watch script service signal", () => {
-    it("alerts when the group is missing in two checks in a row and stays silent afterwards", () => {
+    it("two-miss service group alert", () => {
         // pid 기록은 있고 그룹이 없는 검증 Worker
         const box = fake();
 
@@ -1101,7 +1101,7 @@ describe("watch script service signal", () => {
     it.each<[string, string, string]>([
         ["is ready again", "validate=1:1:1:3", "기록 있음 · 그룹 있음 · 준비됨"],
         ["has no pid record", "validate=0:0:0:-", "기록 없음"]
-    ])("recovers when the service %s", (_name, value, text) => {
+    ])("service recovery on %s", (_name, value, text) => {
         // 그룹이 없어 경보를 낸 가짜 실행 환경
         const box = fake();
         glance(box, "validate=1:0:0:40");
@@ -1111,7 +1111,7 @@ describe("watch script service signal", () => {
         expect(glance(box, value)).toEqual([]);
     });
 
-    it("keeps the alert while the service is starting within the grace and recovers once it is ready", () => {
+    it("grace window sustained service alert", () => {
         // 그룹이 없어 경보를 낸 가짜 실행 환경
         const box = fake();
         glance(box, "validate=1:0:0:40");
@@ -1124,7 +1124,7 @@ describe("watch script service signal", () => {
         ]);
     });
 
-    it.each(["validate=1:1:1:2", "validate=0:0:0:-", "validate=1:1:0:10"])("starts the count again after %s comes between", (value) => {
+    it.each(["validate=1:1:1:2", "validate=0:0:0:-", "validate=1:1:0:10"])("miss count reset after %s", (value) => {
         // 이상 관측 사이에 다른 관측이 낀 가짜 실행 환경
         const box = fake();
 
@@ -1134,7 +1134,7 @@ describe("watch script service signal", () => {
         expect(glance(box, "validate=1:0:0:100")).toEqual([GONE]);
     });
 
-    it("treats a service that is not ready as starting until its age passes the grace", () => {
+    it("unready service grace window", () => {
         // 준비되지 않은 웹
         const box = fake();
 
@@ -1149,7 +1149,7 @@ describe("watch script service signal", () => {
         ]);
     });
 
-    it("judges each service on its own", () => {
+    it("independent service verdicts", () => {
         // 그룹이 없는 웹과 한 회차 늦게 그룹을 잃는 분석 Worker
         const box = fake();
 
@@ -1162,7 +1162,7 @@ describe("watch script service signal", () => {
         ]);
     });
 
-    it("reports services in the order of the arguments", () => {
+    it("argument-ordered service output", () => {
         // 함께 그룹을 잃은 분석 Worker와 웹
         const box = fake();
         glance(box, "analyze=1:0:0:40", "web=1:0:0:40");
@@ -1173,7 +1173,7 @@ describe("watch script service signal", () => {
         ]);
     });
 
-    it("does not alert for a stopped web while a Worker keeps running", () => {
+    it("stopped web silent with active Worker", () => {
         // pid 기록이 없는 웹과 준비된 검증 Worker
         const box = fake();
 
@@ -1181,7 +1181,7 @@ describe("watch script service signal", () => {
         expect(glance(box, "web=0:0:0:-", "validate=1:1:1:560")).toEqual([]);
     });
 
-    it("counts a service named constructor like any other", () => {
+    it("constructor-named service safety", () => {
         // 객체의 내장 이름과 같은 서비스 이름
         const box = fake();
         glance(box, "constructor=1:0:0:40");

@@ -33,7 +33,7 @@ export function agentMemory(): AgentMemory {
 }
 
 // 빈 칸에만 한 번 기록한 새 기억 반환
-export function memoryWrite(memory: AgentMemory, fact: AgentFact, slot: AgentSlot): AgentMemory {
+export function memoryFile(memory: AgentMemory, fact: AgentFact, slot: AgentSlot): AgentMemory {
     // 이미 채운 칸의 두 번째 기록 거절
     if (memory[fact] !== null) throw new Error("AGENT_MEMORY_CONFLICT");
     // 기록한 칸을 담은 고정 기억 반환

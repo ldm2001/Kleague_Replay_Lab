@@ -32,7 +32,7 @@ from replay_perception.observations import KEYPOINT_NAMES
 from replay_perception.weights import verification
 
 # 자세 어댑터 제공 확인
-def test_pose_adapter_is_available():
+def test_pose_module():
     # 검사할 모듈의 설치 정보 존재 확인
     assert find_spec("replay_perception.pose") is not None, "Missing local pose adapter"
 
@@ -170,14 +170,14 @@ def runtime(monkeypatch, tmp_path):
     )
 
 # 자세 추정기 생성
-def make_estimator(runtime, **kwargs):
+def pose_estimator(runtime, **kwargs):
     # 사람 영역의 관절 좌표를 추정할 객체 반환
     return pose.VitPoseEstimator(runtime.directory, **kwargs)
 
 # 검증된 로컬 안전 가중치와 명시적 전처리 확인
-def test_verified_local_safetensors_and_explicit_preprocessing(runtime):
+def test_local_weights(runtime):
     # 모의 실행 환경을 주입한 자세 추정기 생성
-    estimator = make_estimator(runtime)
+    estimator = pose_estimator(runtime)
     # 자산 검증 이력의 기대 자료 일치 확인
     assert runtime.verified == [("pose", runtime.directory)]
     # 모델 로드 이력의 조건별 항목 수집
@@ -228,10 +228,10 @@ def test_verified_local_safetensors_and_explicit_preprocessing(runtime):
     # 사람 영역 여백 비율 값이 1점25인지 확인
     assert estimator.provenance["preprocessing"]["padding_factor"] == 1.25
     # 전처리 구현 정보에 지정한 항목 포함 확인
-    assert "VitPoseImageProcessorPil" in estimator.provenance["processor_backend"]
+    assert "VitPoseProcessor" in estimator.provenance["processor_backend"]
 
 # 실제 처리기의 미검증 인접 설정 읽기 방지 확인
-def test_real_processor_loader_never_reads_unverified_sibling_configuration(runtime, monkeypatch):
+def test_verified_config(runtime, monkeypatch):
     # 검증된 설정 파일 준비
     verified_file = runtime.directory / "preprocessor_config.json"
     # 검증된 설정 파일에 시험 문자열 기록
@@ -255,16 +255,16 @@ def test_real_processor_loader_never_reads_unverified_sibling_configuration(runt
     original_read = image_processing_base.safe_load_json_file
 
     # 설정 읽음
-    def read_configuration(path):
+    def config_hook(path):
         # 읽은 설정 파일 경로에 현재 관측 추가
         read_paths.append(Path(path))
         # 교체 전 파일 읽기 함수 반환
         return original_read(path)
 
     # 실제 처리기의 미검증 인접 설정 읽기 방지 의존성의 시험 대역 주입
-    monkeypatch.setattr(image_processing_base, "safe_load_json_file", read_configuration)
+    monkeypatch.setattr(image_processing_base, "safe_load_json_file", config_hook)
     # 모의 실행 환경을 주입한 자세 추정기 생성
-    estimator = make_estimator(runtime)
+    estimator = pose_estimator(runtime)
     # 읽은 설정 파일 경로의 기대 자료 일치 확인
     assert read_paths == [verified_file]
     # 색상 채널 변환 여부 값이 거짓인지 확인
@@ -272,43 +272,43 @@ def test_real_processor_loader_never_reads_unverified_sibling_configuration(runt
 
 # 로드 전 미지원 장치 거부 확인
 @pytest.mark.parametrize("device", ["cuda", "auto", "CPU", "mps:0", None])
-def test_unsupported_device_rejected_before_loading(runtime, device):
+def test_invalid_device(runtime, device):
     # 추론 장치 오류 발생 기대
     with pytest.raises(ValueError, match="DEVICE_UNSUPPORTED"):
         # 모의 실행 환경을 주입한 자세 추정기 실행
-        make_estimator(runtime, device=device)
+        pose_estimator(runtime, device=device)
     # 모델 로드 이력 값이 빈 목록인지 확인
     assert runtime.loads == []
 
 # 가속 장치 미지원 시 대체 방지 확인
-def test_unavailable_mps_does_not_fall_back(runtime, monkeypatch):
+def test_unavailable_mps(runtime, monkeypatch):
     # 추론 장치 사용 가능 여부의 시험 대역 주입
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
     # 추론 장치 오류 발생 기대
     with pytest.raises(RuntimeError, match="DEVICE_UNAVAILABLE"):
         # 모의 실행 환경을 주입한 자세 추정기 실행
-        make_estimator(runtime, device="mps")
+        pose_estimator(runtime, device="mps")
     # 모델 로드 이력 값이 빈 목록인지 확인
     assert runtime.loads == []
 
 # 자산 검증 실패 시 로드 방지 확인
-def test_asset_verification_failure_prevents_load(runtime, monkeypatch):
+def test_verification_failure(runtime, monkeypatch):
 
     # 금지 조건 차단
-    def reject(*args):
+    def hash_error(*args):
         # 금지 조건 차단의 예외 상황 재현
         raise ValueError("MODEL_HASH_MISMATCH")
     # 고정 해시와 대조한 자산 정보의 시험 대역 주입
-    monkeypatch.setattr(pose, 'verification', reject)
+    monkeypatch.setattr(pose, 'verification', hash_error)
     # 파일 해시 불일치 발생 기대
     with pytest.raises(ValueError, match="MODEL_HASH_MISMATCH"):
         # 모의 실행 환경을 주입한 자세 추정기 실행
-        make_estimator(runtime)
+        pose_estimator(runtime)
     # 모델 로드 이력 값이 빈 목록인지 확인
     assert runtime.loads == []
 
 # 경로 해석 전 문자열 기준 저장소 경계 유지 확인
-def test_model_path_keeps_lexical_repository_guard_before_resolution(
+def test_repository_guard(
     runtime, monkeypatch, tmp_path
 ):
     # 가중치 저장 폴더 준비
@@ -337,13 +337,13 @@ def test_model_path_keeps_lexical_repository_guard_before_resolution(
 # 잘못된 관절점 대응 거부 확인
 @pytest.mark.parametrize("mapping", [{0: "Nose"}, dict(enumerate(reversed(KEYPOINT_NAMES))),
                                      {str(i): name for i, name in enumerate(KEYPOINT_NAMES)}])
-def test_wrong_keypoint_mapping_rejected(runtime, mapping):
+def test_keypoint_mapping(runtime, mapping):
     # 분류 번호별 이름 준비
     runtime.model.config.id2label = mapping
     # 모델 설정 오류 발생 기대
     with pytest.raises(ValueError, match="POSE_MODEL_CONFIG_MISMATCH"):
         # 모의 실행 환경을 주입한 자세 추정기 실행
-        make_estimator(runtime)
+        pose_estimator(runtime)
 
 # 미지원 모델 설정 거부 확인
 @pytest.mark.parametrize(("field", "value"), [
@@ -351,7 +351,7 @@ def test_wrong_keypoint_mapping_rejected(runtime, mapping):
     ("use_simple_decoder", True), ("image_size", None), ("image_size", [192, 256]),
     ("num_experts", 1),
 ])
-def test_unsupported_model_config_rejected(runtime, field, value):
+def test_invalid_config(runtime, field, value):
     # 대상 경로의 시험 조건별 값 선택
     target = (
         runtime.model.config.backbone_config
@@ -363,28 +363,28 @@ def test_unsupported_model_config_rejected(runtime, field, value):
     # 모델 설정 오류 발생 기대
     with pytest.raises(ValueError, match="POSE_MODEL_CONFIG_MISMATCH"):
         # 모의 실행 환경을 주입한 자세 추정기 실행
-        make_estimator(runtime)
+        pose_estimator(runtime)
 
 # 검출 부재 시에도 잘못된 색상 입력 거부 확인
 @pytest.mark.parametrize("image", [None, [], np.zeros((20, 20)), np.zeros((20, 20, 3)),
                                    np.zeros((20, 20, 4), np.uint8), np.zeros((0, 20, 3), np.uint8),
                                    np.zeros((20, 0, 3), np.uint8)])
-def test_bad_rgb_rejected_even_without_detections(runtime, image):
+def test_invalid_rgb(runtime, image):
     # 자세 관측 오류 발생 기대
     with pytest.raises(ValueError, match="POSE_INPUT_INVALID"):
         # 시험 영상에 대한 모델 관측 결과 실행
-        make_estimator(runtime).predict(image, ())
+        pose_estimator(runtime).predict(image, ())
     # 호출 이력 값이 빈 목록인지 확인
     assert runtime.model.calls == []
 
 # 빈 사람 목록의 처리기·추론 생략 확인
-def test_empty_people_skips_processor_and_inference(runtime, monkeypatch):
+def test_empty_people(runtime, monkeypatch):
     # 빈 사람 목록의 처리기·추론 생략 외부 호출의 금지된 호출 감시
     monkeypatch.setattr(
         runtime.processor, "preprocess", lambda *args, **kwargs: pytest.fail("empty inference")
     )
     # 시험 영상에 대한 모델 관측 결과 값이 빈 목록인지 확인
-    assert make_estimator(runtime).predict(np.zeros((40, 80, 3), np.uint8), ()) == ()
+    assert pose_estimator(runtime).predict(np.zeros((40, 80, 3), np.uint8), ()) == ()
     # 호출 이력 값이 빈 목록인지 확인
     assert runtime.model.calls == []
 
@@ -399,22 +399,22 @@ def test_empty_people_skips_processor_and_inference(runtime, monkeypatch):
         (Detection(0, "person", (0, 0, 10, 10), 0.8),) * 2,
     ],
 )
-def test_bad_detection_inputs_are_not_silently_filtered(runtime, people):
+def test_invalid_detections(runtime, people):
     # 자세 관측 오류 발생 기대
     with pytest.raises(ValueError, match="POSE_DETECTIONS_INVALID"):
         # 시험 영상에 대한 모델 관측 결과 실행
-        make_estimator(runtime).predict(np.zeros((40, 80, 3), np.uint8), people)
+        pose_estimator(runtime).predict(np.zeros((40, 80, 3), np.uint8), people)
     # 호출 이력 값이 빈 목록인지 확인
     assert runtime.model.calls == []
 
 # 실제 처리기 배치의 검출 순서와 원본 형상 보존 확인
-def test_real_processor_batching_preserves_detection_order_and_source_geometry(runtime):
+def test_batch_geometry(runtime):
     # 상자와 점수를 가진 원시 검출 목록의 비교 자료 생성
     people = tuple(Detection(i * 7, "person", (10 + i, 20, 70 + i, 120), .8) for i in range(17))
     # 관측 조건을 주입할 영 배열 생성
     rgb = np.zeros((180, 300, 3), np.uint8)
     # 시험 영상에 대한 모델 관측 결과 생성
-    result = make_estimator(runtime).predict(rgb, people)
+    result = pose_estimator(runtime).predict(rgb, people)
     # 검출 식별자 목록의 비교 자료의 기대 자료 일치 확인
     assert tuple(item.detection_id for item in result) == tuple(
         item.detection_id for item in people
@@ -456,13 +456,13 @@ def test_real_processor_batching_preserves_detection_order_and_source_geometry(r
 
 # 기록된 행렬의 실제 처리기 화소 재현 확인
 @pytest.mark.parametrize("box", [(30, 50, 190, 90), (30, 10, 50, 150), (0, 0, 40, 80)])
-def test_recorded_matrix_reproduces_actual_processor_pixels(runtime, box):
+def test_affine_matrix(runtime, box):
     # 세로 좌표 격자과 가로 좌표 격자 준비
     yy, xx = np.mgrid[:180, :220]
     # 지정 형식으로 변환한 배열 생성
     rgb = np.stack((xx % 256, yy % 256, (xx + yy) % 256), axis=2).astype(np.uint8)
     # 처리 결과 준비
-    result = make_estimator(runtime).predict(rgb, (Detection(9, "person", box, .8),))[0]
+    result = pose_estimator(runtime).predict(rgb, (Detection(9, "person", box, .8),))[0]
     # 좌표 변환 행렬 준비
     matrix = np.vstack((result.source_to_input, [0, 0, 1]))
     # 역좌표 변환 준비
@@ -496,7 +496,7 @@ def test_recorded_matrix_reproduces_actual_processor_pixels(runtime, box):
     np.testing.assert_allclose(runtime.model.calls[0][0][0].numpy(), expected, atol=1e-6)
 
 # 후처리 자세 생성
-def processed_pose():
+def pose_output():
     # 후처리 자세 결과 반환
     return {
         # 관절 좌표와 점수의 시험값 지정
@@ -510,20 +510,20 @@ def processed_pose():
     }
 
 # 원시 점수와 화면 밖 좌표 보존 확인
-def test_raw_scores_and_outside_coordinates_are_preserved(runtime, monkeypatch):
+def test_raw_outputs(runtime, monkeypatch):
     # 호출 이력의 빈 누적 공간 생성
     calls = []
 
     # 모의 후처리 결과 반환
-    def postprocess(outputs, **kwargs):
+    def pose_hook(outputs, **kwargs):
         # 호출 이력에 현재 관측 추가
         calls.append(kwargs)
         # 전처리 결과를 반영한 자세 관측 반환
-        return [[processed_pose()]]
+        return [[pose_output()]]
     # 원시 점수와 화면 밖 좌표 보존 의존성의 시험 대역 주입
-    monkeypatch.setattr(runtime.processor, "post_process_pose_estimation", postprocess)
+    monkeypatch.setattr(runtime.processor, "post_process_pose_estimation", pose_hook)
     # 시험 영상에 대한 모델 관측 결과 생성
-    result = make_estimator(runtime).predict(
+    result = pose_estimator(runtime).predict(
         np.zeros((40, 80, 3), np.uint8), (Detection(3, "person", (0, 0, 20, 40), 0.8),)
     )
     # 검출 신뢰 점수 값이 1점25인지 확인
@@ -539,7 +539,7 @@ def test_raw_scores_and_outside_coordinates_are_preserved(runtime, monkeypatch):
 
 # 비양수 점수의 실제 디코딩 관절 모두 보존 확인
 @pytest.mark.parametrize("score", [0.0, -0.2])
-def test_nonpositive_scores_keep_all_real_backend_decoded_joints(runtime, monkeypatch, score):
+def test_nonpositive_scores(runtime, monkeypatch, score):
     # 일정한 값으로 채운 시험 배열 생성
     heatmaps = torch.full((1, 17, 64, 48), score - 1)
     # 관절 확률 지도의 선택 항목 준비
@@ -553,7 +553,7 @@ def test_nonpositive_scores_keep_all_real_backend_decoded_joints(runtime, monkey
         outputs, boxes=[[[10, 20, 60, 100]]], threshold=None
     )[0][0]
     # 처리 결과 준비
-    result = make_estimator(runtime).predict(
+    result = pose_estimator(runtime).predict(
         np.zeros((180, 300, 3), np.uint8), (Detection(3, "person", (10, 20, 70, 120), 0.8),)
     )[0]
     # 상위 처리기의 최댓값 0 이하 보정 전 표식 정점 사용
@@ -570,9 +570,9 @@ def test_nonpositive_scores_keep_all_real_backend_decoded_joints(runtime, monkey
 @pytest.mark.parametrize(
     "fault", ["images", "people", "joints", "scores", "labels", "float_labels", "nan", "inf"]
 )
-def test_corrupt_postprocess_output_fails(runtime, monkeypatch, fault):
+def test_corrupt_output(runtime, monkeypatch, fault):
     # 전처리 결과를 반영한 자세 관측 생성
-    entry = processed_pose()
+    entry = pose_output()
     # 출력 자료의 시험 항목 구성
     output = [[entry]]
     # 손상된 후처리 출력 실패 입력의 비교 결과별 분기
@@ -613,13 +613,13 @@ def test_corrupt_postprocess_output_fails(runtime, monkeypatch, fault):
     # 출력 계약 오류 발생 기대
     with pytest.raises(ValueError, match="POSE_OUTPUT_INVALID"):
         # 시험 영상에 대한 모델 관측 결과 실행
-        make_estimator(runtime).predict(
+        pose_estimator(runtime).predict(
             np.zeros((40, 80, 3), np.uint8), (Detection(3, "person", (0, 0, 20, 40), 0.8),)
         )
 
 # 후처리 전 잘못된 열지도 형상 실패 확인
 @pytest.mark.parametrize("shape", [(2, 17, 64, 48), (1, 16, 64, 48), (1, 17, 32, 24), (17, 64, 48)])
-def test_wrong_heatmap_shape_fails_before_postprocessing(runtime, monkeypatch, shape):
+def test_heatmap_shape(runtime, monkeypatch, shape):
     # 관측한 호출의 시험 대역 주입
     monkeypatch.setattr(
         type(runtime.model),
@@ -629,13 +629,13 @@ def test_wrong_heatmap_shape_fails_before_postprocessing(runtime, monkeypatch, s
     # 출력 계약 오류 발생 기대
     with pytest.raises(ValueError, match="POSE_OUTPUT_INVALID"):
         # 시험 영상에 대한 모델 관측 결과 실행
-        make_estimator(runtime).predict(
+        pose_estimator(runtime).predict(
             np.zeros((40, 80, 3), np.uint8), (Detection(3, "person", (0, 0, 20, 40), 0.8),)
         )
 
 # 후처리의 비유한 열지도 보정 방지 확인
 @pytest.mark.parametrize("value", [float("nan"), float("inf")])
-def test_nonfinite_heatmaps_are_not_cleaned_by_postprocessing(runtime, monkeypatch, value):
+def test_nonfinite_heatmaps(runtime, monkeypatch, value):
     # 관측 조건을 주입할 영 배열 생성
     heatmaps = torch.zeros((1, 17, 64, 48))
     # 관절 확률 지도의 선택 항목 준비
@@ -647,15 +647,15 @@ def test_nonfinite_heatmaps_are_not_cleaned_by_postprocessing(runtime, monkeypat
     # 출력 계약 오류 발생 기대
     with pytest.raises(ValueError, match="POSE_OUTPUT_INVALID"):
         # 시험 영상에 대한 모델 관측 결과 실행
-        make_estimator(runtime).predict(
+        pose_estimator(runtime).predict(
             np.zeros((40, 80, 3), np.uint8), (Detection(3, "person", (0, 0, 20, 40), 0.8),)
         )
 
 # 비실수 후처리 출력 거부 확인
 @pytest.mark.parametrize("field", ["keypoints", "scores"])
-def test_nonfloating_postprocess_output_is_rejected(runtime, monkeypatch, field):
+def test_integer_output(runtime, monkeypatch, field):
     # 전처리 결과를 반영한 자세 관측 생성
-    entry = processed_pose()
+    entry = pose_output()
     # 지정한 장치와 형식으로 옮긴 텐서 생성
     entry[field] = entry[field].to(dtype=torch.int64)
     # 비실수 후처리 출력 거부 의존성의 시험 대역 주입
@@ -665,12 +665,12 @@ def test_nonfloating_postprocess_output_is_rejected(runtime, monkeypatch, field)
     # 출력 계약 오류 발생 기대
     with pytest.raises(ValueError, match="POSE_OUTPUT_INVALID"):
         # 시험 영상에 대한 모델 관측 결과 실행
-        make_estimator(runtime).predict(
+        pose_estimator(runtime).predict(
             np.zeros((40, 80, 3), np.uint8), (Detection(3, "person", (0, 0, 20, 40), 0.8),)
         )
 
 # 비실수 열지도 출력 거부 확인
-def test_nonfloating_heatmap_output_is_rejected(runtime, monkeypatch):
+def test_integer_heatmaps(runtime, monkeypatch):
     # 같은 값으로 채운 시험 배열 생성
     heatmaps = torch.ones((1, 17, 64, 48), dtype=torch.int64)
     # 관측한 호출의 시험 대역 주입
@@ -681,24 +681,24 @@ def test_nonfloating_heatmap_output_is_rejected(runtime, monkeypatch):
     monkeypatch.setattr(
         runtime.processor,
         "post_process_pose_estimation",
-        lambda *args, **kwargs: [[processed_pose()]],
+        lambda *args, **kwargs: [[pose_output()]],
     )
     # 출력 계약 오류 발생 기대
     with pytest.raises(ValueError, match="POSE_OUTPUT_INVALID"):
         # 시험 영상에 대한 모델 관측 결과 실행
-        make_estimator(runtime).predict(
+        pose_estimator(runtime).predict(
             np.zeros((40, 80, 3), np.uint8), (Detection(3, "person", (0, 0, 20, 40), 0.8),)
         )
 
 # 추론 전 손상된 원본 변환 거부 확인
 @pytest.mark.parametrize("matrix", [np.zeros((2, 3)), np.full((2, 3), np.nan), np.zeros((3, 3))])
-def test_corrupt_source_transform_rejected_before_inference(runtime, monkeypatch, matrix):
+def test_corrupt_transform(runtime, monkeypatch, matrix):
     # 추론 전 손상된 원본 변환 거부 의존성의 시험 대역 주입
     monkeypatch.setattr(image_processing_pil_vitpose, "get_warp_matrix", lambda *args: matrix)
     # 자세 관측 오류 발생 기대
     with pytest.raises(ValueError, match="POSE_TRANSFORM_INVALID"):
         # 시험 영상에 대한 모델 관측 결과 실행
-        make_estimator(runtime).predict(
+        pose_estimator(runtime).predict(
             np.zeros((40, 80, 3), np.uint8), (Detection(3, "person", (0, 0, 20, 40), 0.8),)
         )
     # 호출 이력 값이 빈 목록인지 확인
@@ -706,7 +706,7 @@ def test_corrupt_source_transform_rejected_before_inference(runtime, monkeypatch
 
 # 손상된 전처리 거부 확인
 @pytest.mark.parametrize("pixels", [np.zeros((1, 3, 256, 192)), None])
-def test_corrupt_preprocessing_rejected(runtime, monkeypatch, pixels):
+def test_corrupt_pixels(runtime, monkeypatch, pixels):
     # 손상된 전처리 거부 의존성의 시험 대역 주입
     monkeypatch.setattr(
         runtime.processor,
@@ -716,17 +716,17 @@ def test_corrupt_preprocessing_rejected(runtime, monkeypatch, pixels):
     # 자세 관측 오류 발생 기대
     with pytest.raises(ValueError, match="POSE_PREPROCESSING_INVALID"):
         # 시험 영상에 대한 모델 관측 결과 실행
-        make_estimator(runtime).predict(
+        pose_estimator(runtime).predict(
             np.zeros((40, 80, 3), np.uint8), (Detection(3, "person", (0, 0, 20, 40), 0.8),)
         )
 
 # 작은 양수 색상 영상 크기 허용 확인
 @pytest.mark.parametrize("dimensions", [(1, 1), (2, 5), (3, 3)])
-def test_tiny_positive_rgb_dimensions_remain_valid(runtime, dimensions):
+def test_tiny_rgb(runtime, dimensions):
     # 영상 높이과 영상 너비 준비
     height, width = dimensions
     # 시험 영상에 대한 모델 관측 결과 생성
-    result = make_estimator(runtime).predict(
+    result = pose_estimator(runtime).predict(
         np.zeros((height, width, 3), np.uint8),
         (Detection(3, "person", (0, 0, width, height), 0.8),),
     )

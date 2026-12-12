@@ -2,7 +2,7 @@
 import {
     AUTOMATIC_NOT_ASSESSED,
     AUTOMATIC_REVIEW_VERSION,
-    publicAutomaticResult,
+    publicOutcome,
     type AutomaticJudgment,
     type AutomaticReviewBatch,
     type AutomaticRuleContext,
@@ -12,7 +12,7 @@ import {
 import type {
     AnalysisEvidence,
     AutomaticEvidenceBinding
-} from "../../ports/repositories/job-store";
+} from "../../ports/repositories/job";
 
 // 판정·재개·징계가 완료됐는지 확인
 const completeResult = (result: EvaluationResult | null): result is EvaluationResult =>
@@ -59,7 +59,7 @@ function automaticProof(
 }
 
 // 검증된 경기와 규정 판본의 일치 확인
-function sameAutomaticRule(
+function sameRule(
     a: AutomaticRuleContext | null,
     b: AutomaticRuleContext | null
 ): boolean {
@@ -78,7 +78,7 @@ function sameAutomaticRule(
 }
 
 // 평가 묶음의 원본·작업·후보·근거 결합 확인
-export function validAutomaticBatch(
+export function validBatch(
     batch: AutomaticReviewBatch,
     context: AutomaticBindingContext
 ): boolean {
@@ -118,7 +118,7 @@ export function validAutomaticBatch(
                   completeResult(row.result) &&
                   row.facts !== null &&
                   row.producer !== null &&
-                  sameAutomaticRule(row.rule, context.rule) &&
+                  sameRule(row.rule, context.rule) &&
                   row.evidenceIndices.length > 0 &&
                   row.evidenceIndices.some((index) => context.evidence[index]?.kind === "CLIP") &&
                   row.evidenceIndices.every((index) =>
@@ -153,7 +153,7 @@ export function automaticJudgments(
             !completeResult(row.result) ||
             !row.producer ||
             !row.rule ||
-            !sameAutomaticRule(row.rule, rule) ||
+            !sameRule(row.rule, rule) ||
             row.evidenceIndices.length === 0
         )
             // 완료 공개 요건이 없는 후보 평가 건너뜀
@@ -204,7 +204,7 @@ export function automaticJudgments(
             // 참조하는 저장 증거 식별자 목록
             evidenceIds: evidence.map((item) => item!.evidenceId),
             // 해당 단계의 처리 결과
-            result: publicAutomaticResult(row.result),
+            result: publicOutcome(row.result),
             // 이번 평가에서 다루지 않은 질문 목록
             notAssessed: AUTOMATIC_NOT_ASSESSED
         });

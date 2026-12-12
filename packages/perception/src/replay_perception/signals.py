@@ -36,7 +36,7 @@ def maximum(value: float, threshold: float) -> bool:
     return value < threshold or isclose(value, threshold, rel_tol=0.0, abs_tol=1e-9)
 
 # 측정 불가 사유와 이용 가능한 수치만 관측에 보존
-def unobservable(base: dict[str, Any], reason: str, **measures: float) -> dict[str, Any]:
+def absentArm(base: dict[str, Any], reason: str, **measures: float) -> dict[str, Any]:
     # 필드별로 묶은 기록 반환
     return {**base, "state": "UNOBSERVABLE", "reasonCode": reason, **measures}
 
@@ -68,26 +68,26 @@ def armObservation(
     # 수치 연산 결과 및 12점0의 미만 조건 또는 수치 연산 결과 및 64점0의 미만 조건 확인
     if x2 - x1 < 12.0 or y2 - y1 < 64.0:
         # 관측 불가 처리 결과 반환
-        return unobservable(base, "SOURCE_BOX_TOO_SMALL")
+        return absentArm(base, "SOURCE_BOX_TOO_SMALL")
     # 점 목록의 항목별 변환 결과의 하나 이상 조건 충족 여부 확인
     if any(point.score < .50 for point in points):
         # 관측 불가 처리 결과 반환
-        return unobservable(base, "KEYPOINT_SCORE_BELOW_THRESHOLD")
+        return absentArm(base, "KEYPOINT_SCORE_BELOW_THRESHOLD")
     # 점 목록의 항목별 변환 결과의 하나 이상 조건 충족 여부 확인
     if any(not (0 <= point.x < width and 0 <= point.y < height) for point in points):
         # 관측 불가 처리 결과 반환
-        return unobservable(base, "KEYPOINT_OUTSIDE_SOURCE_IMAGE")
+        return absentArm(base, "KEYPOINT_OUTSIDE_SOURCE_IMAGE")
 
     # 어깨와 엉덩이 사이 화면상 거리를 구해 몸 크기에 비례한 비교 기준 생성
     torso_length = hypot(hip.x - shoulder.x, hip.y - shoulder.y)
     # 부정 조건 몸통 길이의 유한 수치 여부 확인
     if not isfinite(torso_length):
         # 관측 불가 처리 결과 반환
-        return unobservable(base, "ARM_GEOMETRY_NONFINITE")
+        return absentArm(base, "ARM_GEOMETRY_NONFINITE")
     # 몸통 길이 및 8점0의 미만 조건 확인
     if torso_length < 8.0:
         # 관측 불가 처리 결과 반환
-        return unobservable(base, "TORSO_LENGTH_BELOW_MINIMUM", torsoLengthPx=torso_length)
+        return absentArm(base, "TORSO_LENGTH_BELOW_MINIMUM", torsoLengthPx=torso_length)
 
     # 어깨와 팔꿈치 사이의 화면상 거리 계산
     upper_arm_length = hypot(elbow.x - shoulder.x, elbow.y - shoulder.y)
@@ -100,7 +100,7 @@ def armObservation(
         isfinite(value) for value in (upper_arm_length, forearm_length, shoulder_wrist_length)
     ):
         # 관측 불가 처리 결과 반환
-        return unobservable(base, "ARM_GEOMETRY_NONFINITE", torsoLengthPx=torso_length)
+        return absentArm(base, "ARM_GEOMETRY_NONFINITE", torsoLengthPx=torso_length)
     # 길이 목록을 다음 항목으로 구성
     lengths = {
         # 몸통 길이 화소 단위 필드 기록
@@ -115,7 +115,7 @@ def armObservation(
     # 각도 계산의 분모가 영이 되는 퇴화 관절 배치 제외
     if min(upper_arm_length, forearm_length, shoulder_wrist_length) == 0:
         # 관측 불가 처리 결과 반환
-        return unobservable(base, "ARM_GEOMETRY_DEGENERATE", **lengths)
+        return absentArm(base, "ARM_GEOMETRY_DEGENERATE", **lengths)
 
     # 팔꿈치에서 어깨와 손목으로 향하는 단위 벡터의 내적으로 내각 코사인 계산
     elbow_cosine = ((shoulder.x - elbow.x) / upper_arm_length) * (
@@ -171,7 +171,7 @@ def armObservations(
 
 # 연속 관측의 필드와 동작을 묶을 자료형 선언
 @dataclass(slots=True)
-class _Run:
+class _Span:
     # 연속 구간 식별자를 보관할 자료형 선언
     continuity_id: int
     # 구간 안에서만 유효한 추적 식별자를 보관할 자료형 선언
@@ -227,7 +227,7 @@ class ArmSignalTracker:
     # 초기 상태·입력 계약 구성
     def __init__(self) -> None:
         # 활성을 모를 빈 자료 생성
-        self._active: dict[tuple[int, str, str], _Run] = {}
+        self._active: dict[tuple[int, str, str], _Span] = {}
         # 관측 구간 계수기를 0 값으로 설정
         self._episode_counter = 0
         # 이전 시각 밀리초를 아직 없는 상태로 초기화
@@ -240,7 +240,7 @@ class ArmSignalTracker:
         self._finished = False
 
     # 원본과 추적 구간 및 관측 종류를 결합해 안정적인 식별자를 생성
-    def episodeId(self, run: _Run) -> str:
+    def episodeId(self, run: _Span) -> str:
         # 동일성 정보를 다음 항목으로 구성
         identity = {
             # 계수기 필드 기록
@@ -476,7 +476,7 @@ class ArmSignalTracker:
         return detections, role_by_id, pose_by_id, pts_time, relative_time, source_identity
 
     # 현재 표본을 기존 연속 관측과 연결해 추적 상태를 갱신
-    def update(
+    def episodes(
         self,
         frame: RecordedFrame,
         roles: tuple[RoleHypothesis, ...],
@@ -492,7 +492,7 @@ class ArmSignalTracker:
             source_identity,
         ) = self.inputValidation(frame, roles, poses)
         # 프레임 기록에 저장용 관측 기록 저장
-        frame_record = frame.sample.as_record()
+        frame_record = frame.sample.record()
         # 너비·높이를 다음 항목으로 구성
         width, height = frame_record["width"], frame_record["height"]
         # 원본 시작점 기준 밀리초에 프레임의 표본의 원본 시작점 기준 밀리초 저장
@@ -547,7 +547,7 @@ class ArmSignalTracker:
                 # 현재가 없는지 확인
                 if current is None:
                     # 활성의 선택 항목에 연속 관측 처리 결과 저장
-                    self._active[key] = _Run(
+                    self._active[key] = _Span(
                         continuity_id=frame.continuity_id,
                         track_id=detection.track_id,
                         side=arm["side"],
@@ -584,7 +584,7 @@ class ArmSignalTracker:
         return tuple(emitted)
 
     # 남은 연속 관측을 마감하고 최종 결과를 반환
-    def finish(self) -> tuple[dict[str, Any], ...]:
+    def completion(self) -> tuple[dict[str, Any], ...]:
         # 종료 여부 확인
         if self._finished:
             # 빈 튜플 반환

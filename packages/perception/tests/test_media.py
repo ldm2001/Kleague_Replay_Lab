@@ -12,7 +12,7 @@ import pytest
 from replay_perception import media
 
 # 각 시간 값의 개별 시간 기준 사용 확인
-def test_timestamp_uses_each_values_own_time_base():
+def test_timebase_conversion():
     # 원본 시간축의 시각 값이 200인지 확인
     assert media.timestamp(45_000, Fraction(1, 90_000), 300, Fraction(1, 1_000)) == 200
 
@@ -24,7 +24,7 @@ def test_timestamp_uses_each_values_own_time_base():
     (1, Fraction(-1, 1000), 0, Fraction(1, 1000), "TIMELINE_TIMEBASE_INVALID"),
     (1, Fraction(1, 1000), None, Fraction(1, 1000), "TIMELINE_ORIGIN_MISSING"),
 ])
-def test_invalid_timestamps_are_never_replaced_with_nominal_fps(
+def test_invalid_timestamp(
     pts, base, origin, origin_base, reason
 ):
     # 입력값 오류 발생 기대
@@ -33,7 +33,7 @@ def test_invalid_timestamps_are_never_replaced_with_nominal_fps(
         media.timestamp(pts, base, origin, origin_base)
 
 # 첨부 이미지의 영상 선택 제외 확인
-def test_attached_picture_is_not_selected_as_the_video():
+def test_attached_picture():
     # 필요한 속성만 갖춘 모의 객체 생성
     picture = SimpleNamespace(index=0, type="video", disposition=1024)
     # 필요한 속성만 갖춘 모의 객체 생성
@@ -44,14 +44,14 @@ def test_attached_picture_is_not_selected_as_the_video():
     assert media.videoStream((picture, audio, video)) is video
 
 # 첨부 이미지만 있는 입력의 영상 거부 확인
-def test_attached_picture_alone_is_not_a_supported_video():
+def test_picture_only():
     # 입력값 오류 발생 기대
     with pytest.raises(ValueError, match="VIDEO_STREAM_ABSENT"):
         # 선택한 원본 영상 스트림 실행
         media.videoStream((SimpleNamespace(type="video", disposition=1024),))
 
 # 시험 영상 생성
-def make_video(path, *, offset=0):
+def video_file(path, *, offset=0):
     # 실행 명령의 시험 항목 구성
     command = [
         "ffmpeg",
@@ -76,19 +76,19 @@ def make_video(path, *, offset=0):
     assert result.returncode == 0, result.stderr
 
 # 실제 디코더의 원본 시각 오프셋 보존과 영상 상대 시간 표본화 확인
-def test_real_decoder_preserves_offset_pts_and_samples_video_relative_time(tmp_path):
+def test_offset_pts(tmp_path):
     # 실제 디코더의 원본 시각 오프셋 보존과 영상 상대 시간 표본화의 선택적 의존성 유무 확인
     pytest.importorskip("av")
     # 파일 경로 준비
     path = tmp_path / "offset.mkv"
     # 디코더 검사용 합성 영상 실행
-    make_video(path, offset=.3)
+    video_file(path, offset=.3)
     # 원본 표시 시각을 보존할 영상 읽기 객체의 사용 구간 시작
     with media.VideoReader(path) as reader:
         # 영상 읽기 객체의 비교 자료 생성
         samples = list(reader)
         # 저장 계약에 맞춘 직렬화 자료 생성
-        info = reader.as_record()
+        info = reader.record()
     # 밀리초 원본 시각 목록 값이 0 · 500인지 확인
     assert [sample.timestamp_ms for sample in samples] == [0, 500]
     # 원본 표시 시각 값이 300인지 확인
@@ -114,7 +114,7 @@ def test_real_decoder_preserves_offset_pts_and_samples_video_relative_time(tmp_p
 @pytest.mark.parametrize(
     "end,expected_ms,expected_pts", [(800, [200, 700], [500, 1000]), (700, [200], [500])]
 )
-def test_requested_range_uses_original_video_time_and_excludes_end(
+def test_time_range(
     tmp_path, end, expected_ms, expected_pts
 ):
     # 원본 영상 시간 기준 구간과 끝점 제외의 선택적 의존성 유무 확인
@@ -122,7 +122,7 @@ def test_requested_range_uses_original_video_time_and_excludes_end(
     # 파일 경로 준비
     path = tmp_path / "range.mkv"
     # 디코더 검사용 합성 영상 실행
-    make_video(path, offset=.3)
+    video_file(path, offset=.3)
     # 원본 표시 시각을 보존할 영상 읽기 객체의 사용 구간 시작
     with media.VideoReader(path, start_ms=200, end_ms=end) as reader:
         # 영상 읽기 객체의 비교 자료 생성
@@ -144,7 +144,7 @@ def test_requested_range_uses_original_video_time_and_excludes_end(
         (0, None, True),
     ],
 )
-def test_invalid_scan_range_is_rejected(tmp_path, start, end, interval):
+def test_invalid_range(tmp_path, start, end, interval):
     # 입력값 오류 발생 기대
     with pytest.raises(ValueError, match="SCAN_RANGE_INVALID"):
         # 원본 표시 시각을 보존할 영상 읽기 객체 실행
@@ -153,7 +153,7 @@ def test_invalid_scan_range_is_rejected(tmp_path, start, end, interval):
         )
 
 # 잘못된 입력의 명시적 오류와 원본 보존 확인
-def test_bad_input_is_an_explicit_error_and_original_is_unchanged(tmp_path):
+def test_bad_media(tmp_path):
     # 잘못된 입력의 명시적 오류와 원본 보존의 선택적 의존성 유무 확인
     pytest.importorskip("av")
     # 파일 경로 준비
@@ -172,13 +172,13 @@ def test_bad_input_is_an_explicit_error_and_original_is_unchanged(tmp_path):
     assert path.read_bytes() == original
 
 # 빈 요청 구간의 사람·공 부재 해석 방지 확인
-def test_empty_requested_range_does_not_mean_no_people_or_ball(tmp_path):
+def test_empty_range(tmp_path):
     # 빈 요청 구간의 사람·공 부재 해석 방지의 선택적 의존성 유무 확인
     pytest.importorskip("av")
     # 파일 경로 준비
     path = tmp_path / "short.mkv"
     # 디코더 검사용 합성 영상 실행
-    make_video(path)
+    video_file(path)
     # 프레임 계약 오류 발생 기대
     with pytest.raises(ValueError, match="NO_VIDEO_FRAMES_IN_RANGE"):
         # 원본 표시 시각을 보존할 영상 읽기 객체의 사용 구간 시작
@@ -187,7 +187,7 @@ def test_empty_requested_range_does_not_mean_no_people_or_ball(tmp_path):
             list(reader)
 
 # 가변 프레임 시각의 표본 일정 대체 방지 확인
-def test_variable_frame_timestamps_are_not_replaced_by_sampling_schedule(tmp_path):
+def test_variable_framerate(tmp_path):
     # 가변 프레임 시각의 표본 일정 대체 방지의 선택적 의존성 유무 확인
     pytest.importorskip("av")
     # 파일 경로 준비
@@ -230,7 +230,7 @@ def test_variable_frame_timestamps_are_not_replaced_by_sampling_schedule(tmp_pat
     assert [sample.decoded_index for sample in samples] == [0, 3, 7]
 
 # 실제 첨부 이미지 건너뜀 확인
-def test_real_attached_picture_is_skipped(tmp_path):
+def test_cover_stream(tmp_path):
     # 영상 디코더 의존성 준비
     av = pytest.importorskip("av")
     # 포함 영역 준비
@@ -319,7 +319,7 @@ def test_real_attached_picture_is_skipped(tmp_path):
     "timestamps,reason",
     [([0, None], "TIMELINE_PTS_MISSING"), ([500, 400], "TIMELINE_NON_MONOTONIC")],
 )
-def test_bad_decoder_timeline_fails_and_closes_container(tmp_path, monkeypatch, timestamps, reason):
+def test_bad_timeline(tmp_path, monkeypatch, timestamps, reason):
     # 영상 디코더 의존성 준비
     av = pytest.importorskip("av")
     # 파일 경로 준비
@@ -371,7 +371,7 @@ def test_bad_decoder_timeline_fails_and_closes_container(tmp_path, monkeypatch, 
     assert closed == [True]
 
 # 색상 변환 실패 표본의 전달 수 제외 확인
-def test_failed_rgb_conversion_is_not_counted_as_a_delivered_sample(tmp_path, monkeypatch):
+def test_conversion_error(tmp_path, monkeypatch):
     # 영상 디코더 의존성 준비
     av = pytest.importorskip("av")
     # 파일 경로 준비
@@ -391,7 +391,7 @@ def test_failed_rgb_conversion_is_not_counted_as_a_delivered_sample(tmp_path, mo
     )
 
     # 색상 변환 실패 모사
-    def fail_conversion(**_kwargs):
+    def conversion_error(**_kwargs):
         # 색상 변환 실패 모사의 예외 상황 재현
         raise RuntimeError("conversion failed")
     # 필요한 속성만 갖춘 모의 객체 생성
@@ -405,7 +405,7 @@ def test_failed_rgb_conversion_is_not_counted_as_a_delivered_sample(tmp_path, mo
         width=64,
         # 영상 높이의 호출 조건 지정
         height=48,
-        to_ndarray=fail_conversion,
+        to_ndarray=conversion_error,
     )
     # 자원 종료 여부의 빈 누적 공간 생성
     closed = []
@@ -424,16 +424,16 @@ def test_failed_rgb_conversion_is_not_counted_as_a_delivered_sample(tmp_path, mo
             # 영상 읽기 객체의 비교 자료 실행
             list(reader)
     # 원본 표본 수 값이 0인지 확인
-    assert reader.as_record()["sampleCount"] == 0
+    assert reader.record()["sampleCount"] == 0
     # 변환 실패로 첫 표본 시각이 기록되지 않았는지 확인
-    assert reader.as_record()["firstSampleMs"] is None
+    assert reader.record()["firstSampleMs"] is None
     # 변환 실패로 마지막 표본 시각이 기록되지 않았는지 확인
-    assert reader.as_record()["lastSampleMs"] is None
+    assert reader.record()["lastSampleMs"] is None
     # 자원 종료 여부 값이 참인지 확인
     assert closed == [True]
 
 # 후보 한정 구간의 표본 선택과 마지막 구간 뒤 조기 종료 확인
-def test_windowed_reader_samples_only_requested_windows_and_stops_after_last(tmp_path):
+def test_windowed_reader(tmp_path):
     # 후보 한정 구간의 선택적 의존성 유무 확인
     pytest.importorskip("av")
     # 2초 길이 합성 영상 생성
@@ -467,7 +467,7 @@ def test_windowed_reader_samples_only_requested_windows_and_stops_after_last(tmp
         path, start_ms=0, end_ms=2000, interval_ms=100, windows=((200, 500), (1200, 1500))
     ) as reader:
         samples = list(reader)
-        info = reader.as_record()
+        info = reader.record()
     # 요청한 두 후보 구간 내부 시각만 표본화됐는지 확인
     assert [sample.timestamp_ms for sample in samples] == [200, 300, 400, 1200, 1300, 1400]
     # 마지막 후보 구간 이후 남은 영상을 끝까지 읽지 않고 멈췄는지 확인
@@ -489,7 +489,7 @@ def test_windowed_reader_samples_only_requested_windows_and_stops_after_last(tmp
         ((0, 1200),),
     ],
 )
-def test_windowed_reader_rejects_invalid_windows(tmp_path, windows):
+def test_invalid_windows(tmp_path, windows):
     # 입력값 오류 발생 기대
     with pytest.raises(ValueError, match="SCAN_RANGE_INVALID"):
         # 잘못된 후보 구간 목록 전달
@@ -498,7 +498,7 @@ def test_windowed_reader_rejects_invalid_windows(tmp_path, windows):
         )
 
 # 긴 공백을 둔 두 후보 구간에서 창 간 위치 이동으로 중간 복호화 생략 확인
-def test_windowed_reader_seeks_across_long_gap_between_windows(tmp_path):
+def test_window_seek(tmp_path):
     # 후보 한정 구간의 선택적 의존성 유무 확인
     pytest.importorskip("av")
     # 10초 길이 합성 영상 생성
@@ -532,7 +532,7 @@ def test_windowed_reader_seeks_across_long_gap_between_windows(tmp_path):
         path, start_ms=0, end_ms=10000, interval_ms=100, windows=((500, 900), (8000, 8400))
     ) as reader:
         samples = list(reader)
-        info = reader.as_record()
+        info = reader.record()
     # 두 구간 내부 시각만 순서대로 표본화됐는지 확인
     assert [sample.timestamp_ms for sample in samples] == [
         500,

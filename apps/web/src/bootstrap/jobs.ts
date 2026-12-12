@@ -1,6 +1,6 @@
 // 분석 처리 유스케이스와 저장소 계약 가져옴
 import {
-    claim,
+    jobLease,
     evidence as evidenceCase,
     progress as progressCase,
     result as resultCase
@@ -43,7 +43,7 @@ export const jobs = (): JobApiDependencies => {
     // 해시 어댑터 생성
     const hasher = hash();
     // 작업 선점 유스케이스 생성
-    const operation = claim({
+    const operation = jobLease({
         clock,
         hasher,
         repository,
@@ -71,7 +71,7 @@ export const jobs = (): JobApiDependencies => {
     // 증거 업로드 권한 유스케이스 생성
     const evidence = evidenceCase({ clock, hasher, repository, storage: source });
     // 작업 의존성 저장
-    cached = { key: env("WORKER_AUTH_TOKEN"), claim: operation, progress: state, result, evidence };
+    cached = { key: env("WORKER_AUTH_TOKEN"), lease: operation, progress: state, result, evidence };
     // 작업 의존성 반환
     return cached;
 };

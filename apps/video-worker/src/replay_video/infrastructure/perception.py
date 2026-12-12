@@ -16,7 +16,7 @@ from ..domain.models import (
     VideoMetadata,
 )
 from .sounds import observations as source_audio_observations
-from .tracking import summaries
+from .tracking import pointSummaries, summaries
 
 
 # 관측만으로 새로 만들 수 있는 증거 후보 수 상한 정의
@@ -41,7 +41,7 @@ _MODEL_CACHE_LOCK = threading.Lock()
 _MODEL_CACHE: dict[tuple[Any, ...], Any] = {}
 
 # 프로세스 안에 보관한 승인 모델 캐시 비움
-def clearModelCache() -> None:
+def cacheReset() -> None:
     # 동시 작업 접근을 막고 모델 캐시 초기화
     with _MODEL_CACHE_LOCK:
         # 보관된 모든 모델 묶음 제거
@@ -94,7 +94,7 @@ def candidateSpan(
     return (start, end) if start < end else None
 
 # 인접하거나 겹치는 구간 목록을 오름차순으로 병합
-def mergeSpans(
+def mergedSpans(
     spans: list[tuple[int, int]], merge_gap_ms: int
 ) -> tuple[tuple[int, int], ...]:
     ordered = sorted(spans)
@@ -136,7 +136,7 @@ def candidateWindows(
         span = candidateSpan(item, duration_ms, padding_ms)
         if span is None:
             continue
-        trial = mergeSpans([*selected, span], merge_gap_ms)
+        trial = mergedSpans([*selected, span], merge_gap_ms)
         total_ms = sum(end - start for start, end in trial)
         if max_total_ms is not None and selected and total_ms > max_total_ms:
             continue
@@ -146,10 +146,10 @@ def candidateWindows(
         # 한정할 후보 구간이 없음을 반환
         return None
     # 정렬과 병합이 끝난 불변 구간 목록 반환
-    return mergeSpans(selected, merge_gap_ms)
+    return mergedSpans(selected, merge_gap_ms)
 
 # 승인된 로컬 모델의 비공개 시각·음향 관측 생성
-def localObservations(
+def localScan(
     source: Path,
     output: Path,
     *,
@@ -278,7 +278,7 @@ def adaptation(
     identifiers = set()
 
     # 요약 누락 표시와 제외 사유 기록
-    def omitted(reason: str) -> None:
+    def omission(reason: str) -> None:
         # 상한 때문에 요약 일부가 생략되었음을 기록
         summary["truncated"] = True
         # 같은 요약 생략 사유 중복 여부 확인
@@ -307,7 +307,7 @@ def adaptation(
         # 관측 사건 요약 개수 상한 확인
         if len(incidents) >= MAX_INCIDENTS:
             # 개수 상한으로 보존하지 못한 요약의 제한 사유 기록
-            omitted("INCIDENT_SUMMARY_LIMIT")
+            omission("INCIDENT_SUMMARY_LIMIT")
             # 상한 또는 구간 제한을 넘긴 관측 요약 건너뜀
             continue
         # 관측 사건의 원본 시작·종료 시각 읽음
@@ -327,7 +327,7 @@ def adaptation(
         # 증거 구간 길이가 허용 상한을 초과하는지 확인
         if window_end - window_start > MAX_WINDOW_MS:
             # 긴 관측 구간을 임의 절단하지 않고 생략 사유 기록
-            omitted("OBSERVATION_WINDOW_TOO_LONG")
+            omission("OBSERVATION_WINDOW_TOO_LONG")
             # 상한 또는 구간 제한을 넘긴 관측 요약 건너뜀
             continue
         # 새 관측 구간과 합쳐도 길이 상한을 지키는 기존 후보 탐색
@@ -358,7 +358,7 @@ def adaptation(
             # 모델 관측으로 새로 생성할 후보 수 상한 확인
             if created >= MAX_NEW_CANDIDATES:
                 # 개수 상한으로 보존하지 못한 요약의 제한 사유 기록
-                omitted("INCIDENT_SUMMARY_LIMIT")
+                omission("INCIDENT_SUMMARY_LIMIT")
                 # 상한 또는 구간 제한을 넘긴 관측 요약 건너뜀
                 continue
             # 검증되지 않은 관측 근거를 보존할 중립 후보 생성
@@ -426,7 +426,20 @@ def adaptation(
     return PerceptionOutput(tuple(result), perception)
 
 # 확장된 후보 구간의 원시 추적 요약 재계산
-def trackingRefresh(root: Path, result: PerceptionOutput, check_cancelled=None) -> PerceptionOutput:
+def trackingSync(
+    root: Path,
+    result: PerceptionOutput,
+    check_cancelled=None,
+    *,
+    memory_trace: tuple[tuple[tuple[int, bool, bool, int | None], ...], bool, str] | None = None,
+) -> PerceptionOutput:
+    # 동일 작업에서 전달된 메모리 추적 표본이 있으면 디스크 재읽기 없이 출처 검증 후 재집계
+    if memory_trace is not None:
+        points, complete, trace_sha256 = memory_trace
+        if trace_sha256 != result.perception["sourceSha256"]:
+            raise ValueError("TRACKING_SOURCE_MISMATCH")
+        candidates = pointSummaries(points, result.candidates, complete)
+        return PerceptionOutput(candidates, result.perception)
     # 모델 관측으로 확장된 새 후보 구간에 맞춰 전체 원본 표본 재집계
     root = Path(root).resolve()
     # 후보 재집계에 필요한 추적 요약과 원시 표본 경로 생성
@@ -470,7 +483,7 @@ def trackingRefresh(root: Path, result: PerceptionOutput, check_cancelled=None) 
     with trace_path.open(encoding="utf-8") as stream:
 
         # 보존된 원시 관측의 후보 추적 표본 읽음
-        def samples():
+        def rows():
             # 취소 검사 주기를 위한 읽은 표본 수 초기화
             count = 0
             # 실제로 읽은 원시 자료의 누적 바이트 수 초기화
@@ -499,7 +512,7 @@ def trackingRefresh(root: Path, result: PerceptionOutput, check_cancelled=None) 
                 yield json.loads(line)
         # 확장된 후보 시간 구간과 전체 추적 표본의 대응 재집계
         candidates = summaries(
-            samples(), result.candidates, summary.get("coverage_status") == "MATCHES_METADATA"
+            rows(), result.candidates, summary.get("coverage_status") == "MATCHES_METADATA"
         )
     # 재집계된 후보와 기존 모델 관측 반환
     return PerceptionOutput(candidates, result.perception)
@@ -517,19 +530,28 @@ class PerceptionAdapter:
         audio_enabled: bool = False,
         observe_audio=None,
         scope: str | None = None,
+        audio_provider: Callable[[Path, VideoMetadata], dict[str, Any]] | None = None,
+        trace_provider: Callable[[], tuple[tuple[tuple[int, bool, bool, int | None], ...], bool, str] | None] | None = None,
+        preserve_existing_tracking: bool = False,
     ) -> None:
         # 외부 작업 진행 알림 함수 보존
         self.progress = progress
         # 외부 작업 취소 검사 함수 보존
         self.check_cancelled = check_cancelled
         # 주입된 관측기 또는 승인된 로컬 관측기 선택
-        self.observationRun = observe or localObservations
+        self.observationRun = observe or localScan
         # 시각·음향 결합 실행 여부 보존
         self.audio_enabled = audio_enabled
         # 주입된 음향 관측기 또는 원본 음향 관측기 선택
         self.observe_audio = observe_audio or source_audio_observations
         # 명시적 관측 범위 설정 보존
         self.scope = scope
+        # 백그라운드 선행 음향 관측 결과 공급자 보존
+        self.audio_provider = audio_provider
+        # 단일 시각 스캔의 메모리 추적 표본 공급자 보존
+        self.trace_provider = trace_provider
+        # 2단계 보강에서 1단계 추적 요약을 유지할지 여부 보존
+        self.preserve_existing_tracking = preserve_existing_tracking
         # 음향 결합 여부에 맞는 파이프라인 판본 선택
         self.pipeline_version = (
             AV_OBSERVER_PIPELINE_VERSION if audio_enabled else LOCAL_OBSERVER_PIPELINE_VERSION
@@ -591,9 +613,13 @@ class PerceptionAdapter:
             if self.progress is not None:
                 # 원본 음향 관측 시작 상태 전달
                 self.progress("EXTRACTING_FACTS", 28, "source-audio-observation")
-            # 같은 원본의 음향 단서와 시간축 및 구현 출처 수집
-            kwargs["audio_input"] = self.observe_audio(
-                Path(source), duration_ms=metadata.duration_ms, check_cancelled=self.check_cancelled
+            # 선행 백그라운드 음향 결과가 있으면 합류하고 없으면 동기 수집
+            kwargs["audio_input"] = (
+                self.audio_provider(Path(source), metadata)
+                if self.audio_provider is not None
+                else self.observe_audio(
+                    Path(source), duration_ms=metadata.duration_ms, check_cancelled=self.check_cancelled
+                )
             )
         # 관측 전용 하위 경로에 원시 모델·음향 관측 실행
         raw = self.observationRun(Path(source), Path(root) / "perception", **kwargs)
@@ -613,12 +639,35 @@ class PerceptionAdapter:
         if self.check_cancelled is not None:
             # 취소된 작업의 후속 결과 처리 중단
             self.check_cancelled()
-        # 관측 요약을 후보로 연결한 뒤 확장 구간의 추적 재집계
-        result = trackingRefresh(
-            Path(root),
-            adaptation(raw, Path(root), metadata, candidates, shots),
-            self.check_cancelled,
-        )
+        # 2단계 보강에서 변경되지 않은 1단계 후보의 추적 요약 보존용 원래 구간 기록
+        original_spans = {item.index: (item.start_ms, item.end_ms) for item in candidates}
+        # 관측 요약을 후보로 연결
+        adapted = adaptation(raw, Path(root), metadata, candidates, shots)
+        if self.preserve_existing_tracking:
+            # 구간이 유지된 1단계 후보는 기존 추적을 유지하고 확장·신규 후보만 추적 비움
+            changed = False
+            preserved: list[Candidate] = []
+            for item in adapted.candidates:
+                if original_spans.get(item.index) == (item.start_ms, item.end_ms):
+                    preserved.append(item)
+                else:
+                    changed = True
+                    preserved.append(replace(item, tracking=None))
+            perception_result = adapted.perception
+            if changed and "TRACKING_TRACE_UNAVAILABLE" not in perception_result["summary"]["reasons"]:
+                perception_result = deepcopy(perception_result)
+                perception_result["summary"]["reasons"].append("TRACKING_TRACE_UNAVAILABLE")
+            result = PerceptionOutput(tuple(preserved), perception_result)
+        else:
+            # 단일 스캔 메모리 추적 표본이 있으면 디스크 재파싱 없이 재집계
+            memory_trace = self.trace_provider() if self.trace_provider is not None else None
+            # 확장 구간의 추적 재집계
+            result = trackingSync(
+                Path(root),
+                adapted,
+                self.check_cancelled,
+                memory_trace=memory_trace,
+            )
         # 결과 변환 전후에도 작업 취소 요청 확인
         if self.check_cancelled is not None:
             # 취소된 작업의 후속 결과 처리 중단

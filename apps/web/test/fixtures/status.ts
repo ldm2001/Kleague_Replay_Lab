@@ -11,7 +11,7 @@ import type {
 import { mediaView } from "../../src/application/use-cases/status/view";
 
 // 트랜잭션 밖 질의를 거부하고 요청한 트랜잭션 설정을 기록하는 가짜 읽기 데이터베이스 구성
-export const readDatabase = (
+export const dbRows = (
     read: (statement: SQL) => Promise<unknown>,
     configs: unknown[] = []
 ) => ({

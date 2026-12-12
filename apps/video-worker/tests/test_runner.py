@@ -15,7 +15,7 @@ from replay_video.infrastructure.ports import media
 from replay_video.worker import job as real_job
 
 # 워커 호출 규약 모형
-class ApiFake:
+class StubApi:
 
     # 초기 상태·입력 계약 구성
     def __init__(self, source: Path) -> None:
@@ -29,7 +29,7 @@ class ApiFake:
         self.uploads: list[str] = []
 
     # 시험용 작업 선점 결과 반환
-    def claim(self, kind: str) -> dict[str, object]:
+    def lease(self, kind: str) -> dict[str, object]:
         # 고정 작업 임대 반환
         return {
             "jobId": "11111111-1111-4111-8111-111111111111",
@@ -100,7 +100,7 @@ def test_validation(tmp_path: Path) -> None:
     # 샷 전환과 움직임을 포함한 시험 영상 생성
     fixture(source)
     # 서버 호출을 이력에 남기는 가짜 통신 객체 생성
-    api = ApiFake(source)
+    api = StubApi(source)
 
     # 검증 작업 실행
     assert cycle(api, "VALIDATE_VIDEO", tmp_path / "work") is True
@@ -121,7 +121,7 @@ def test_analysis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # 샷 전환과 움직임을 포함한 시험 영상 생성
     fixture(source)
     # 서버 호출을 이력에 남기는 가짜 통신 객체 생성
-    api = ApiFake(source)
+    api = StubApi(source)
     # 운영 관측 모델을 로드하지 않는 기존 미디어 파이프라인 회귀 테스트
     monkeypatch.setattr("replay_video.runner.job", partial(real_job, ports=media()))
 
@@ -169,7 +169,7 @@ def test_stale(tmp_path: Path) -> None:
     fixture(source)
 
     # 결과 제출 시 임대 만료 오류를 내는 서버 대역
-    class Stale(ApiFake):
+    class StaleApi(StubApi):
 
         # 결과 반환 모형
         def result(self, _job: dict[str, object], _payload: dict[str, object]) -> dict[str, object]:
@@ -177,7 +177,7 @@ def test_stale(tmp_path: Path) -> None:
             raise HttpError("http-409")
 
     # 작업 선점부터 결과 제출까지 한 차례 결과이 참인지 확인
-    assert cycle(Stale(source), "VALIDATE_VIDEO", tmp_path / "work") is True
+    assert cycle(StaleApi(source), "VALIDATE_VIDEO", tmp_path / "work") is True
 
 # 진행률 상태 갱신 확인
 def test_pulse(tmp_path: Path) -> None:
@@ -186,9 +186,9 @@ def test_pulse(tmp_path: Path) -> None:
     # 입력 영상에 시험 내용을 기록
     source.write_bytes(b"video")
     # 서버 호출을 이력에 남기는 가짜 통신 객체 생성
-    api = ApiFake(source)
+    api = StubApi(source)
     # 진행률 갱신에 사용할 분석 작업 임대 획득
-    item = api.claim("ANALYZE_VIDEO")
+    item = api.lease("ANALYZE_VIDEO")
 
     # 진행률 갱신과 상태 전송 실행
     with Pulse(api, item, "SEGMENTING", interval=0.005) as pulse:
@@ -211,28 +211,28 @@ def test_pulse(tmp_path: Path) -> None:
 # 첫 조회 실패 뒤 다음 반복에서 정상 작업 처리
 def test_recovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # 첫 조회 실패 후 복구 모형
-    class Recovery(ApiFake):
+    class Recovery(StubApi):
         # 실패 횟수를 시험 조건에 맞춰 고정
         failures = 0
 
         # 시험용 작업 선점 결과 반환
-        def claim(self, kind: str) -> dict[str, object] | None:
+        def lease(self, kind: str) -> dict[str, object] | None:
             # 첫 번째 선점 호출에서만 일시 오류 발생
             if self.failures == 0:
                 # 실패 횟수에 이번 실행분 누적
                 self.failures += 1
                 # 시험용 작업 선점 결과 경로를 재현하는 예외 발생
                 raise HttpError("http-500")
-            # 분석 작업 조회에는 할당할 작업이 없는 경로 선택
-            if kind == "ANALYZE_VIDEO":
-                # 할당할 분석 작업이 없음을 반환
+            # 분석·보강 작업 조회에는 할당할 작업이 없는 경로 선택
+            if kind in ("ANALYZE_VIDEO", "ENRICH_PERCEPTION"):
+                # 할당할 분석·보강 작업이 없음을 반환
                 return None
             # 제출 결과 이력이 있는 경우에만 다음 단계 실행
             if self.results:
                 # 시험용 작업 선점 결과 경로를 재현하는 예외 발생
                 raise KeyboardInterrupt()
             # 이후 검증 작업 조회는 정상 가짜 선점 처리로 복귀
-            return super().claim(kind)
+            return super().lease(kind)
 
     # 입력 영상을 시험용 기준 경로에서 구성
     source = tmp_path / "sample.mp4"
@@ -256,7 +256,7 @@ def test_recovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 # 진행 전송 중첩 시 이전 상태 갱신의 지연 저장 방지
 def test_order(tmp_path: Path) -> None:
     # 상태 갱신 지연 모형
-    class Delayed(ApiFake):
+    class SlowHeartbeat(StubApi):
 
         # 진행률 보고 모형
         def progress(self, item, stage, percent, message=None):
@@ -272,11 +272,11 @@ def test_order(tmp_path: Path) -> None:
     # 갱신 진입과 대기 해제 및 새 보고 완료를 구분할 신호 생성
     pending, release, finished = Event(), Event(), Event()
     # 임대 갱신 요청을 지연시키는 통신 대역 생성
-    api = Delayed(tmp_path / "unused")
+    api = SlowHeartbeat(tmp_path / "unused")
     # 짧은 주기로 갱신하는 진행률 관리 객체 생성
     pulse = Pulse(api, {}, "SEGMENTING", interval=0.001)
     # 동시 실행 동작을 확인할 시험 스레드 생성
-    heartbeat = Thread(target=pulse.beat)
+    heartbeat = Thread(target=pulse.loop)
     # 임대 갱신을 별도 스레드에서 시작
     heartbeat.start()
     # 새 상태 전송 전에 기존 갱신이 지연 지점에 도달했는지 확인
@@ -308,14 +308,14 @@ def test_order(tmp_path: Path) -> None:
     assert api.progresses[-1] == ("BUILDING_EVIDENCE", 70)
 
 # 상태·수락 결과의 지연된 상태 요청 대기 방지 확인
-def test_pulse_state_and_accepted_result_do_not_wait_for_blocked_heartbeat_request(
+def test_nonblocking_pulse(
     tmp_path: Path,
 ) -> None:
     # 갱신 차단과 해제 및 검사·제출 완료를 구분할 신호 생성
     blocked, release, checked, submitted = Event(), Event(), Event(), Event()
 
     # 임대 갱신만 지연시켜 다른 동작의 비차단 여부를 시험하는 대역
-    class BlockedHeartbeat(ApiFake):
+    class PulseBarrier(StubApi):
 
         # 진행률 보고 모형
         def progress(self, item, stage, percent, message=None):
@@ -329,15 +329,15 @@ def test_pulse_state_and_accepted_result_do_not_wait_for_blocked_heartbeat_reque
             return super().progress(item, stage, percent, message)
 
     # 임대 갱신 응답이 멈추는 서버 대역 생성
-    api = BlockedHeartbeat(tmp_path / "unused")
+    api = PulseBarrier(tmp_path / "unused")
     # 검증 작업의 짧은 주기 임대 갱신 객체 생성
-    pulse = Pulse(api, api.claim("VALIDATE_VIDEO"), "VALIDATING", interval=0.001)
+    pulse = Pulse(api, api.lease("VALIDATE_VIDEO"), "VALIDATING", interval=0.001)
     # 임대 갱신 스레드의 시작과 종료를 관리하는 범위 진입
     with pulse:
         # 동시 검사 전에 갱신 요청이 차단됐는지 확인
         assert blocked.wait(2)
         # 동시 실행 동작을 확인할 시험 스레드 생성
-        checker = Thread(target=lambda: (pulse.check(), checked.set()))
+        checker = Thread(target=lambda: (pulse.guard(), checked.set()))
         # 동시 실행 동작을 확인할 시험 스레드 생성
         finisher = Thread(target=lambda: (pulse.submission({"kind": "VALIDATED"}), submitted.set()))
         # 임대 유효성 검사를 별도 스레드에서 시작
@@ -365,9 +365,9 @@ def test_pulse_state_and_accepted_result_do_not_wait_for_blocked_heartbeat_reque
     assert api.results == [{"kind": "VALIDATED"}]
 
 # 기한 지난 시작의 다운로드·결과 제출 전 중단 확인
-def test_stale_start_stops_before_download_or_result(tmp_path: Path) -> None:
+def test_stale_lease(tmp_path: Path) -> None:
     # 첫 진행 보고부터 임대가 만료된 서버 대역
-    class Stale(ApiFake):
+    class StaleApi(StubApi):
         # 다운로드가 시작되지 않았음을 나타내는 초기 표시 준비
         downloaded = False
 
@@ -382,7 +382,7 @@ def test_stale_start_stops_before_download_or_result(tmp_path: Path) -> None:
             self.downloaded = True
 
     # 시작부터 임대가 만료된 통신 대역 생성
-    api = Stale(tmp_path / "unused.mp4")
+    api = StaleApi(tmp_path / "unused.mp4")
 
     # 작업 선점부터 결과 제출까지 한 차례 결과이 참인지 확인
     assert cycle(api, "ANALYZE_VIDEO", tmp_path / "work") is True
@@ -392,7 +392,7 @@ def test_stale_start_stops_before_download_or_result(tmp_path: Path) -> None:
     assert api.results == []
 
 # 일시 상태 갱신 실패 시 결과 제출 없는 중단 확인
-def test_transient_heartbeat_failure_stops_job_without_submitting_result(
+def test_heartbeat_fault(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
@@ -401,7 +401,7 @@ def test_transient_heartbeat_failure_stops_job_without_submitting_result(
     failed = Event()
 
     # 주기적 임대 갱신에서 실패하는 서버 대역
-    class HeartbeatFailure(ApiFake):
+    class HeartbeatFault(StubApi):
 
         # 진행률 보고 모형
         def progress(self, item, stage, percent, message=None):
@@ -415,7 +415,7 @@ def test_transient_heartbeat_failure_stops_job_without_submitting_result(
             return super().progress(item, stage, percent, message)
 
     # 작업 중단 모형
-    def interrupted(_value, *, progress=None, check_cancelled=None, ports=None):
+    def leaseGuard(_value, *, progress=None, check_cancelled=None, ports=None):
         # 분석 함수에 진행과 취소 확인이 제공되고 기본 포트가 유지되는지 확인
         assert progress is not None and check_cancelled is not None and ports is None
         # 갱신 실패가 발생한 뒤 취소 검사를 진행하도록 대기
@@ -430,11 +430,11 @@ def test_transient_heartbeat_failure_stops_job_without_submitting_result(
     # 입력 영상에 시험 내용을 기록
     source.write_bytes(b"video")
     # 주기적 갱신 실패를 재현하는 통신 대역 생성
-    api = HeartbeatFailure(source)
+    api = HeartbeatFault(source)
     # 갱신 실패를 빠르게 재현하도록 시험 갱신 주기 축소
     monkeypatch.setattr("replay_video.runner.Pulse", partial(Pulse, interval=0.001))
     # 실제 분석 대신 갱신 실패 뒤 취소를 확인하는 작업 대역 연결
-    monkeypatch.setattr("replay_video.runner.job", interrupted)
+    monkeypatch.setattr("replay_video.runner.job", leaseGuard)
 
     # 작업 선점부터 결과 제출까지 한 차례 결과이 참인지 확인
     assert cycle(api, "ANALYZE_VIDEO", tmp_path / "work") is True
@@ -446,7 +446,7 @@ def test_transient_heartbeat_failure_stops_job_without_submitting_result(
     assert "WORKER_HEARTBEAT_FAILED" in caplog.text
 
 # 원본 다운로드 중 임대 갱신 실패 시 남은 수신과 분석 중단 확인
-def test_heartbeat_failure_during_download_stops_before_analysis(
+def test_media_fault(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
@@ -459,7 +459,7 @@ def test_heartbeat_failure_during_download_stops_before_analysis(
     started: list[object] = []
 
     # 긴 원본 수신 도중 주기적 임대 갱신이 실패하는 서버 대역
-    class SlowDownload(ApiFake):
+    class SlowMediaApi(StubApi):
 
         # 진행률 보고 모형
         def progress(self, item, stage, percent, message=None):
@@ -501,7 +501,7 @@ def test_heartbeat_failure_during_download_stops_before_analysis(
     # 입력 영상에 시험 내용을 기록
     source.write_bytes(b"video")
     # 수신 중 갱신 실패를 재현하는 통신 대역 생성
-    api = SlowDownload(source)
+    api = SlowMediaApi(source)
     # 작업별 임시 폴더를 담을 실행 루트 구성
     root = tmp_path / "work"
     # 갱신 실패를 빠르게 재현하도록 시험 갱신 주기 축소
@@ -519,7 +519,7 @@ def test_heartbeat_failure_during_download_stops_before_analysis(
     assert "worker-stopped code=WORKER_HEARTBEAT_FAILED" in caplog.text
 
 # 최종 결과 요청 지연 중 상태 갱신 지속 확인
-def test_heartbeat_continues_while_final_result_request_is_blocked(
+def test_result_heartbeat(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -527,7 +527,7 @@ def test_heartbeat_continues_while_final_result_request_is_blocked(
     submitting, heartbeating, release = Event(), Event(), Event()
 
     # 결과 제출 응답을 기다리는 동안 갱신을 관찰할 서버 대역
-    class BlockingResult(ApiFake):
+    class ResultBarrier(StubApi):
 
         # 진행률 보고 모형
         def progress(self, item, stage, percent, message=None):
@@ -550,7 +550,7 @@ def test_heartbeat_continues_while_final_result_request_is_blocked(
             return {"kind": "ACCEPTED"}
 
     # 검증 결과 반환
-    def validated(*_args, **_kwargs):
+    def validStub(*_args, **_kwargs):
         # 필요한 속성만 제공하는 대역 객체 결과 반환
         return SimpleNamespace(
             payload={"kind": "VALIDATED", "duration_ms": 1000, "width": 10, "height": 10}
@@ -561,11 +561,11 @@ def test_heartbeat_continues_while_final_result_request_is_blocked(
     # 입력 영상에 시험 내용을 기록
     source.write_bytes(b"video")
     # 결과 제출 응답만 지연시키는 서버 대역 생성
-    api = BlockingResult(source)
+    api = ResultBarrier(source)
     # 제출 중 임대 갱신을 관찰하도록 주기 축소
     monkeypatch.setattr("replay_video.runner.Pulse", partial(Pulse, interval=0.001))
     # 실제 분석 없이 검증 성공을 반환하는 작업 대역 연결
-    monkeypatch.setattr("replay_video.runner.job", validated)
+    monkeypatch.setattr("replay_video.runner.job", validStub)
     # 동시 실행 동작을 확인할 시험 스레드 생성
     worker = Thread(target=cycle, args=(api, "VALIDATE_VIDEO", tmp_path / "work"))
     # 시험 작업자의 백그라운드 실행 시작
@@ -585,7 +585,7 @@ def test_heartbeat_continues_while_final_result_request_is_blocked(
     assert api.results == [{"kind": "VALIDATED", "durationMs": 1000, "width": 10, "height": 10}]
 
 # 수락된 결과의 상태 갱신 경합 우선순위 확인
-def test_accepted_result_wins_heartbeat_stale_race(
+def test_result_race(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -593,7 +593,7 @@ def test_accepted_result_wins_heartbeat_stale_race(
     submitting, stale = Event(), Event()
 
     # 결과 수락과 임대 만료를 동시에 재현하는 서버 대역
-    class AcceptedRace(ApiFake):
+    class ResultRace(StubApi):
 
         # 진행률 보고 모형
         def progress(self, item, stage, percent, message=None):
@@ -618,7 +618,7 @@ def test_accepted_result_wins_heartbeat_stale_race(
             return {"kind": "ACCEPTED"}
 
     # 검증 결과 반환
-    def validated(*_args, **_kwargs):
+    def validStub(*_args, **_kwargs):
         # 필요한 속성만 제공하는 대역 객체 결과 반환
         return SimpleNamespace(
             payload={"kind": "VALIDATED", "duration_ms": 1000, "width": 10, "height": 10}
@@ -629,11 +629,11 @@ def test_accepted_result_wins_heartbeat_stale_race(
     # 입력 영상에 시험 내용을 기록
     source.write_bytes(b"video")
     # 결과 수락과 임대 만료가 경합하는 서버 대역 생성
-    api = AcceptedRace(source)
+    api = ResultRace(source)
     # 경합을 빠르게 재현하도록 임대 갱신 주기 축소
     monkeypatch.setattr("replay_video.runner.Pulse", partial(Pulse, interval=0.001))
     # 결과 수락 경로에 집중하도록 검증 성공 작업 대역 연결
-    monkeypatch.setattr("replay_video.runner.job", validated)
+    monkeypatch.setattr("replay_video.runner.job", validStub)
 
     # 작업 선점부터 결과 제출까지 한 차례 결과이 참인지 확인
     assert cycle(api, "VALIDATE_VIDEO", tmp_path / "work") is True
@@ -643,7 +643,7 @@ def test_accepted_result_wins_heartbeat_stale_race(
     assert len(api.results) == 1
 
 # 임대 보유 중에만 일반 처리 실패 보고 확인
-def test_normal_processing_failure_is_reported_only_while_lease_is_owned(
+def test_owned_failure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -652,22 +652,22 @@ def test_normal_processing_failure_is_reported_only_while_lease_is_owned(
     # 입력 영상에 시험 내용을 기록
     source.write_bytes(b"video")
     # 서버 호출을 이력에 남기는 가짜 통신 객체 생성
-    api = ApiFake(source)
+    api = StubApi(source)
 
     # 처리 실패 모형
-    def broken(*_args, **_kwargs):
+    def faultStub(*_args, **_kwargs):
         # 처리 실패 모형 경로를 재현하는 예외 발생
         raise ValueError("processing failed")
 
     # 분석 중 실제 처리 오류를 발생시키는 작업 대역 연결
-    monkeypatch.setattr("replay_video.runner.job", broken)
+    monkeypatch.setattr("replay_video.runner.job", faultStub)
     # 작업 선점부터 결과 제출까지 한 차례 결과이 참인지 확인
     assert cycle(api, "VALIDATE_VIDEO", tmp_path / "work") is True
     # 제출 결과 이력이 예상 계약과 일치하는지 확인
     assert api.results == [{"kind": "FAILED", "failureCode": "WORKER_ERROR", "retryable": False}]
 
 # 실패 결과 요청 지연 중 상태 갱신 지속 확인
-def test_heartbeat_continues_while_processing_failure_result_is_blocked(
+def test_failure_heartbeat(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -675,7 +675,7 @@ def test_heartbeat_continues_while_processing_failure_result_is_blocked(
     submitting, heartbeating = Event(), Event()
 
     # 실패 결과 응답을 지연시키는 서버 대역
-    class BlockingFailure(ApiFake):
+    class FailureBarrier(StubApi):
 
         # 진행률 보고 모형
         def progress(self, item, stage, percent, message=None):
@@ -698,7 +698,7 @@ def test_heartbeat_continues_while_processing_failure_result_is_blocked(
             return {"kind": "ACCEPTED"}
 
     # 처리 실패 모형
-    def broken(*_args, **_kwargs):
+    def faultStub(*_args, **_kwargs):
         # 처리 실패 모형 경로를 재현하는 예외 발생
         raise ValueError("processing failed")
 
@@ -707,11 +707,11 @@ def test_heartbeat_continues_while_processing_failure_result_is_blocked(
     # 입력 영상에 시험 내용을 기록
     source.write_bytes(b"video")
     # 실패 결과의 응답을 지연시키는 서버 대역 생성
-    api = BlockingFailure(source)
+    api = FailureBarrier(source)
     # 실패 결과 제출 중 갱신을 관찰하도록 주기 축소
     monkeypatch.setattr("replay_video.runner.Pulse", partial(Pulse, interval=0.001))
     # 실제 분석 오류를 발생시키는 작업 대역 연결
-    monkeypatch.setattr("replay_video.runner.job", broken)
+    monkeypatch.setattr("replay_video.runner.job", faultStub)
 
     # 작업 선점부터 결과 제출까지 한 차례 결과이 참인지 확인
     assert cycle(api, "VALIDATE_VIDEO", tmp_path / "work") is True
@@ -721,7 +721,7 @@ def test_heartbeat_continues_while_processing_failure_result_is_blocked(
     assert api.results == [{"kind": "FAILED", "failureCode": "WORKER_ERROR", "retryable": False}]
 
 # 수락된 실패 결과의 상태 갱신 경합 우선순위 확인
-def test_accepted_failure_result_wins_heartbeat_stale_race(
+def test_failure_race(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -729,7 +729,7 @@ def test_accepted_failure_result_wins_heartbeat_stale_race(
     submitting, stale = Event(), Event()
 
     # 실패 결과 수락과 임대 만료가 경합하는 서버 대역
-    class AcceptedFailureRace(ApiFake):
+    class FailureRace(StubApi):
 
         # 진행률 보고 모형
         def progress(self, item, stage, percent, message=None):
@@ -754,7 +754,7 @@ def test_accepted_failure_result_wins_heartbeat_stale_race(
             return {"kind": "ACCEPTED"}
 
     # 처리 실패 모형
-    def broken(*_args, **_kwargs):
+    def faultStub(*_args, **_kwargs):
         # 처리 실패 모형 경로를 재현하는 예외 발생
         raise ValueError("processing failed")
 
@@ -763,11 +763,11 @@ def test_accepted_failure_result_wins_heartbeat_stale_race(
     # 입력 영상에 시험 내용을 기록
     source.write_bytes(b"video")
     # 실패 결과 수락과 임대 만료가 경합하는 서버 대역 생성
-    api = AcceptedFailureRace(source)
+    api = FailureRace(source)
     # 실패 수락 경합을 빠르게 재현할 갱신 주기 지정
     monkeypatch.setattr("replay_video.runner.Pulse", partial(Pulse, interval=0.001))
     # 실패 결과가 생성되도록 분석 오류 대역 연결
-    monkeypatch.setattr("replay_video.runner.job", broken)
+    monkeypatch.setattr("replay_video.runner.job", faultStub)
 
     # 작업 선점부터 결과 제출까지 한 차례 결과이 참인지 확인
     assert cycle(api, "VALIDATE_VIDEO", tmp_path / "work") is True
@@ -777,7 +777,7 @@ def test_accepted_failure_result_wins_heartbeat_stale_race(
     assert api.results == [{"kind": "FAILED", "failureCode": "WORKER_ERROR", "retryable": False}]
 
 # 기한 지난 실패 결과 제출 뒤 재제출 방지 확인
-def test_stale_failure_result_attempt_stops_without_second_submission(
+def test_stale_failure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -785,7 +785,7 @@ def test_stale_failure_result_attempt_stops_without_second_submission(
     submitting, stale = Event(), Event()
 
     # 실패 결과 거부와 임대 만료가 경합하는 서버 대역
-    class RejectedFailureRace(ApiFake):
+    class ConflictRace(StubApi):
 
         # 진행률 보고 모형
         def progress(self, item, stage, percent, message=None):
@@ -810,7 +810,7 @@ def test_stale_failure_result_attempt_stops_without_second_submission(
             raise HttpError("http-409")
 
     # 처리 실패 모형
-    def broken(*_args, **_kwargs):
+    def faultStub(*_args, **_kwargs):
         # 처리 실패 모형 경로를 재현하는 예외 발생
         raise ValueError("processing failed")
 
@@ -819,11 +819,11 @@ def test_stale_failure_result_attempt_stops_without_second_submission(
     # 입력 영상에 시험 내용을 기록
     source.write_bytes(b"video")
     # 실패 결과도 거부하는 임대 만료 서버 대역 생성
-    api = RejectedFailureRace(source)
+    api = ConflictRace(source)
     # 실패 결과 거부 경합을 재현할 짧은 갱신 주기 지정
     monkeypatch.setattr("replay_video.runner.Pulse", partial(Pulse, interval=0.001))
     # 분석 오류로 실패 결과 제출 경로 유도
-    monkeypatch.setattr("replay_video.runner.job", broken)
+    monkeypatch.setattr("replay_video.runner.job", faultStub)
 
     # 작업 선점부터 결과 제출까지 한 차례 결과이 참인지 확인
     assert cycle(api, "VALIDATE_VIDEO", tmp_path / "work") is True
@@ -840,7 +840,7 @@ def test_stale_failure_result_attempt_stops_without_second_submission(
         (HttpError("http-400"), None),
     ],
 )
-def test_result_rejection_ends_only_deterministic_failures(
+def test_result_rejection(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     rejection: HttpError,
@@ -848,7 +848,7 @@ def test_result_rejection_ends_only_deterministic_failures(
 ) -> None:
 
     # 완료 결과만 거부하고 실패 결과는 수락하는 서버 대역
-    class RejectingResult(ApiFake):
+    class RejectionApi(StubApi):
 
         # 결과 반환 모형
         def result(self, _job, payload):
@@ -861,7 +861,7 @@ def test_result_rejection_ends_only_deterministic_failures(
             return {"kind": "ACCEPTED"}
 
     # 검증 결과 반환
-    def validated(*_args, **_kwargs):
+    def validStub(*_args, **_kwargs):
         # 필요한 속성만 제공하는 대역 객체 결과 반환
         return SimpleNamespace(
             payload={"kind": "VALIDATED", "duration_ms": 1000, "width": 10, "height": 10}
@@ -872,9 +872,9 @@ def test_result_rejection_ends_only_deterministic_failures(
     # 입력 영상에 시험 내용을 기록
     source.write_bytes(b"video")
     # 완료 결과를 거부하는 서버 대역 생성
-    api = RejectingResult(source)
+    api = RejectionApi(source)
     # 실제 분석 없이 검증 성공을 반환하는 작업 대역 연결
-    monkeypatch.setattr("replay_video.runner.job", validated)
+    monkeypatch.setattr("replay_video.runner.job", validStub)
 
     # 거부 뒤에도 선점 작업을 처리한 시도로 반환하는지 확인
     assert cycle(api, "VALIDATE_VIDEO", tmp_path / "work") is True
@@ -885,7 +885,7 @@ def test_result_rejection_ends_only_deterministic_failures(
     ]
 
 # 로컬 분석 작업 모형
-def local_analysis_job(*, perception: bool = False):
+def analysisJob(*, perception: bool = False):
 
     # 작업 실행 모형
     def operation(value, **_kwargs):
@@ -952,13 +952,13 @@ def local_analysis_job(*, perception: bool = False):
 
 # 미디어 증거 권한 상실 시 결과 미제출 확인
 @pytest.mark.parametrize("terminal", ["http-404", "STALE_LEASE"])
-def test_media_evidence_authorization_loss_never_submits_a_result(
+def test_media_grant_loss(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     terminal: str,
 ) -> None:
     # 미디어 증거 업로드 권한을 상실한 서버 대역
-    class LostEvidence(ApiFake):
+    class GrantLossApi(StubApi):
 
         # 시험용 증거 반환
         def evidence(self, _job, _items):
@@ -974,9 +974,9 @@ def test_media_evidence_authorization_loss_never_submits_a_result(
     # 입력 영상에 시험 내용을 기록
     source.write_bytes(b"video")
     # 미디어 증거 권한을 거부하는 서버 대역 생성
-    api = LostEvidence(source)
+    api = GrantLossApi(source)
     # 실제 인식 없이 로컬 증거 파일만 생성하는 작업 대역 연결
-    monkeypatch.setattr("replay_video.runner.job", local_analysis_job())
+    monkeypatch.setattr("replay_video.runner.job", analysisJob())
 
     # 작업 선점부터 결과 제출까지 한 차례 결과이 참인지 확인
     assert cycle(api, "ANALYZE_VIDEO", tmp_path / "work") is True
@@ -987,13 +987,13 @@ def test_media_evidence_authorization_loss_never_submits_a_result(
 
 # 인식 증거 권한 상실 시 결과 미제출 확인
 @pytest.mark.parametrize("terminal", ["http-409", "NOT_FOUND"])
-def test_perception_evidence_authorization_loss_never_submits_a_result(
+def test_perception_grant_loss(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     terminal: str,
 ) -> None:
     # 비공개 인식 업로드 권한을 상실한 서버 대역
-    class LostEvidence(ApiFake):
+    class GrantLossApi(StubApi):
 
         # 시험용 증거 반환
         def evidence(self, _job, _items):
@@ -1009,9 +1009,9 @@ def test_perception_evidence_authorization_loss_never_submits_a_result(
     # 입력 영상에 시험 내용을 기록
     source.write_bytes(b"video")
     # 비공개 인식 증거 권한을 거부하는 서버 대역 생성
-    api = LostEvidence(source)
+    api = GrantLossApi(source)
     # 비공개 인식 산출물까지 만드는 로컬 작업 대역 연결
-    monkeypatch.setattr("replay_video.runner.job", local_analysis_job(perception=True))
+    monkeypatch.setattr("replay_video.runner.job", analysisJob(perception=True))
 
     # 작업 선점부터 결과 제출까지 한 차례 결과이 참인지 확인
     assert cycle(api, "ANALYZE_VIDEO", tmp_path / "work") is True
@@ -1021,12 +1021,12 @@ def test_perception_evidence_authorization_loss_never_submits_a_result(
     assert api.uploads == []
 
 # 저장소 업로드 409의 일반 처리 실패 유지 확인
-def test_storage_put_409_remains_an_ordinary_processing_failure(
+def test_storage_conflict(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # 저장소 업로드에서 충돌 오류를 내는 서버 대역
-    class PutFailure(ApiFake):
+    class PutFaultApi(StubApi):
 
         # 업로드 모형
         def put(self, *_args):
@@ -1038,9 +1038,9 @@ def test_storage_put_409_remains_an_ordinary_processing_failure(
     # 입력 영상에 시험 내용을 기록
     source.write_bytes(b"video")
     # 저장소 업로드에서 충돌 오류를 내는 통신 대역 생성
-    api = PutFailure(source)
+    api = PutFaultApi(source)
     # 업로드 실패에 집중하도록 로컬 증거 생성 작업 대역 연결
-    monkeypatch.setattr("replay_video.runner.job", local_analysis_job())
+    monkeypatch.setattr("replay_video.runner.job", analysisJob())
 
     # 작업 선점부터 결과 제출까지 한 차례 결과이 참인지 확인
     assert cycle(api, "ANALYZE_VIDEO", tmp_path / "work") is True
@@ -1062,7 +1062,7 @@ def test_storage_put_409_remains_an_ordinary_processing_failure(
         (ValueError("source-url-invalid"), "WORKER_ERROR", False),
     ],
 )
-def test_fault_retries_only_exhausted_transient_failures(
+def test_fault_classification(
     error: Exception,
     code: str,
     retryable: bool,
@@ -1075,7 +1075,7 @@ def test_fault_retries_only_exhausted_transient_failures(
     ("point", "error"),
     [("media", Transient("media-503")), ("put", Transient("evidence-unavailable"))],
 )
-def test_exhausted_transient_failure_is_submitted_as_retryable(
+def test_transient_fault(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     point: str,
@@ -1083,7 +1083,7 @@ def test_exhausted_transient_failure_is_submitted_as_retryable(
 ) -> None:
 
     # 지정 지점에서 일시 장애를 내는 서버 대역
-    class Outage(ApiFake):
+    class Outage(StubApi):
 
         # 원본 다운로드 모형
         def media(self, url: str, target: Path, *, check_cancelled=None) -> None:
@@ -1108,7 +1108,7 @@ def test_exhausted_transient_failure_is_submitted_as_retryable(
     # 지정 지점의 일시 장애를 주입할 통신 대역 생성
     api = Outage(source)
     # 증거 업로드까지 도달하도록 로컬 증거 생성 작업 대역 연결
-    monkeypatch.setattr("replay_video.runner.job", local_analysis_job())
+    monkeypatch.setattr("replay_video.runner.job", analysisJob())
 
     # 작업 선점부터 실패 제출까지 한 차례 처리 확인
     assert cycle(api, "ANALYZE_VIDEO", tmp_path / "work") is True
@@ -1118,13 +1118,13 @@ def test_exhausted_transient_failure_is_submitted_as_retryable(
     ]
 
 # 임대 관리 시작 전 실패의 같은 분류 결과 제출 확인
-def test_failure_before_lease_pulse_uses_the_same_classification(
+def test_pre_pulse_fault(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
 
     # 작업 폴더 생성 실패 모형
-    def unavailable(*_args, **_kwargs):
+    def diskFault(*_args, **_kwargs):
         # 작업 폴더를 만들 수 없는 환경 오류 발생
         raise OSError("disk full")
 
@@ -1133,9 +1133,9 @@ def test_failure_before_lease_pulse_uses_the_same_classification(
     # 입력 영상에 시험 내용을 기록
     source.write_bytes(b"video")
     # 서버 호출을 이력에 남기는 가짜 통신 객체 생성
-    api = ApiFake(source)
+    api = StubApi(source)
     # 임대 관리 생성 전에 작업 폴더 생성이 실패하도록 연결
-    monkeypatch.setattr("replay_video.runner.tempfile.TemporaryDirectory", unavailable)
+    monkeypatch.setattr("replay_video.runner.tempfile.TemporaryDirectory", diskFault)
 
     # 작업 선점 뒤 실패 제출까지 한 차례 처리 확인
     assert cycle(api, "VALIDATE_VIDEO", tmp_path / "work") is True

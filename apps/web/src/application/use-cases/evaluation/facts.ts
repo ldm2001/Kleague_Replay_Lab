@@ -3,7 +3,7 @@ import type { Hasher } from "../../ports/hashing/hasher";
 // 유효 기한 계산에 필요한 시계 계약 가져옴
 import type { Clock } from "../../ports/clock/clock";
 // 사실과 규정을 대조하는 평가 기능 가져옴
-import type { EvaluationStore, FactPatchResult } from "../../ports/repositories/evaluation-store";
+import type { EvaluationStore, FactPatchResult } from "../../ports/repositories/evaluation";
 // 공유 자료 계약과 허용 어휘 가져옴
 import {
     CAMERA_SUFFICIENCY_LEVELS,

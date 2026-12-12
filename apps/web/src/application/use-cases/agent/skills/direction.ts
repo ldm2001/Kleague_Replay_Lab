@@ -13,7 +13,7 @@ import {
     prior,
     side,
     undecided,
-    within,
+    windowed,
     wrists
 } from "./series";
 
@@ -37,7 +37,7 @@ export function direction(
         return undecided("MEASUREMENT_COVERAGE_LOW");
     }
     // 접촉 구간 안 손목 넷 측정 표본 목록 생성
-    const seen = within(view.samples, touch.range).filter((s) => measured(s, hands));
+    const seen = windowed(view.samples, touch.range).filter((s) => measured(s, hands));
     // 측정 표본 없음의 측정 부족 반환
     if (seen.length === 0) return undecided("MEASUREMENT_COVERAGE_LOW");
     // 행위자 손목 근접 표본 비율 계산

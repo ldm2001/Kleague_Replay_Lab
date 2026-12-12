@@ -12,7 +12,7 @@ import {
     reviewRuleGuides
 } from "@replay/rule-data";
 import { scopeVerdict } from "@replay/rule-engine";
-import { VAR_SCOPE_NOT_ASSESSED, knownVideoSource } from "@replay/shared-types";
+import { VAR_SCOPE_NOT_ASSESSED, videoSource } from "@replay/shared-types";
 import { analysis as resultFixture } from "../../../test/fixtures/result";
 import { ResultView } from "./index";
 import { automaticJudgment } from "../../../test/fixtures/automatic";
@@ -24,7 +24,7 @@ const view = resultFixture();
 
 // 결과 화면 테스트
 describe("ResultView", () => {
-    it("keeps automatic pushing and competition VAR scope counts separate", async () => {
+    it("separate automatic VAR scope counts", async () => {
         // 시험도구 호출감시 결과 일회응답설정 결과 처리 수행
         vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
             new Response(
@@ -52,7 +52,7 @@ describe("ResultView", () => {
     });
 
     // 요청 분석 조회 확인
-    it("loads the requested analysis instead of the latest analysis", async () => {
+    it("requested analysis target", async () => {
         // 시험도구 호출감시 결과 일회응답설정 결과 처리 수행
         vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
             new Response(JSON.stringify(view), { status: 200 })
@@ -79,7 +79,7 @@ describe("ResultView", () => {
     });
 
     // 결과 오류 화면 확인
-    it("shows a scoped error state when the result cannot be loaded", async () => {
+    it("result error state", async () => {
         // 시험도구 호출감시 결과 일회응답설정 결과 처리 수행
         vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
             new Response(JSON.stringify({ kind: "NOT_FOUND" }), { status: 404 })
@@ -100,7 +100,7 @@ describe("ResultView", () => {
         );
     });
 
-    it("shows results without configuration or fact entry", async () => {
+    it("zero-config result view", async () => {
         // 시험도구 호출감시 결과 일회응답설정 결과 처리 수행
         vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(JSON.stringify(view)));
         // 현재 시험자료로 화면 컴포넌트 렌더링
@@ -115,7 +115,7 @@ describe("ResultView", () => {
         expect(screen.queryByText(/아래에서 장면의 접촉/)).not.toBeInTheDocument();
     });
 
-    it("shows the server's observed and applicable counts without recalculating them", async () => {
+    it("server observed applicable counts", async () => {
         // 시험도구 호출감시 결과 일회응답설정 결과 처리 수행
         vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
             new Response(
@@ -143,7 +143,7 @@ describe("ResultView", () => {
         expect(screen.queryByText(/화면 변화로 찾은 후보이며/)).not.toBeInTheDocument();
     });
 
-    it("keeps older results readable when the new summary counts are absent", async () => {
+    it("legacy result without summary counts", async () => {
         // 시험도구 호출감시 결과 일회응답설정 결과 처리 수행
         vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
             new Response(
@@ -161,7 +161,7 @@ describe("ResultView", () => {
         );
     });
 
-    it("separates recognized scenes from internal proposals and technical diagnostics", async () => {
+    it("recognized scenes vs internal proposals", async () => {
         // 시험자료 시험 입력으로 기존 항목 및 진단 및 필터 요약 및 후보목록 자료 생성
         const scoped = {
             ...view,
@@ -234,7 +234,7 @@ describe("ResultView", () => {
         ).toBeInTheDocument();
     });
 
-    it("states the corner recognition limit when only unclassified internal proposals remain", async () => {
+    it("unclassified proposals corner limit", async () => {
         // 시험도구 호출감시 결과 일회응답설정 결과 처리 수행
         vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
             new Response(
@@ -279,7 +279,7 @@ describe("ResultView", () => {
         expect(screen.queryByRole("button", { name: /^후보 장면/ })).not.toBeInTheDocument();
     });
 
-    it("shows only the completed result count and empty state under the completed-only policy", async () => {
+    it("completed-only count empty state", async () => {
         // 시험도구 호출감시 결과 일회응답설정 결과 처리 수행
         vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
             new Response(
@@ -340,9 +340,9 @@ describe("ResultView", () => {
         expect(screen.queryByRole("button", { name: /장면/ })).not.toBeInTheDocument();
     });
 
-    it("displays the server's completed VAR scope count without treating it as a foul decision count", async () => {
+    it("completed VAR scope count", async () => {
         // 원본 시험용 영상 원본 결과 준비
-        const source = knownVideoSource(
+        const source = videoSource(
             "2242f5fc1b0e61e7b6ef9e184aab7ef4ff3dc13bfc9e03f9a16ab0e015b00857"
         )!;
         // 테스트용 단서와 실제 규정 엔진으로 화면 계약만 검증하며 실제 영상 분석 결과를 모사 범위에서 제외
@@ -400,7 +400,7 @@ describe("ResultView", () => {
     });
 
     it.each([undefined, "COMPLETED_ONLY"])(
-        "does not present a failed analysis as an empty successful result (%s)",
+        "failed analysis error state (%s)",
         async (resultPolicy) => {
             // 시험도구 호출감시 결과 일회응답설정 결과 처리 수행
             vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
@@ -438,7 +438,7 @@ describe("ResultView", () => {
         }
     );
 
-    it("renders the separated review-assist panel alongside completed results", async () => {
+    it("review-assist panel beside results", async () => {
         // 완료 결과와 분리된 검토 보조 묶음을 함께 내려주는 응답 구성
         vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
             new Response(
@@ -510,7 +510,7 @@ describe("ResultView", () => {
                         }
                     });
                     // 원본 시험용 영상 원본 결과 준비
-                    const source = knownVideoSource(scope.provenance.sourceSha256);
+                    const source = videoSource(scope.provenance.sourceSha256);
                     // 원본의 값 존재 확인
                     expect(source).not.toBeNull();
                     // 규정집 시험용 대회 규정목록 결과 준비

@@ -9,10 +9,16 @@ FOLDERS = ("src", "tests")
 LOADERS = {"__import__", "import_module"}
 # 모델 의존성 적재를 사용 시점으로 미루는 문서화한 함수 안 가져오기 위치
 DEFERRED = {
+    # PyAV 없는 기본 워커 환경과 선택 복호화 도구 경계 분리
+    ("src/replay_video/infrastructure/inspection.py", "optionalAv"),
     # 영상 검증과 일반 단위 시험에서 모델 불러오기 분리
-    ("src/replay_video/infrastructure/perception.py", "localObservations"),
+    ("src/replay_video/infrastructure/perception.py", "localScan"),
     # 검증 경로의 OpenCV와 수치 배열 및 운영 관측 포트 적재 차단
     ("src/replay_video/worker.py", "operating"),
+    # 검증 경로의 1단계 빠른 시각 단서 포트 적재 차단
+    ("src/replay_video/worker.py", "fastCues"),
+    # 검증 경로의 2단계 보강 파이프라인 적재 차단
+    ("src/replay_video/worker.py", "enrichment"),
 }
 # 안쪽부터 바깥 순서의 원본 계층
 LAYERS = ("domain", "application", "infrastructure")
@@ -104,7 +110,7 @@ def layout(text):
         end = statement.end_lineno
 
     # 함수와 클래스 이름을 이은 위치 이름으로 하위 노드 방문
-    def visit(node, scope):
+    def treeScan(node, scope):
         # 직계 하위 노드 순회
         for child in ast.iter_child_nodes(node):
             # 모듈 본문 바로 아래가 아닌 가져오기 거부
@@ -126,10 +132,10 @@ def layout(text):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 inner = f"{scope}.{child.name}" if scope else child.name
             # 하위 노드 방문
-            visit(child, inner)
+            treeScan(child, inner)
 
     # 파일 전체 방문
-    visit(tree, "")
+    treeScan(tree, "")
     # 줄 번호 순서의 위반 항목 반환
     return sorted(found, key=lambda item: item[1])
 
@@ -173,7 +179,7 @@ def breaches(name, text):
     return found
 
 # 원본과 시험 파일마다 선두 묶음에 한 번만 선언하는 가져오기 배치 확인
-def test_declares_every_import_once_in_the_leading_block():
+def test_import_block():
     # 뿌리 기준 경로별 원문
     texts = sources()
     # 파일별 가져오기 배치 위반 항목
@@ -189,7 +195,7 @@ def test_declares_every_import_once_in_the_leading_block():
     assert nested == DEFERRED
 
 # 빈 줄과 중복 및 두 경로 참조와 본문 뒤 및 함수 안 가져오기 판별 확인
-def test_rejects_spaced_duplicate_redundant_late_nested_and_dynamic_imports():
+def test_import_violations():
     # 위반 형태별 원본 문자열
     text = "\n".join(
         [
@@ -229,7 +235,7 @@ def test_rejects_spaced_duplicate_redundant_late_nested_and_dynamic_imports():
     ]
 
 # 가져오기 사이 주석과 패치 대상 모듈 별칭 및 선택 의존성 건너뛰기 허용 확인
-def test_accepts_commented_imports_patch_aliases_and_optional_dependency_skips():
+def test_import_exceptions():
     # 허용 형태별 원본 문자열
     text = "\n".join(
         [
@@ -254,7 +260,7 @@ def test_accepts_commented_imports_patch_aliases_and_optional_dependency_skips()
     assert layout(text) == []
 
 # 안쪽 계층이 바깥 계층과 명령행 진입 모듈을 가져오지 않음 확인
-def test_layers_import_only_inner_layers():
+def test_layer_direction():
     # 계층 파일별 허용 밖 가져오기 대상
     found = [
         (name, module)
@@ -267,7 +273,7 @@ def test_layers_import_only_inner_layers():
     assert found == []
 
 # 상대·절대·하위 모듈 이름 가져오기의 계층 역전 판별 확인
-def test_rejects_relative_absolute_and_module_layer_breaches():
+def test_layer_breaches():
     # 역전 형태와 허용 형태를 섞은 응용 계층 원본 문자열
     text = "\n".join(
         [

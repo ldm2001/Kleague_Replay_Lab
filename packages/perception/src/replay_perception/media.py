@@ -22,7 +22,7 @@ MAX_FRAME_PIXELS = 4096 * 2160
 WINDOW_SEEK_GAP_MS = 5_000
 
 # 탐색 구간 목록의 정렬과 비중첩 및 범위 유효성 확인
-def scanWindows(
+def timeWindows(
     windows: tuple[tuple[int, int], ...] | list[tuple[int, int]],
     start_ms: int,
     end_ms: int | None,
@@ -132,7 +132,7 @@ class VideoSample:
     rgb: np.ndarray
 
     # 관측 값을 저장 계약에 맞는 직렬화 레코드로 변환
-    def as_record(self) -> dict[str, Any]:
+    def record(self) -> dict[str, Any]:
         # 필드별로 묶은 기록 반환
         return {
             # 복호화된 순번 필드 기록
@@ -185,7 +185,7 @@ class VideoReader:
             # 검사 범위 유효하지 않음 오류 알림
             raise ValueError("SCAN_RANGE_INVALID")
         # 후보 한정 구간이 있으면 정렬과 범위 유효성 검사
-        self.windows = None if windows is None else scanWindows(windows, start_ms, end_ms)
+        self.windows = None if windows is None else timeWindows(windows, start_ms, end_ms)
         # 원본에 심볼릭 링크를 해석한 경로 저장
         self.source = Path(source).expanduser().resolve()
         # 시작 밀리초·종료 밀리초·간격 밀리초를 다음 항목으로 구성
@@ -473,7 +473,7 @@ class VideoReader:
             self._container = None
 
     # 관측 값을 저장 계약에 맞는 직렬화 레코드로 변환
-    def as_record(self) -> dict[str, Any]:
+    def record(self) -> dict[str, Any]:
         # 필드별로 묶은 기록 반환
         return {
             # 스트림 순번 필드 기록

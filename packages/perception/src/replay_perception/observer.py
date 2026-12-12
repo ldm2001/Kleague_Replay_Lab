@@ -193,7 +193,7 @@ def observation(
         # 처리 종료 시 정리되도록 관측 보고서 처리 결과 사용
         with ObservationReport(
             output_path,
-            source=replay.as_record()["source"],
+            source=replay.record()["source"],
             upstream=upstream_info,
             models={"role": role_detector.provenance, "pose": pose_estimator.provenance},
             settings=settings,
@@ -289,7 +289,7 @@ def observation(
                         arm for pose in poses for arm in armObservations(pose, width, height)
                     )
                     # 관측 구간 목록에 갱신 처리 결과 저장
-                    episodes = tracker.update(frame, matches, poses)
+                    episodes = tracker.episodes(frame, matches, poses)
                     # 집계의 팔 관측된 프레임 수량에 1을 더해 누적
                     counts["armObservedFrameCount"] += 1
                     # 단계의 신호 단서 초에 경과 시간 측정용 현재 시각 및 단계 시작 시각의 차이 저장
@@ -297,7 +297,7 @@ def observation(
                     # 누적의 신호 단서 초에 단계의 신호 단서 초를 더해 누적
                     accumulated["signalSeconds"] += stage["signalSeconds"]
                     # 보고서에 추가
-                    report.append(
+                    report.entry(
                         frame=frame,
                         roles_raw=raw_roles,
                         roles_matched=matches,
@@ -305,7 +305,7 @@ def observation(
                         arms=arms,
                         episodes=episodes,
                         timings=stage,
-                        role_input_transform=role_detector.last_transform,
+                        role_input_transform=role_detector.transform,
                     )
                     # 진행 알림이 있는지 확인
                     if progress is not None:
@@ -313,7 +313,7 @@ def observation(
                         progress(
                             {
                                 # 다시 읽은 프레임 수량 필드 기록
-                                "replayedFrameCount": replay.as_record()["replayedFrameCount"],
+                                "replayedFrameCount": replay.record()["replayedFrameCount"],
                                 # 시각 밀리초 필드 기록
                                 "timestampMs": frame.sample.timestamp_ms,
                                 # 연결된 사람 수량 필드 기록
@@ -323,7 +323,7 @@ def observation(
                 # 자원 묶음의 열린 자원 정리
                 resources.close()
                 # 관측 구간 목록에 필요한 입력을 전달해 처리
-                report.episodes(tracker.finish())
+                report.episodes(tracker.completion())
             # 발생한 예외를 받아 원인 보존과 후속 처리 수행
             except Exception as error:
                 # 실패 시 아래 예외 처리로 정리할 작업 시작
@@ -335,14 +335,14 @@ def observation(
                     # 정리 실패에 진단용 실패 사유 저장
                     cleanup_failure = failureReason(close_error)
                 # 마감 처리 결과 반환
-                return report.finish(
+                return report.completion(
                     "FAILED",
-                    replay=replay.as_record(),
+                    replay=replay.record(),
                     timings=timings(),
                     failure_reason=failureReason(error),
                 )
             # 마감 처리 결과 반환
-            return report.finish("COMPLETE", replay=replay.as_record(), timings=timings())
+            return report.completion("COMPLETE", replay=replay.record(), timings=timings())
 
 # 명령행 인자 검증과 진단·영상 작업 실행
 def main() -> int:

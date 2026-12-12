@@ -2,7 +2,7 @@
 import {
     observationData,
     perceptionRefs,
-    perceptionRunData,
+    perceptionData,
     trackingData,
     sceneEventData,
     broadcastCueData
@@ -13,7 +13,7 @@ import type {
     AnalysisEvidence,
     AnalysisShot,
     JobResultPayload
-} from "../../ports/repositories/job-store";
+} from "../../ports/repositories/job";
 
 // 실패 코드의 허용 형식 정의
 const CODE = /^[A-Z0-9_]{1,64}$/;
@@ -152,7 +152,7 @@ const analysis = (value: Record<string, unknown>): boolean => {
     }
     // 관측 구조와 후보 및 증거 참조의 유효성 검사 결과 반환
     return (
-        perceptionRunData(value.perception) &&
+        perceptionData(value.perception) &&
         perceptionRefs(value.perception, value.candidates, items)
     );
 };

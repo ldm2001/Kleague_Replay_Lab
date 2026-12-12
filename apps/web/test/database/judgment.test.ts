@@ -4,7 +4,7 @@ import { INCONCLUSIVE_REASONS, VAR_INTERVENTIONS } from "@replay/shared-types";
 import { inconclusiveReason, varIntervention } from "../../src/database/schema/enums";
 
 describe("judgment contract additive migration", () => {
-    it("preserves legacy VAR outcomes alongside computed states", () => {
+    it("legacy VAR outcomes computed states", () => {
         // 개입 없음 및 미확정 조건을 포함한 기대 결과 일치 확인
         expect(VAR_INTERVENTIONS).toEqual(
             expect.arrayContaining([
@@ -19,7 +19,7 @@ describe("judgment contract additive migration", () => {
         expect(varIntervention.enumValues).toEqual(VAR_INTERVENTIONS);
     });
 
-    it("records missing facts and unsupported context without a false negative", () => {
+    it("missing facts unsupported context", () => {
         // 지원하지 않는 맥락 내용을 포함한 기대 결과 일치 확인
         expect(INCONCLUSIVE_REASONS).toEqual(
             expect.arrayContaining(["FACTS_UNDETERMINED", "CONTEXT_UNSUPPORTED"])
@@ -28,7 +28,7 @@ describe("judgment contract additive migration", () => {
         expect(inconclusiveReason.enumValues).toEqual(INCONCLUSIVE_REASONS);
     });
 
-    it("adds enum values and allows unknown replay without rewriting history", () => {
+    it("additive enum values unknown replay", () => {
         // 질의 시험용 파일읽기 결과 준비
         const sql = readFileSync(
             new URL("../../src/database/migrations/0019_judgment_contract.sql", import.meta.url),

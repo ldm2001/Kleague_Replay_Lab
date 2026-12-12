@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-    claim,
+    jobLease,
     evidence as jobEvidence,
     progress,
     result as jobResult,
@@ -28,7 +28,7 @@ const result: JobClaim = {
 // 작업 요청 경로 의존성 모형
 const dependencies = (value: JobClaim | null = result): JobApiDependencies => ({
     key: "worker-secret",
-    claim: async () => value,
+    lease: async () => value,
     progress: async () => progressResult,
     result: async () => completionResult,
     evidence: async () => evidenceResult,
@@ -55,10 +55,10 @@ const evidenceResult: EvidenceResult = {
     }],
 };
 
-describe("job claim API", () => {
-    it("returns a claimed job for an authorized worker", async () => {
+describe("job lease API", () => {
+    it("authorized worker job lease", async () => {
         // 인증된 작업자 요청 구성
-        const response = await claim(
+        const response = await jobLease(
             new Request("http://localhost/internal/jobs/claim", {
                 method: "POST",
                 headers: {
@@ -77,9 +77,9 @@ describe("job claim API", () => {
         expect(await response.json()).toEqual(result);
     });
 
-    it("rejects an unauthorized worker before reading the job body", async () => {
+    it("unauthorized worker 401", async () => {
         // 잘못된 인증 요청 구성
-        const response = await claim(
+        const response = await jobLease(
             new Request("http://localhost/internal/jobs/claim", {
                 method: "POST",
                 headers: { "x-worker-key": "wrong" },
@@ -94,9 +94,9 @@ describe("job claim API", () => {
         expect(await response.json()).toEqual({ kind: "UNAUTHORIZED" });
     });
 
-    it("returns no-content when the queue has no eligible job", async () => {
+    it("empty queue 204", async () => {
         // 대기 작업 없음 요청 구성
-        const response = await claim(
+        const response = await jobLease(
             new Request("http://localhost/internal/jobs/claim", {
                 method: "POST",
                 headers: {
@@ -115,7 +115,7 @@ describe("job claim API", () => {
         expect(await response.text()).toBe("");
     });
 
-    it("returns the updated progress for the claimed lease", async () => {
+    it("active lease progress response", async () => {
         // 진행 상태 요청 구성
         const response = await progress(
             new Request("http://localhost/internal/jobs/job-1/progress", {
@@ -144,7 +144,7 @@ describe("job claim API", () => {
         expect(await response.json()).toEqual(progressResult);
     });
 
-    it("accepts a validation result for the claimed lease", async () => {
+    it("active lease validation result", async () => {
         // 검증 결과 요청 구성
         const response = await jobResult(
             new Request("http://localhost/internal/jobs/job-1/result", {
@@ -176,7 +176,7 @@ describe("job claim API", () => {
         expect(await response.json()).toEqual(completionResult);
     });
 
-    it("maps a structurally valid but unverifiable result to bad request", async () => {
+    it("unverifiable result 400", async () => {
         // 의존성 시험 입력으로 기존 항목 및 결과 자료 생성
         const deps = {
             ...dependencies(),
@@ -208,7 +208,7 @@ describe("job claim API", () => {
         expect(await response.json()).toEqual({ kind: "INVALID_RESULT", reason: "SOURCE" });
     });
 
-    it("returns scoped evidence upload grants", async () => {
+    it("scoped evidence upload grants", async () => {
         // 증거 권한 요청 구성
         const response = await jobEvidence(
             new Request("http://localhost/internal/jobs/job-1/evidence", {
@@ -237,7 +237,7 @@ describe("job claim API", () => {
         expect(await response.json()).toEqual(evidenceResult);
     });
 
-    it("preserves the gzip checksum field for the evidence use case", async () => {
+    it("gzip checksum field pass-through", async () => {
         // 시험자료 보관 변수 생성
         let received: unknown;
         // 의존성 시험용 기존 항목 및 근거 자료 준비
@@ -283,7 +283,7 @@ describe("job claim API", () => {
         expect(received).toMatchObject({ items: [{ contentSha256: "a".repeat(64) }] });
     });
 
-    it("returns service unavailable when immutable gzip storage is not configured", async () => {
+    it("unconfigured gzip storage 503", async () => {
         // 의존성 시험 입력으로 기존 항목 및 근거 자료 생성
         const deps = {
             ...dependencies(),

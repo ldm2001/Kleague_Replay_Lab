@@ -3,7 +3,7 @@ import { observation, type PushFacts } from "@replay/shared-types";
 import { ruleSet } from "@replay/rule-data";
 import { describe, expect, it } from "vitest";
 import { pushGates, discipline } from "@replay/rule-engine";
-import { context } from "../fixtures/push-context";
+import { context } from "../fixtures/push";
 
 // 규정목록 시험용 규정집 결과 준비
 const rules = ruleSet("ifab-2025-26")!;

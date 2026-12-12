@@ -13,7 +13,7 @@ describe.skipIf(!databaseUrl)("automatic review storage", () => {
     // 데이터베이스 시험용 클라이언트 결과 준비
     const database = client(databaseUrl);
     afterAll(() => database.close());
-    it("atomically stores blocked review with immutable evidence IDs, rejects stale bindings, and expires reads", async () => {
+    it("blocked review atomic persistence expiry", async () => {
         // 세션 식별자 및 영상 식별자 및 분석 식별자 및 작업 식별자 시험용 무작위식별자 결과 준비
         const sessionId = randomUUID(),
             videoId = randomUUID(),

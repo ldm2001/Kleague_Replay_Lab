@@ -8,7 +8,7 @@ export type {
     AnalysisCommand,
     AnalysisStore,
     AnalysisResult
-} from "./ports/repositories/analysis-store";
+} from "./ports/repositories/analysis";
 // 분석 제출 유스케이스 공개
 export { analysis } from "./use-cases/analysis";
 // 영상 분석의 요청과 저장 계약 외부 공개
@@ -30,7 +30,7 @@ export type {
     UploadIntentStore,
     UploadIntentResult,
     UploadIntentRecord
-} from "./ports/repositories/upload-store";
+} from "./ports/repositories/upload";
 // 세션 저장 포트 공개
 export type {
     SessionGrant,
@@ -38,13 +38,14 @@ export type {
     SessionLookup,
     SessionRecord,
     SessionStore
-} from "./ports/repositories/session-store";
+} from "./ports/repositories/session";
 // 작업 저장 포트 공개
 export type {
     AnalysisCandidate,
     AnalysisEvidence,
     AnalysisPayload,
     AnalysisShot,
+    EnrichmentContext,
     JobClaim,
     JobClaimCommand,
     JobLease,
@@ -63,9 +64,9 @@ export type {
     JobType,
     ValidationPayload,
     AutomaticEvidenceBinding
-} from "./ports/repositories/job-store";
+} from "./ports/repositories/job";
 // 자동 평가 묶음의 원본 작업 후보 근거 결합 검사 공개
-export { validAutomaticBatch } from "./use-cases/evaluation/binding";
+export { validBatch } from "./use-cases/evaluation/binding";
 // 비공개 사건 저장 경계의 검증과 서버 평가 계획 공개
 export { incidentPlan } from "./use-cases/incidents/plan";
 // 비공개 사건 저장 계획 계약 공개
@@ -83,11 +84,11 @@ export type {
     JobSourceStorage,
     UploadGrant,
     UploadedObjectHead
-} from "./ports/storage/upload-storage";
+} from "./ports/storage/upload";
 // 검증 상한 초과를 저장소 장애와 구별하는 오류 공개
-export { ObjectLimitError } from "./ports/storage/upload-storage";
+export { ObjectLimitError } from "./ports/storage/upload";
 // 객체 크기 밖 요청 구간을 저장소 장애와 구별하는 오류 공개
-export { RangeNotSatisfiableError } from "./ports/storage/evidence-storage";
+export { ByteRangeError } from "./ports/storage/evidence";
 // 업로드 완료 유스케이스 공개
 export { completion } from "./use-cases/upload/completion";
 // 영상 업로드의 허가와 완료 계약 외부 공개
@@ -111,7 +112,7 @@ export type {
     SessionPolicy
 } from "./use-cases/session/session";
 // 작업 선점 유스케이스 공개
-export { claim } from "./use-cases/job/claim";
+export { jobLease } from "./use-cases/job/claim";
 // 영상 작업의 임대와 결과 처리 계약 외부 공개
 export type {
     ClaimDependencies,
@@ -159,7 +160,7 @@ export type {
     CandidateSnapshot,
     EvidenceSnapshot,
     AutomaticSnapshot
-} from "./ports/repositories/status-store";
+} from "./ports/repositories/status";
 // 결과 조회 유스케이스 공개
 export { report } from "./use-cases/status/report";
 // 영상과 분석 진행 상태 조회 계약 외부 공개
@@ -206,13 +207,13 @@ export type {
     EvaluationStore,
     FactPatchCommand,
     FactPatchResult
-} from "./ports/repositories/evaluation-store";
+} from "./ports/repositories/evaluation";
 // 증거 접근 포트 공개
 export type {
     EvidenceAccess,
     EvidenceAccessCommand,
     EvidenceStore
-} from "./ports/repositories/evidence-store";
+} from "./ports/repositories/evidence";
 // 증거 업로드 유스케이스 공개
 export type {
     EvidenceBody,
@@ -221,7 +222,7 @@ export type {
     EvidenceGrantInput,
     EvidenceStorage,
     PerceptionGrantInput
-} from "./ports/storage/evidence-storage";
+} from "./ports/storage/evidence";
 // 증거 권한 유스케이스 공개
 export { evidence } from "./use-cases/job/evidence";
 // 영상 작업의 임대와 결과 처리 계약 외부 공개

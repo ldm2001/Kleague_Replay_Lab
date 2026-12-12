@@ -25,20 +25,25 @@ class CornerGeometry:
     upper_slope: float
 
 # 경계선 교점·깃대 형태 기반 코너 기하 추정
-def geometry(frame: np.ndarray) -> CornerGeometry | None:
+def geometry(
+    frame: np.ndarray,
+    *,
+    hsv: np.ndarray | None = None,
+    grass: np.ndarray | None = None,
+) -> CornerGeometry | None:
     """경기장 바깥쪽 두 경계선과 가느다란 깃대 색상을 함께 검색"""
     # 기하 조건을 화면 크기에 비례시키기 위한 해상도 읽음
     height, width = frame.shape[:2]
     # 잔디·경계·깃대 색상을 분리할 색상 공간으로 변환
-    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    color = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV) if hsv is None else hsv
     # 잔디색 후보 픽셀 마스크 생성
-    grass = cv2.inRange(hsv, (30, 40, 35), (95, 255, 255))
+    field_mask = cv2.inRange(color, (30, 40, 35), (95, 255, 255)) if grass is None else grass
     # 경기장 기하를 찾을 잔디 영역이 충분한지 확인
-    if np.count_nonzero(grass) / grass.size < 0.2:
+    if np.count_nonzero(field_mask) / field_mask.size < 0.2:
         # 지원하는 화면 근거가 부족하여 코너 관측 결과 보류
         return None
     # 깃대 형태 탐색용 노란색 계열 픽셀 추출
-    yellow = cv2.inRange(hsv, (20, 80, 140), (50, 255, 255))
+    yellow = cv2.inRange(color, (20, 80, 140), (50, 255, 255))
     # 노란색 픽셀이 전혀 없으면 고비용 선분 탐색 생략
     if not np.any(yellow):
         # 지원하는 화면 근거가 부족하여 코너 관측 결과 보류
@@ -58,10 +63,62 @@ def geometry(frame: np.ndarray) -> CornerGeometry | None:
     if not poles:
         # 지원하는 화면 근거가 부족하여 코너 관측 결과 보류
         return None
+    # 교점을 지원하는 화면 가로 범위의 바깥 한계 계산
+    left, right = width * 0.04, width * 0.96
+    # 현재 방법이 지원하지 않는 화면 중앙 가로 범위 계산
+    middle_left, middle_right = width * 0.3, width * 0.7
+    # 교점을 지원하는 화면 세로 범위 계산
+    top, bottom = height * 0.25, height * 0.95
+    # 교점과 깃대 하단의 근접 한계 계산
+    limit = width * 0.012
+    # 근접 한계에 부동소수 오차를 덮는 한 픽셀 여유를 더한 깃대 도달 거리 계산
+    reach = limit + 1
+    # 지원 범위 교점에 닿는 깃대 후보만 선별
+    reachable = [
+        (px, py)
+        for px, py in poles
+        if (
+            left - reach <= px <= middle_left + reach
+            or middle_right - reach <= px <= right + reach
+        )
+        and top - reach <= py <= bottom + reach
+    ]
+    # 지원 범위 교점에 닿는 깃대 후보가 없으면 고비용 선분 탐색 생략
+    if not reachable:
+        # 지원하는 화면 근거가 부족하여 코너 관측 결과 보류
+        return None
+    # 안쪽·바깥쪽 잔디 경계 검사 영역을 모두 덮는 최대 탐색 반경 계산
+    box_radius = math.ceil(width * 0.052) + 10
+    # 잔디와 비잔디 경계 조건을 통과할 가능성이 있는 깃대 존재 여부 확인
+    has_boundary_pole = False
+    for px, py in reachable:
+        # 깃대 중심을 정수 픽셀 좌표로 변환
+        ix, iy = int(px), int(py)
+        # 주변 잔디 경계 확인용 사각 영역 경계 계산
+        y0, y1 = max(0, iy - box_radius), min(height, iy + box_radius + 1)
+        x0, x1 = max(0, ix - box_radius), min(width, ix + box_radius + 1)
+        # 깃대 주변 잔디 마스크 영역 추출
+        box = field_mask[y0:y1, x0:x1]
+        # 영역 내부의 잔디 픽셀 수 계산
+        grass_pixels = int(np.count_nonzero(box))
+        # 영역이 화면 안쪽에 완전히 들어와 패치 잘림이 없는지 확인
+        if iy - box_radius >= 0 and iy + box_radius < height and ix - box_radius >= 0 and ix + box_radius < width:
+            # 17x17 패치 기준 안쪽 잔디와 바깥쪽 비잔디의 최소 픽셀 필요조건 확인
+            if grass_pixels >= 130 and box.size - grass_pixels >= 188:
+                has_boundary_pole = True
+                break
+        # 화면 가장자리에 걸린 깃대는 안쪽 잔디 존재 여부만 확인
+        elif grass_pixels > 0:
+            has_boundary_pole = True
+            break
+    # 경기장 안팎 경계에 놓인 깃대 후보가 없으면 선분 탐색 생략
+    if not has_boundary_pole:
+        # 지원하는 화면 근거가 부족하여 코너 관측 결과 보류
+        return None
     # 경계선이 될 밝고 낮은 채도의 픽셀 추출
-    white = cv2.inRange(hsv, (0, 0, 85), (179, 90, 255))
+    white = cv2.inRange(color, (0, 0, 85), (179, 90, 255))
     # 잔디 주변에 있는 흰색 선 후보만 유지
-    white = cv2.bitwise_and(white, cv2.dilate(grass, np.ones((9, 9), np.uint8)))
+    white = cv2.bitwise_and(white, cv2.dilate(field_mask, np.ones((9, 9), np.uint8)))
     # 경기장 경계 후보가 될 긴 흰색 선분 탐색
     lines = cv2.HoughLinesP(
         white, 1, np.pi / 720, threshold=50, minLineLength=width * 0.12, maxLineGap=20
@@ -101,11 +158,17 @@ def geometry(frame: np.ndarray) -> CornerGeometry | None:
         # 교점의 가로·세로 좌표 분리
         x, y = point
         # 지원하는 화면 내부 위치에 교점이 있는지 확인
-        if not (width * 0.04 < x < width * 0.96 and height * 0.25 < y < height * 0.95):
+        if not (left < x < right and top < y < bottom):
             # 기하 또는 경로 연결 조건에 맞지 않는 후보 제외
             continue
         # 현재 방법이 지원하지 않는 화면 중앙 교점 제외
-        if width * 0.3 < x < width * 0.7:
+        if middle_left < x < middle_right:
+            # 기하 또는 경로 연결 조건에 맞지 않는 후보 제외
+            continue
+        # 교점에 가장 가까운 깃대 형태 후보 거리 계산
+        pole_distance = min(math.dist(point, pole) for pole in poles)
+        # 경계 교점과 깃대 하단의 근접 조건 확인
+        if pole_distance > limit:
             # 기하 또는 경로 연결 조건에 맞지 않는 후보 제외
             continue
         # 교점이 실제 두 선분 끝에서 너무 멀리 떨어져 있지 않은지 확인
@@ -137,12 +200,6 @@ def geometry(frame: np.ndarray) -> CornerGeometry | None:
         direction = away1 + away2
         # 경기장 안쪽 방향을 단위 벡터로 정규화
         direction /= np.linalg.norm(direction)
-        # 교점에 가장 가까운 깃대 형태 후보 거리 계산
-        pole_distance = min(math.dist(point, pole) for pole in poles)
-        # 경계 교점과 깃대 하단의 근접 조건 확인
-        if pole_distance > width * 0.012:
-            # 기하 또는 경로 연결 조건에 맞지 않는 후보 제외
-            continue
 
         # 경계 안쪽 잔디·반대쪽 경기장 바깥 조건
         def coverage(sign):
@@ -151,7 +208,7 @@ def geometry(frame: np.ndarray) -> CornerGeometry | None:
             # 검사 중심을 이미지 배열의 정수 좌표로 변환
             px, py = int(center[0]), int(center[1])
             # 화면 경계를 지키며 교점 주변 잔디 검사 영역 추출
-            patch = grass[max(0, py - 8):min(height, py + 9), max(0, px - 8):min(width, px + 9)]
+            patch = field_mask[max(0, py - 8):min(height, py + 9), max(0, px - 8):min(width, px + 9)]
             # 검사 영역의 잔디색 점유율 반환
             return float(np.count_nonzero(patch) / patch.size) if patch.size else 0
         # 안쪽은 잔디이며 반대쪽은 잔디가 적은 코너 패턴인지 확인
@@ -181,7 +238,13 @@ def geometry(frame: np.ndarray) -> CornerGeometry | None:
 
 # 코너 부근에서 경기장 안쪽으로 움직이는 점 후보를 검색
 def departure(
-    frame: np.ndarray, previous: np.ndarray | None, geometry: CornerGeometry
+    frame: np.ndarray,
+    previous: np.ndarray | None,
+    geometry: CornerGeometry,
+    *,
+    hsv: np.ndarray | None = None,
+    gray: np.ndarray | None = None,
+    previous_gray: np.ndarray | None = None,
 ) -> tuple[tuple[float, float], ...]:
     """코너에서 경기장 방향으로 나가는 작고 밝은 이동 성분을 검색"""
     # 변화를 비교할 같은 크기의 이전 화면 존재 여부 확인
@@ -189,17 +252,20 @@ def departure(
         # 이전 화면 비교가 불가하면 출발 물체 후보 없이 반환
         return ()
     # 잔디·경계·깃대 색상을 분리할 색상 공간으로 변환
-    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-    # 고정된 예비공과 선분은 프레임 차이가 없는 부분에서 제외
-    difference = cv2.absdiff(
-        cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), cv2.cvtColor(previous, cv2.COLOR_BGR2GRAY)
+    color = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV) if hsv is None else hsv
+    # 현재와 이전 회색조 화면 준비
+    current_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if gray is None else gray
+    prior_gray = (
+        cv2.cvtColor(previous, cv2.COLOR_BGR2GRAY) if previous_gray is None else previous_gray
     )
+    # 고정된 예비공과 선분은 프레임 차이가 없는 부분에서 제외
+    difference = cv2.absdiff(current_gray, prior_gray)
     # 일정 밝기 이상 바뀐 화면 픽셀만 이동 성분으로 선택
     change_mask = np.uint8(difference >= 30) * 255
     # 작은 변화 잡음을 제거하고 연결된 이동 성분 유지
     change_mask = cv2.morphologyEx(change_mask, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
     # 밝은 물체 조건과 변화 조건이 함께 성립하는 픽셀 선택
-    change_mask = cv2.bitwise_and(change_mask, cv2.inRange(hsv, (0, 0, 65), (179, 150, 255)))
+    change_mask = cv2.bitwise_and(change_mask, cv2.inRange(color, (0, 0, 65), (179, 150, 255)))
     # 이동 성분의 물체별 윤곽선 추출
     contours, _ = cv2.findContours(change_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     # 화면 크기에 비례한 출발 거리 한계를 위한 너비 읽음
@@ -268,6 +334,12 @@ class CornerRecognizer:
         self.last_geometry_at = 0
         # 다음 표본 변화 비교용 이전 화면 초기화
         self.previous: np.ndarray | None = None
+        # 다음 표본 변화 비교용 이전 회색조 화면 초기화
+        self.previous_gray: np.ndarray | None = None
+        # 전역 이동 추정용 이전 부동소수 회색조 화면 초기화
+        self.previous_gray_f32: np.ndarray | None = None
+        # 미검출 구간 탐색 주기 계수기 초기화
+        self.probe_counter = 0
         # 시간 순서 검사용 마지막 표본 시각 초기화
         self.last_time: int | None = None
         # 이전 화면 연속 구간 식별자 초기화
@@ -279,8 +351,34 @@ class CornerRecognizer:
         # 마지막으로 관측한 출발 경로의 진단 근거 초기화
         self.last_departure: list[tuple[int, float, float]] = []
 
+    # 축소 색상 공간의 코너 지원 대역에 노란색 후보 존재 여부 확인
+    @staticmethod
+    def yellowBand(small_hsv: np.ndarray) -> bool:
+        # 축소 색상 화면 크기 읽음
+        sh, sw = small_hsv.shape[:2]
+        # 코너 지원 세로 범위의 여유 시작 행 계산
+        top = max(0, int(sh * 0.2))
+        # 왼쪽 코너 지원 대역의 여유 끝 열 계산
+        left_end = min(sw, int(sw * 0.34) + 2)
+        # 오른쪽 코너 지원 대역의 여유 시작 열 계산
+        right_start = max(0, int(sw * 0.66) - 2)
+        # 축소 보간 색 번짐을 덮되 잔디 녹색 대역을 피하는 노란색 범위로 왼쪽 대역 확인
+        if np.any(cv2.inRange(small_hsv[top:, :left_end], (16, 65, 120), (52, 255, 255))):
+            return True
+        # 잔디 녹색 대역을 피하는 노란색 범위로 오른쪽 대역 확인
+        return bool(np.any(cv2.inRange(small_hsv[top:, right_start:], (16, 65, 120), (52, 255, 255))))
+
     # 코너 기하의 지속성과 물체의 출발 경로를 결합해 영상 패턴을 기록
-    def update(self, frame: np.ndarray, timestamp_ms: int, continuity: int) -> dict | None:
+    def frame(
+        self,
+        frame: np.ndarray,
+        timestamp_ms: int,
+        continuity: int,
+        *,
+        grass_ratio: float | None = None,
+        small_hsv: np.ndarray | None = None,
+        probe_interval: int = 1,
+    ) -> dict | None:
         # 원본 표본 시각이 중복되거나 뒤로 가는지 확인
         if self.last_time is not None and timestamp_ms <= self.last_time:
             # 역행하는 시각으로 경로를 연결하지 않도록 거부
@@ -297,26 +395,75 @@ class CornerRecognizer:
             self.preparation_times = []
             # 연속성이 끊긴 이전 화면 참조 해제
             self.previous = None
+            # 연속성이 끊긴 이전 회색조 참조 해제
+            self.previous_gray = None
+            # 연속성이 끊긴 이전 부동소수 회색조 참조 해제
+            self.previous_gray_f32 = None
+            # 전환 직후 즉시 탐색하도록 주기 계수기 초기화
+            self.probe_counter = 0
             # 조건이 끊긴 출발 경로 후보를 다음 표본에 이어붙이지 않음
             self.paths = []
         # 다음 표본의 시간 순서 검사 기준 갱신
         self.last_time = timestamp_ms
         # 현재 화면 연속 구간 식별자 보존
         self.continuity = continuity
-        # 종횡비를 유지하는 코너 분석 해상도 계산
-        size = (960, max(16, round(frame.shape[0] * 960 / frame.shape[1])))
-        # 코너 기하의 고정 픽셀 기준에 맞게 화면 크기 변환
-        image = cv2.resize(frame, size)
-        # 이번 변화 비교에 사용할 직전 분석 화면 읽음
-        previous = self.previous
-        # 다음 표본을 위한 현재 분석 화면 보존
-        self.previous = image
-        # 직전 출발 출력의 중복 방지 기간인지 확인
+        # 직전 출발 출력의 중복 방지 기간인지 리사이즈 전에 확인
         if timestamp_ms < self.cooldown_until:
+            # 대기 기간 이후 새 화면으로 비교하도록 직전 화면 참조 해제
+            self.previous = None
+            self.previous_gray = None
+            self.previous_gray_f32 = None
             # 지원하는 화면 근거가 부족하여 코너 관측 결과 보류
             return None
+        # 활성 코너 기하가 없는 구간에서는 빠른 선게이트 적용
+        if self.geometry is None:
+            # 잔디 비율이 코너 조건 미만이면 고해상도 변환 생략
+            if grass_ratio is not None and grass_ratio < 0.17:
+                self.previous = None
+                self.previous_gray = None
+                self.previous_gray_f32 = None
+                return None
+            # 축소 색상 공간에 노란색 후보가 전혀 없으면 고해상도 변환 생략
+            if small_hsv is not None and not self.yellowBand(small_hsv):
+                self.previous = None
+                self.previous_gray = None
+                self.previous_gray_f32 = None
+                return None
+            # 지정된 미검출 탐색 주기가 아니면 고비용 기하 탐색 건너뜀
+            if probe_interval > 1:
+                # 현재 주기 순번 읽음
+                tick = self.probe_counter
+                # 다음 표본 탐색용 주기 계수기 증가
+                self.probe_counter += 1
+                # 주기 경계가 아닌 표본 건너뜀
+                if tick % probe_interval != 0:
+                    self.previous = None
+                    self.previous_gray = None
+                    self.previous_gray_f32 = None
+                    return None
+        # 종횡비를 유지하는 코너 분석 해상도 계산
+        size = (960, max(16, round(frame.shape[0] * 960 / frame.shape[1])))
+        # 이미 목표 분석 해상도이면 불필요한 리사이즈 생략
+        image = (
+            frame
+            if frame.shape[1] == size[0] and frame.shape[0] == size[1]
+            else cv2.resize(frame, size)
+        )
+        # 이번 변화 비교에 사용할 직전 분석 화면 읽음
+        previous = self.previous
+        # 이번 변화 비교에 사용할 직전 회색조 화면 읽음
+        previous_gray = self.previous_gray
+        # 이번 전역 이동 추정에 사용할 직전 부동소수 회색조 화면 읽음
+        previous_gray_f32 = self.previous_gray_f32
+        # 다음 표본을 위한 현재 분석 화면 보존
+        self.previous = image
+        # 회색조 캐시는 코너 기하 유지 시에만 갱신하도록 초기화
+        self.previous_gray = None
+        self.previous_gray_f32 = None
+        # 코너 기하와 출발 탐색이 공유할 색상 공간 한 번만 계산
+        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
         # 현재 화면의 코너 경계와 깃대 기하 탐색
-        detected = geometry(image)
+        detected = geometry(image, hsv=hsv)
         # 현재 표본에서 코너 기하가 관측되었는지 확인
         if detected is not None:
             # 코너를 처음 보거나 교점 위치가 크게 달라진 경우 새 준비 구간 시작
@@ -346,6 +493,13 @@ class CornerRecognizer:
             self.paths = []
             # 지원하는 화면 근거가 부족하여 코너 관측 결과 보류
             return None
+        # 활성 코너 구간에서는 다음 표본과 공유할 회색조와 부동소수 변환 계산
+        current_gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        # 전역 이동 추정용 부동소수 회색조 변환
+        current_gray_f32 = np.float32(current_gray)
+        # 다음 표본 재사용용 회색조 캐시 보존
+        self.previous_gray = current_gray
+        self.previous_gray_f32 = current_gray_f32
         # 준비 근거를 일정 간격으로 보존할 시점인지 확인
         if not self.preparation_times or timestamp_ms - self.preparation_times[-1] >= 500:
             # 지속된 준비 구간의 현재 근거 시각 추가
@@ -354,21 +508,30 @@ class CornerRecognizer:
         if self.prepared_at is None or timestamp_ms - self.prepared_at < 180 or previous is None:
             # 지원하는 화면 근거가 부족하여 코너 관측 결과 보류
             return None
-        # 카메라 자체의 큰 이동은 공의 출발로 해석 제외
-        shift, response = cv2.phaseCorrelate(
-            np.float32(cv2.cvtColor(previous, cv2.COLOR_BGR2GRAY)),
-            np.float32(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)),
+        # 캐시가 비어 있는 직전 화면의 회색조 지연 계산
+        prior_gray = (
+            cv2.cvtColor(previous, cv2.COLOR_BGR2GRAY) if previous_gray is None else previous_gray
         )
+        # 캐시가 비어 있는 직전 화면의 부동소수 회색조 지연 계산
+        prior_gray_f32 = (
+            np.float32(prior_gray) if previous_gray_f32 is None else previous_gray_f32
+        )
+        # 카메라 자체의 큰 이동은 공의 출발로 해석 제외
+        shift, response = cv2.phaseCorrelate(prior_gray_f32, current_gray_f32)
         # 전역 이동 추정이 약하거나 카메라 이동이 너무 큰지 확인
         if response < 0.2 or math.hypot(*shift) > 10:
             # 조건이 끊긴 출발 경로 후보를 다음 표본에 이어붙이지 않음
             self.paths = []
             # 지원하는 화면 근거가 부족하여 코너 관측 결과 보류
             return None
-        # 작은 카메라 평행 이동을 이전 화면에 보정
-        aligned = cv2.warpAffine(previous, np.float32([[1, 0, shift[0]], [0, 1, shift[1]]]), size)
+        # 작은 카메라 평행 이동을 이전 회색조 화면에 보정
+        aligned_gray = cv2.warpAffine(
+            prior_gray, np.float32([[1, 0, shift[0]], [0, 1, shift[1]]]), size
+        )
         # 카메라 이동 보정 후 코너 출발 점 후보 탐색
-        points = departure(image, aligned, self.geometry)
+        points = departure(
+            image, previous, self.geometry, hsv=hsv, gray=current_gray, previous_gray=aligned_gray
+        )
         # 이번 표본까지 이어지는 새 경로 분기 목록 생성
         next_paths = []
         # 기존 출발 경로마다 연결 가능한 현재 점 탐색

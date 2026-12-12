@@ -48,7 +48,7 @@ const completedScope: VarScopeEvaluation = {
 
 // 장면 보기 테스트
 describe("SceneView", () => {
-    it("labels automatic pushing as a rule result rather than a visual change score", () => {
+    it("automatic pushing rule label", () => {
         // 기본자료 시험용 분석 결과 준비
         const base = analysis(1);
         // 현재 시험자료로 화면 컴포넌트 렌더링
@@ -79,7 +79,7 @@ describe("SceneView", () => {
         cleanup();
     });
 
-    it("moves one scene with buttons and arrow keys", () => {
+    it("button arrow scene step", () => {
         // 장면 캐러셀 렌더링
         render(<SceneView analysis={analysis()} />);
         // 화면 문구요소조회 결과의 화면 표시 확인
@@ -96,7 +96,7 @@ describe("SceneView", () => {
         expect(screen.getByRole("button", { name: "다음 장면" })).toBeDisabled();
     });
 
-    it("renders only one video element for the selected scene", () => {
+    it("single active video element", () => {
         // 선택 장면 미디어 렌더링
         const { container } = render(<SceneView analysis={analysis()} />);
         // 화면컨테이너 질의 전체 결과의 항목 수 1 확인
@@ -104,7 +104,7 @@ describe("SceneView", () => {
     });
 
     it.each(["legacy", "diagnostic", "completed-only"] as const)(
-        "opens the first completed scope before an earlier observed corner (%s)",
+        "completed scope initial selection (%s)",
         (mode) => {
             // 기본자료 시험용 분석 결과 준비
             const base = analysis(4);
@@ -203,7 +203,7 @@ describe("SceneView", () => {
         }
     );
 
-    it("names the completed goal-related frame when no clip is available", () => {
+    it("goal frame fallback label", () => {
         // 기본자료 시험용 분석 결과 준비
         const base = analysis(1);
         // 후보 시험용 기본자료 후보목록 중 선택 항목 준비
@@ -229,7 +229,7 @@ describe("SceneView", () => {
     });
 
     it.each([null, "ifab-2026-27"])(
-        "opens the first recognized corner even when it is not the first row (%s)",
+        "first recognized corner focus (%s)",
         (versionId) => {
             // 기본자료 시험용 분석 결과 준비
             const base = analysis();
@@ -285,7 +285,7 @@ describe("SceneView", () => {
         }
     );
 
-    it("names the recognized corner frame when no clip is available", () => {
+    it("corner frame fallback label", () => {
         // 기본자료 시험용 분석 결과 준비
         const base = analysis(1);
         // 코너킥 시험용 기본자료 후보목록 중 선택 항목 준비
@@ -325,7 +325,7 @@ describe("SceneView", () => {
         expect(screen.getByRole("img", { name: "코너킥 장면 01 핵심 프레임" })).toBeInTheDocument();
     });
 
-    it("limits the scoped empty state to corner recognition without declaring no foul", () => {
+    it("scoped empty state copy", () => {
         // 시험자료 시험 입력으로 기존 항목 및 진단 자료 생성
         const scoped = {
             ...analysis(0),
@@ -349,7 +349,7 @@ describe("SceneView", () => {
         expect(screen.queryByText("탐지된 주요 장면이 없습니다")).not.toBeInTheDocument();
     });
 
-    it("explains that no completed result is not a no-foul judgment", () => {
+    it("no-result non-foul notice", () => {
         // 현재 시험자료로 화면 컴포넌트 렌더링
         render(
             <SceneView
@@ -383,7 +383,7 @@ describe("SceneView", () => {
         { status: "FAILED" },
         { stage: "FAILED" },
         { failureCode: "VIDEO_PROCESSING_FAILED" }
-    ])("keeps completed-only processing failures distinct from empty results: %j", (failure) => {
+    ])("processing failure vs empty %j", (failure) => {
         // 현재 시험자료로 화면 컴포넌트 렌더링
         render(
             <SceneView analysis={{ ...analysis(0), resultPolicy: "COMPLETED_ONLY", ...failure }} />
@@ -404,7 +404,7 @@ describe("SceneView", () => {
         ).not.toBeInTheDocument();
     });
 
-    it("shows processing failure before any result policy has been assigned", () => {
+    it("unassigned policy processing failure", () => {
         // 현재 시험자료로 화면 컴포넌트 렌더링
         render(
             <SceneView
@@ -426,7 +426,7 @@ describe("SceneView", () => {
         ).not.toBeInTheDocument();
     });
 
-    it("opens the first scoped recognized corner even when its video evidence is unavailable", () => {
+    it("scoped corner without video evidence", () => {
         // 기본자료 시험용 분석 결과 준비
         const base = analysis(2);
         // 시험자료 시험 입력으로 기존 항목 및 진단 및 후보목록 자료 생성

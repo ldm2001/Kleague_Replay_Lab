@@ -26,11 +26,11 @@ def points():
     )
 
 # 역할 검출의 분리와 불변성 확인
-def test_role_detection_is_separate_and_immutable():
+def test_role_detection():
     # 역할 모델의 상자와 점수 관측 생성
     value = RoleDetection(2, "referee", (10, 20, 30, 90), .8)
     # 저장 계약에 맞춘 직렬화 자료의 기대 자료 일치 확인
-    assert value.as_record() == {
+    assert value.record() == {
         # 역할 가설의 심판 시험값 지정
         "roleDetectionId": 2, "role": "referee", "box": [10., 20., 30., 90.],
         # 검출 신뢰 점수의 0점8 시험값 지정
@@ -47,7 +47,7 @@ def test_role_detection_is_separate_and_immutable():
     {"box": (0, 0, 0, 10)}, {"box": (-1, 0, 10, 20)}, {"box": (0, 0, math.inf, 20)},
     {"box": [0, 0, 10, 20]}, {"score": math.nan}, {"score": 1.1}, {"score": True},
 ])
-def test_role_detection_rejects_invalid_values(changes):
+def test_invalid_role(changes):
     # 키별로 모은 자료 생성
     kwargs = dict(role_detection_id=0, role="player", box=(0, 0, 10, 20), score=.5)
     # 전달된 선택 인자에 현재 입력 반영
@@ -58,9 +58,9 @@ def test_role_detection_rejects_invalid_values(changes):
         RoleDetection(**kwargs)
 
 # 미연결 역할의 기본값 보충 방지 확인
-def test_unmatched_role_does_not_supply_defaults():
+def test_unmatched_role():
     # 저장 계약에 맞춘 직렬화 자료 생성
-    record = RoleHypothesis(9, "UNMATCHED").as_record()
+    record = RoleHypothesis(9, "UNMATCHED").record()
     # 역할 가설 부재 확인
     assert record["role"] is None
     # 검출 신뢰 점수 부재 확인
@@ -82,29 +82,29 @@ def test_unmatched_role_does_not_supply_defaults():
     dict(detection_id=0, status="MATCHED", role="ball", score=.9, role_detection_id=0, iou=.8),
     dict(detection_id=0, status="MATCHED", role="referee", score=.9, role_detection_id=0, iou=2),
 ])
-def test_role_hypothesis_requires_consistent_fields(kwargs):
+def test_invalid_hypothesis(kwargs):
     # 입력값 오류 발생 기대
     with pytest.raises(ValueError):
         # 원시 검출과 분리된 역할 가설 실행
         RoleHypothesis(**kwargs)
 
 # 연결된 역할의 점수와 겹침 분리 확인
-def test_matched_role_keeps_score_and_overlap_distinct():
+def test_matched_role():
     # 원시 검출과 분리된 역할 가설 생성
     value = RoleHypothesis(5, "MATCHED", "referee", .7, 2, .9)
     # 검출 신뢰 점수 값이 0점7인지 확인
-    assert value.as_record()["score"] == .7
+    assert value.record()["score"] == .7
     # 상자 겹침 비율 값이 0점9인지 확인
-    assert value.as_record()["iou"] == .9
+    assert value.record()["iou"] == .9
     # 원본 입력의 기대 자료 일치 확인
-    assert value.as_record()["source"] == "MODEL_ROLE_ASSOCIATION"
+    assert value.record()["source"] == "MODEL_ROLE_ASSOCIATION"
 
 # 관절점의 원시 외부 좌표와 비제한 열지도 점수 보존 확인
-def test_keypoints_preserve_raw_outside_coordinates_and_unbounded_heatmap_score():
+def test_raw_keypoint():
     # 좌표와 점수를 가진 단일 관절 생성
     point = Keypoint(0, "Nose", -2.5, 1200.5, 1.2)
     # 저장 계약에 맞춘 직렬화 자료의 기대 자료 일치 확인
-    assert point.as_record() == {"index": 0, "name": "Nose", "x": -2.5, "y": 1200.5, "score": 1.2}
+    assert point.record() == {"index": 0, "name": "Nose", "x": -2.5, "y": 1200.5, "score": 1.2}
 
 # 관절점의 손상된 대응과 비유한 값 거부 확인
 @pytest.mark.parametrize("args", [
@@ -112,18 +112,18 @@ def test_keypoints_preserve_raw_outside_coordinates_and_unbounded_heatmap_score(
     (0, "Nose", math.nan, 0, .5), (0, "Nose", 0, math.inf, .5),
     (0, "Nose", 0, 0, math.inf), (0, "Nose", True, 0, .5),
 ])
-def test_keypoint_rejects_corrupt_mapping_and_nonfinite_values(args):
+def test_invalid_keypoint(args):
     # 입력값 오류 발생 기대
     with pytest.raises(ValueError):
         # 좌표와 점수를 가진 단일 관절 실행
         Keypoint(*args)
 
 # 정확한 원본 변환과 모든 관절점 기록 확인
-def test_pose_records_exact_source_transform_and_all_keypoints():
+def test_pose_record():
     # 원본 상자와 관절 좌표를 가진 자세 관측 생성
     pose = PoseObservation(4, (10, 20, 90, 220), points(), ((2., 0., -20.), (0., 2., -40.)))
     # 저장 계약에 맞춘 직렬화 자료 생성
-    record = pose.as_record()
+    record = pose.record()
     # 직렬화한 모델 입력 크기가 너비 192와 높이 256인지 확인
     assert record["inputSize"] == {"width": 192, "height": 256}
     # 원본에서 모델 입력으로의 변환의 기대 자료 일치 확인
@@ -150,7 +150,7 @@ def test_pose_records_exact_source_transform_and_all_keypoints():
         "bad_size",
     ],
 )
-def test_pose_rejects_missing_mapping_or_invalid_transform(case):
+def test_invalid_pose(case):
     # 시험 관절 좌표 목록 생성
     keypoints = points()
     # 좌표 변환 행렬의 시험 항목 구성
@@ -191,13 +191,13 @@ def test_pose_rejects_missing_mapping_or_invalid_transform(case):
         PoseObservation(0, (0, 0, 100, 200), keypoints, matrix, size)
 
 # 모든 수치 필드의 유한 직렬화 값 정규화 확인
-def test_all_numeric_fields_normalize_to_finite_json_values():
+def test_numeric_json():
     # 좌표와 점수를 가진 단일 관절 생성
     point = Keypoint(0, "Nose", Fraction(1, 3), 10, Fraction(4, 5))
     # 검사 대상의 자료형의 기대 자료 일치 확인
     assert type(point.x) is float
     # 검출 신뢰 점수 값이 0점8인지 확인
-    assert json.loads(json.dumps(point.as_record()))["score"] == .8
+    assert json.loads(json.dumps(point.record()))["score"] == .8
     # 입력값 오류 발생 기대
     with pytest.raises(ValueError):
         # 좌표와 점수를 가진 단일 관절 실행
@@ -205,7 +205,7 @@ def test_all_numeric_fields_normalize_to_finite_json_values():
 
 # 행렬식 언더플로·오버플로에서도 유한 가역 변환 유지 확인
 @pytest.mark.parametrize("scale", [1e-200, 1e200])
-def test_finite_invertible_transform_survives_determinant_underflow_and_overflow(scale):
+def test_extreme_transform(scale):
     # 좌표 변환의 시험 항목 구성
     transform = ((scale, 0., 0.), (0., scale, 0.))
     # 원본 상자와 관절 좌표를 가진 자세 관측 생성

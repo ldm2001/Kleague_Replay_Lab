@@ -116,20 +116,20 @@ const textFields = [
 ];
 
 // 점으로 나눈 경로의 마지막 필드를 가진 객체와 필드 이름 반환
-const locate = (r: any, field: string): [any, string] => {
+const entry = (r: any, field: string): [any, string] => {
     // 경로 조각 목록 생성
     const parts = field.split(".");
     // 마지막 조각 직전 객체와 마지막 조각 반환
     return [parts.slice(0, -1).reduce((o, k) => o[k], r), parts.at(-1)!];
 };
 
-describe("agent-case-input-v1 format", () => {
-    it("accepts context facts with sources and an unknown target team", () => {
+describe("agent-case-input-v1 schema", () => {
+    it("sourced context unknown target team", () => {
         // 판례 입력 형식 검사 결과의 기대값 참 일치 확인
         expect(agentCaseData(input())).toBe(true);
     });
 
-    it("accepts identifiers at the 256 character limit", () => {
+    it("256-char identifier boundary", () => {
         // 시험용 판례 입력 준비
         const r = input();
         // 판례 식별자를 256자 문자열로 설정
@@ -142,7 +142,7 @@ describe("agent-case-input-v1 format", () => {
         expect(agentCaseData(r)).toBe(true);
     });
 
-    it("accepts a source reference longer than identifiers", () => {
+    it("long source reference acceptance", () => {
         // 시험용 판례 입력 준비
         const r = input();
         // 맥락 사실 출처 참조를 1000자 문자열로 설정
@@ -201,11 +201,11 @@ describe("agent-case-input-v1 format", () => {
         ],
         ["refuted team state", "teams.target.state", "REFUTED"],
         ["unlisted team source kind", "teams.actor.source.kind", "BROADCAST"]
-    ])("rejects %s", (_name, field, v) => {
+    ])("invalid case %s", (_name, field, v) => {
         // 시험용 판례 입력 준비
         const r = input();
         // 경로 끝 필드를 가진 객체와 필드 이름 확인
-        const [o, k] = locate(r, field);
+        const [o, k] = entry(r, field);
         // 경로 끝 필드에 거부할 값 설정
         o[k] = v;
         // 판례 입력 형식 검사 결과의 기대값 거짓 일치 확인
@@ -219,11 +219,11 @@ describe("agent-case-input-v1 format", () => {
         "teams.target",
         "facts.advantageApplied",
         "facts.targetIsPlayer.state"
-    ])("rejects missing %s", (field) => {
+    ])("missing case %s", (field) => {
         // 시험용 판례 입력 준비
         const r = input();
         // 경로 끝 필드를 가진 객체와 필드 이름 확인
-        const [o, k] = locate(r, field);
+        const [o, k] = entry(r, field);
         // 경로 끝 필드 삭제
         delete o[k];
         // 판례 입력 형식 검사 결과의 기대값 거짓 일치 확인
@@ -231,12 +231,12 @@ describe("agent-case-input-v1 format", () => {
     });
 
     it.each(textFields.flatMap((field) => badText.map((bad) => ({ ...bad, field }))))(
-        "rejects $label $field",
+        "invalid $label $field",
         ({ field, v }) => {
             // 시험용 판례 입력 준비
             const r = input();
             // 경로 끝 필드를 가진 객체와 필드 이름 확인
-            const [o, k] = locate(r, field);
+            const [o, k] = entry(r, field);
             // 경로 끝 필드에 문자열 규칙 위반 값 설정
             o[k] = v;
             // 판례 입력 형식 검사 결과의 기대값 거짓 일치 확인
@@ -244,7 +244,7 @@ describe("agent-case-input-v1 format", () => {
         }
     );
 
-    it.each(badText)("rejects $label segment ids on both tracks", ({ v }) => {
+    it.each(badText)("invalid $label track segment ids", ({ v }) => {
         // 시험용 판례 입력 준비
         const r = input();
         // 행위자 트랙 구간을 위반 값으로 설정
@@ -256,7 +256,7 @@ describe("agent-case-input-v1 format", () => {
     });
 
     it.each([{ v: null }, { v: [] }, { v: "case" }, { v: 1 }])(
-        "rejects non-object input $v",
+        "non-object input $v",
         ({ v }) => {
             // 판례 입력 형식 검사 결과의 기대값 거짓 일치 확인
             expect(agentCaseData(v)).toBe(false);
@@ -264,11 +264,11 @@ describe("agent-case-input-v1 format", () => {
     );
 });
 
-describe("agent-calibration-v1 format", () => {
+describe("agent-calibration-v1 schema", () => {
     it.each([
         ["UNCALIBRATED", null],
         ["CALIBRATED_DEVELOPMENT", "c".repeat(64)]
-    ])("accepts %s with its report hash rule", (status, hash) => {
+    ])("valid %s report hash", (status, hash) => {
         // 시험용 보정 준비
         const c = calibration();
         // 보정 상태 설정
@@ -279,7 +279,7 @@ describe("agent-calibration-v1 format", () => {
         expect(calibrationData(c)).toBe(true);
     });
 
-    it("accepts boundary thresholds and a later method version", () => {
+    it("boundary thresholds later version", () => {
         // 시험용 보정 준비
         const c = calibration();
         // 접촉 확인 최소 시간을 잡기 부정 최대 시간과 같은 값으로 설정
@@ -302,7 +302,7 @@ describe("agent-calibration-v1 format", () => {
         ["non-hex report hash", "CALIBRATED_DEVELOPMENT", "g".repeat(64)],
         ["evaluation status", "CALIBRATED_EVALUATION", "c".repeat(64)],
         ["lowercase status", "uncalibrated", null]
-    ])("rejects %s", (_name, status, hash) => {
+    ])("invalid calibration field %s", (_name, status, hash) => {
         // 시험용 보정 준비
         const c = calibration();
         // 보정 상태 설정
@@ -385,11 +385,11 @@ describe("agent-calibration-v1 format", () => {
             ["bodyOrEquipmentContact", "bodyOrEquipmentContact"]
         ],
         ["requirement string", "facts.directionObserved.requires", "bodyOrEquipmentContact"]
-    ])("rejects %s", (_name, field, v) => {
+    ])("invalid calibration fact %s", (_name, field, v) => {
         // 시험용 보정 준비
         const c = calibration();
         // 경로 끝 필드를 가진 객체와 필드 이름 확인
-        const [o, k] = locate(c, field);
+        const [o, k] = entry(c, field);
         // 경로 끝 필드에 거부할 값 설정
         o[k] = v;
         // 보정 형식 검사 결과의 기대값 거짓 일치 확인
@@ -402,11 +402,11 @@ describe("agent-calibration-v1 format", () => {
         "facts.movementImpeded",
         "facts.directionObserved.requires",
         "facts.gripMaintained.rule.refuteMaxMs"
-    ])("rejects missing %s", (field) => {
+    ])("missing calibration %s", (field) => {
         // 시험용 보정 준비
         const c = calibration();
         // 경로 끝 필드를 가진 객체와 필드 이름 확인
-        const [o, k] = locate(c, field);
+        const [o, k] = entry(c, field);
         // 경로 끝 필드 삭제
         delete o[k];
         // 보정 형식 검사 결과의 기대값 거짓 일치 확인
@@ -432,7 +432,7 @@ describe("agent-calibration-v1 format", () => {
                 c.facts.movementImpeded = pulling;
             }
         ]
-    ])("rejects %s", (_name, mutate) => {
+    ])("invalid threshold order %s", (_name, mutate) => {
         // 시험용 보정 준비
         const c = calibration();
         // 거부할 자료 형태로 시험 보정 변경
@@ -442,7 +442,7 @@ describe("agent-calibration-v1 format", () => {
     });
 
     it.each([{ v: null }, { v: [] }, { v: "calibration" }, { v: 1 }])(
-        "rejects non-object calibration $v",
+        "non-object calibration $v",
         ({ v }) => {
             // 보정 형식 검사 결과의 기대값 거짓 일치 확인
             expect(calibrationData(v)).toBe(false);

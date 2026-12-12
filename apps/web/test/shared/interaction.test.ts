@@ -45,7 +45,7 @@ const hypothesis = (value: string) => ({
 
 describe("private interaction observations", () => {
     it.each([[0, 0], [1001, 1100]])(
-        "rejects a FRAME timestamp outside its interval [%i %i]",
+        "out-of-interval FRAME [%i %i]",
         (startMs, endMs) => {
             const row = fixture();
             row.evidence = [{
@@ -58,7 +58,7 @@ describe("private interaction observations", () => {
     );
 
     it.each([[1000, 1000], [0, 1100]])(
-        "preserves an in-range FRAME timestamp in [%i %i] for historical reads",
+        "historical in-range FRAME [%i %i]",
         (startMs, endMs) => {
             const row = fixture();
             row.evidence = [{
@@ -70,7 +70,7 @@ describe("private interaction observations", () => {
         }
     );
 
-    it("accepts actual Python producer output without admitting contact", () => {
+    it("Python producer output contract", () => {
         // 행 시험용 시험자료 결과 준비
         const row = fixture();
         // 자료 결과의 기대값 참 일치 확인
@@ -80,7 +80,7 @@ describe("private interaction observations", () => {
         // 행 접촉 값의 빈 값 확인
         expect(row.contact.value).toBeNull();
     });
-    it.each(["actionType", "direction"])("preserves independent %s hypotheses", (key) => {
+    it.each(["actionType", "direction"])("independent %s hypotheses", (key) => {
         // 행 시험용 시험자료 결과 준비
         const row = fixture();
         // 행 중 선택 항목을 기존 항목 및 관측 식별자목록 자료로 설정
@@ -94,7 +94,7 @@ describe("private interaction observations", () => {
         expect(row[key === "actionType" ? "direction" : "actionType"].state).toBe("UNKNOWN");
     });
     it.each(["order", "measurement", "contact", "hypothesis", "time", "pts", "frame"])(
-        "rejects invalid %s",
+        "invalid interaction %s",
         (kind) => {
             // 행 시험용 시험자료 결과 준비
             const row = fixture();
@@ -118,11 +118,11 @@ describe("private interaction observations", () => {
             expect(interactionData(row)).toBe(false);
         }
     );
-    it("does not create a typed record when type or direction is unknown", () => {
+    it("unknown type direction non-linkage", () => {
         // 사건 결과의 빈 값 확인
         expect(incidentLineage(fixture(), incidentFixture(), "action-1")).toBeNull();
     });
-    it("links matching type and direction without mutating either record", () => {
+    it("immutable matching lineage link", () => {
         // 행 및 사건 입력 준비
         const row = fixture(),
             record = incidentFixture();

@@ -34,7 +34,7 @@ from replay_perception.observations import (
 from replay_perception.frames import RecordedFrame
 
 # 표본 생성
-def _sample(index: int, *, width: int = 160, height: int = 120) -> VideoSample:
+def _video_frame(index: int, *, width: int = 160, height: int = 120) -> VideoSample:
     # 원본 표시 시각과 픽셀을 가진 표본 반환
     return VideoSample(
         decoded_index=index * 3,
@@ -62,7 +62,7 @@ def _frame(index: int = 0) -> RecordedFrame:
         Detection(8, "sports ball", (100, 30, 112, 42), 0.73),
     )
     # 원본 표본과 검출을 묶은 기록 프레임 반환
-    return RecordedFrame(_sample(index), detections, continuity_id=3, record_index=40 + index)
+    return RecordedFrame(_video_frame(index), detections, continuity_id=3, record_index=40 + index)
 
 # 자세 관측 생성
 def _pose() -> PoseObservation:
@@ -167,12 +167,12 @@ def _inputs():
     return raw, matched, arms, episode
 
 # 직렬화 자료 읽음
-def _read_json(path: Path) -> dict:
+def _json_data(path: Path) -> dict:
     # 직렬화 문자열에서 읽은 자료 반환
     return json.loads(path.read_text(encoding="utf-8"))
 
 # 완료 보고의 정확한 관측과 별도 사건 스트림 기록 확인
-def test_complete_report_writes_exact_observation_and_separate_episode_streams(tmp_path):
+def test_complete_report(tmp_path):
     # 시험 영상 메타데이터 생성
     metadata = _metadata(tmp_path)
     # 중첩 자료까지 분리한 복사본 생성
@@ -187,7 +187,7 @@ def test_complete_report_writes_exact_observation_and_separate_episode_streams(t
     # 영상과 검출의 시험 입력 묶음 생성
     raw, matched, arms, episode = _inputs()
     # 저장 계약에 맞춘 직렬화 자료 생성
-    source_detection_record = _frame().detections[0].as_record()
+    source_detection_record = _frame().detections[0].record()
     # 출력 자료 준비
     output = tmp_path / "observation-output"
 
@@ -196,7 +196,7 @@ def test_complete_report_writes_exact_observation_and_separate_episode_streams(t
         # 마감 시 지연 읽음 대신 생성 시 메타데이터 복제 확인
         metadata["models"]["role"]["id"] = "mutated-after-start"
         # 관측 보고서에 현재 관측 추가
-        report.append(
+        report.entry(
             _frame(),
             raw,
             matched,
@@ -212,7 +212,7 @@ def test_complete_report_writes_exact_observation_and_separate_episode_streams(t
             },
         )
         # 종료 시점까지 정리한 관측 결과 생성
-        summary = report.finish(
+        summary = report.completion(
             "COMPLETE",
             # 원본 재생 기록의 호출 조건 지정
             replay={"selectedRecordCount": 1, "replayedFrameCount": 1},
@@ -230,7 +230,7 @@ def test_complete_report_writes_exact_observation_and_separate_episode_streams(t
     assert rows == [{
         # 원본 무결성 해시의 시험값 지정
         "sourceSha256": "a" * 64,
-        **_sample(0).as_record(),
+        **_video_frame(0).record(),
         # 상위 실행의 기록 순번의 40 시험값 지정
         "upstreamRecordIndex": 40,
         # 화면 연속성 식별자의 3 시험값 지정
@@ -238,13 +238,13 @@ def test_complete_report_writes_exact_observation_and_separate_episode_streams(t
         # 재생 상태의 알 수 없는 상태 시험값 지정
         "replayState": "UNKNOWN",
         # 원본 검출 목록의 시험값 지정
-        "sourceDetections": [item.as_record() for item in _frame().detections],
+        "sourceDetections": [item.record() for item in _frame().detections],
         # 역할 모델 검출 목록의 시험값 지정
-        "roleDetections": [item.as_record() for item in raw],
+        "roleDetections": [item.record() for item in raw],
         # 역할 가설 목록의 기대값 지정
-        "roleHypotheses": [item.as_record() for item in matched],
+        "roleHypotheses": [item.record() for item in matched],
         # 자세 관측 목록의 시험값 지정
-        "poses": [_pose().as_record()],
+        "poses": [_pose().record()],
         # 팔 동작 관측의 시험값 지정
         "arms": list(arms),
         # 역할 모델 입력 변환의 시험값 지정
@@ -261,7 +261,7 @@ def test_complete_report_writes_exact_observation_and_separate_episode_streams(t
     # 역할 가설 값이 공인지 확인
     assert rows[0]["roleDetections"][0]["role"] == "ball"
     # 실행 요약의 기대 자료 일치 확인
-    assert summary == _read_json(output / "summary.json")
+    assert summary == _json_data(output / "summary.json")
     # 기록 형식 판본 값이 1인지 확인
     assert summary["schemaVersion"] == 1
     # 보고서 종류의 기대 자료 일치 확인
@@ -321,7 +321,7 @@ def test_complete_report_writes_exact_observation_and_separate_episode_streams(t
     )
 
 # 관측 없음의 반칙 없음 보고 방지 확인
-def test_zero_observations_are_not_reported_as_no_foul(tmp_path):
+def test_empty_observations(tmp_path):
     # 시험 영상 메타데이터 생성
     metadata = _metadata(tmp_path)
     # 출력 자료 준비
@@ -329,7 +329,7 @@ def test_zero_observations_are_not_reported_as_no_foul(tmp_path):
     # 역할과 자세 관측을 저장할 보고서의 사용 구간 시작
     with ObservationReport(output, **metadata) as report:
         # 종료 시점까지 정리한 관측 결과 생성
-        summary = report.finish(
+        summary = report.completion(
             # 재생한 원본 프레임 수의 0 시험값 지정
             "COMPLETE", replay={"replayedFrameCount": 0}, timings={"totalSeconds": 0.0}
         )
@@ -344,7 +344,7 @@ def test_zero_observations_are_not_reported_as_no_foul(tmp_path):
     assert not any(key in summary for key in ("foul", "hasFoul", "noFoul", "declaredDecision"))
 
 # 미완료 처리의 성공 앞부분과 실패 요약만 보존 확인
-def test_unfinished_context_persists_only_successful_prefix_and_failed_summary(tmp_path):
+def test_partial_prefix(tmp_path):
     # 시험 영상 메타데이터 생성
     metadata = _metadata(tmp_path)
     # 영상과 검출의 시험 입력 묶음 생성
@@ -357,7 +357,7 @@ def test_unfinished_context_persists_only_successful_prefix_and_failed_summary(t
         # 역할과 자세 관측을 저장할 보고서의 사용 구간 시작
         with ObservationReport(output, **metadata) as report:
             # 관측 보고서에 현재 관측 추가
-            report.append(_frame(), raw, matched, (_pose(),), arms, (episode,), {})
+            report.entry(_frame(), raw, matched, (_pose(),), arms, (episode,), {})
             # 미완료 처리의 성공 앞부분과 실패 요약만 보존의 예외 상황 재현
             raise RuntimeError("pose stopped")
 
@@ -366,7 +366,7 @@ def test_unfinished_context_persists_only_successful_prefix_and_failed_summary(t
     # 파일을 한 줄씩 나눈 기록의 개수 값이 1인지 확인
     assert len((output / "arm-candidates.jsonl").read_text().splitlines()) == 1
     # 파일에서 읽은 직렬화 자료 읽음
-    summary = _read_json(output / "summary.json")
+    summary = _json_data(output / "summary.json")
     # 처리 상태 값이 처리 실패 상태인지 확인
     assert summary["status"] == "FAILED"
     # 처리 실패 이유의 기대 자료 일치 확인
@@ -382,7 +382,7 @@ def test_unfinished_context_persists_only_successful_prefix_and_failed_summary(t
 
 
 # 실제 외부 실행을 대신할 시험 객체 정의
-class _PartialFailingStream:
+class _PartialStream:
 
     # 초기 상태와 입력 계약 구성
     def __init__(self, wrapped):
@@ -437,7 +437,7 @@ class _PartialFailingStream:
 
 
 # 실제 외부 실행을 대신할 시험 객체 정의
-class _CloseFailsOnce:
+class _FaultyStream:
 
     # 초기 상태와 입력 계약 구성
     def __init__(self, wrapped):
@@ -467,7 +467,7 @@ class _CloseFailsOnce:
         raise OSError("trace close failed")
 
 # 부분 행 실패의 되돌림과 집계 제외 확인
-def test_failed_partial_line_is_rolled_back_and_not_counted(tmp_path):
+def test_partial_line(tmp_path):
     # 시험 영상 메타데이터 생성
     metadata = _metadata(tmp_path)
     # 출력 자료 준비
@@ -480,21 +480,21 @@ def test_failed_partial_line_is_rolled_back_and_not_counted(tmp_path):
         # 역할과 자세 관측을 저장할 보고서의 사용 구간 시작
         with ObservationReport(output, **metadata) as report:
             # 인식 관측 목록 준비
-            report._observations = _PartialFailingStream(report._observations)
+            report._observations = _PartialStream(report._observations)
             # 관측 보고서에 현재 관측 추가
-            report.append(_frame(), raw, matched, (_pose(),), arms, (), {})
+            report.entry(_frame(), raw, matched, (_pose(),), arms, (), {})
 
     # 파일의 원래 바이트 자료의 기대 자료 일치 확인
     assert (output / "observations.jsonl").read_bytes() == b""
     # 파일에서 읽은 직렬화 자료 읽음
-    summary = _read_json(output / "summary.json")
+    summary = _json_data(output / "summary.json")
     # 저장된 프레임 수 값이 0인지 확인
     assert summary["counts"]["recordedFrameCount"] == 0
     # 원본 사람 검출 수 값이 0인지 확인
     assert summary["counts"]["sourcePersonCount"] == 0
 
 # 마감 중 미리보기 충돌 시 유효 재생·시간 기록 보존 확인
-def test_preview_collision_during_finish_preserves_valid_replay_and_timings(tmp_path):
+def test_preview_collision(tmp_path):
     # 시험 영상 메타데이터 생성
     metadata = _metadata(tmp_path)
     # 출력 자료 준비
@@ -507,18 +507,18 @@ def test_preview_collision_during_finish_preserves_valid_replay_and_timings(tmp_
     # 역할과 자세 관측을 저장할 보고서의 사용 구간 시작
     with ObservationReport(output, **metadata, max_previews=2) as report:
         # 관측 보고서에 현재 관측 추가
-        report.append(_frame(), (), (), (), (), (), {})
+        report.entry(_frame(), (), (), (), (), (), {})
         # 기존 파일 충돌 경로 준비
         collision = output / "frames" / "preview-0000-frame-00000000.jpg"
         # 기존 파일 충돌 경로에 시험 바이트 기록
         collision.write_bytes(b"existing-child")
         # 종료 시점까지 정리한 관측 결과 생성
-        summary = report.finish("COMPLETE", replay=replay, timings=timings)
+        summary = report.completion("COMPLETE", replay=replay, timings=timings)
 
     # 파일의 원래 바이트 자료의 기대 자료 일치 확인
     assert collision.read_bytes() == b"existing-child"
     # 실행 요약의 기대 자료 일치 확인
-    assert summary == _read_json(output / "summary.json")
+    assert summary == _json_data(output / "summary.json")
     # 처리 상태 값이 처리 실패 상태인지 확인
     assert summary["status"] == "FAILED"
     # 처리 실패 이유의 기대 자료 일치 확인
@@ -529,7 +529,7 @@ def test_preview_collision_during_finish_preserves_valid_replay_and_timings(tmp_
     assert summary["timings"] == timings
 
 # 관측 스트림 닫기 실패 시 완료 공개 방지 확인
-def test_complete_is_not_published_when_observation_stream_close_fails(tmp_path):
+def test_closure_failure(tmp_path):
     # 시험 영상 메타데이터 생성
     metadata = _metadata(tmp_path)
     # 출력 자료 준비
@@ -542,18 +542,18 @@ def test_complete_is_not_published_when_observation_stream_close_fails(tmp_path)
     # 역할과 자세 관측을 저장할 보고서의 사용 구간 시작
     with ObservationReport(output, **metadata) as report:
         # 관측 보고서에 현재 관측 추가
-        report.append(_frame(), (), (), (), (), (), {})
+        report.entry(_frame(), (), (), (), (), (), {})
         # 실패를 주입할 입력 준비
-        failing = _CloseFailsOnce(report._observations)
+        failing = _FaultyStream(report._observations)
         # 인식 관측 목록 준비
         report._observations = failing
         # 종료 시점까지 정리한 관측 결과 생성
-        summary = report.finish("COMPLETE", replay=replay, timings=timings)
+        summary = report.completion("COMPLETE", replay=replay, timings=timings)
 
     # 자원 닫기 호출 수 값이 1인지 확인
     assert failing.close_calls == 1
     # 실행 요약의 기대 자료 일치 확인
-    assert summary == _read_json(output / "summary.json")
+    assert summary == _json_data(output / "summary.json")
     # 처리 상태 값이 처리 실패 상태인지 확인
     assert summary["status"] == "FAILED"
     # 처리 실패 이유의 기대 자료 일치 확인
@@ -566,7 +566,7 @@ def test_complete_is_not_published_when_observation_stream_close_fails(tmp_path)
     assert summary["counts"]["recordedFrameCount"] == 1
 
 # 실패 실행의 미리보기 마감 동시 실패 시 주 사유 보존 확인
-def test_failed_run_keeps_primary_reason_when_preview_finalization_also_fails(tmp_path):
+def test_primary_reason(tmp_path):
     # 시험 영상 메타데이터 생성
     metadata = _metadata(tmp_path)
     # 출력 자료 준비
@@ -579,13 +579,13 @@ def test_failed_run_keeps_primary_reason_when_preview_finalization_also_fails(tm
     # 역할과 자세 관측을 저장할 보고서의 사용 구간 시작
     with ObservationReport(output, **metadata, max_previews=2) as report:
         # 관측 보고서에 현재 관측 추가
-        report.append(_frame(), (), (), (), (), (), {})
+        report.entry(_frame(), (), (), (), (), (), {})
         # 기존 파일 충돌 경로 준비
         collision = output / "frames" / "preview-0000-frame-00000000.jpg"
         # 기존 파일 충돌 경로에 시험 바이트 기록
         collision.write_bytes(b"existing-child")
         # 종료 시점까지 정리한 관측 결과 생성
-        summary = report.finish(
+        summary = report.completion(
             "FAILED",
             # 원본 재생 기록의 호출 조건 지정
             replay=replay,
@@ -597,7 +597,7 @@ def test_failed_run_keeps_primary_reason_when_preview_finalization_also_fails(tm
     # 파일의 원래 바이트 자료의 기대 자료 일치 확인
     assert collision.read_bytes() == b"existing-child"
     # 실행 요약의 기대 자료 일치 확인
-    assert summary == _read_json(output / "summary.json")
+    assert summary == _json_data(output / "summary.json")
     # 처리 상태 값이 처리 실패 상태인지 확인
     assert summary["status"] == "FAILED"
     # 처리 실패 이유의 기대 자료 일치 확인
@@ -612,7 +612,7 @@ def test_failed_run_keeps_primary_reason_when_preview_finalization_also_fails(tm
     assert summary["counts"]["recordedFrameCount"] == 1
 
 # 시간 기록 형식 오류 시 실패 실행의 주 사유 보존 확인
-def test_failed_run_keeps_primary_reason_when_timing_json_is_invalid(tmp_path):
+def test_invalid_timings(tmp_path):
     # 시험 영상 메타데이터 생성
     metadata = _metadata(tmp_path)
     # 출력 자료 준비
@@ -623,9 +623,9 @@ def test_failed_run_keeps_primary_reason_when_timing_json_is_invalid(tmp_path):
     # 역할과 자세 관측을 저장할 보고서의 사용 구간 시작
     with ObservationReport(output, **metadata) as report:
         # 관측 보고서에 현재 관측 추가
-        report.append(_frame(), (), (), (), (), (), {})
+        report.entry(_frame(), (), (), (), (), (), {})
         # 종료 시점까지 정리한 관측 결과 생성
-        summary = report.finish(
+        summary = report.completion(
             "FAILED",
             # 원본 재생 기록의 호출 조건 지정
             replay=replay,
@@ -635,7 +635,7 @@ def test_failed_run_keeps_primary_reason_when_timing_json_is_invalid(tmp_path):
         )
 
     # 실행 요약의 기대 자료 일치 확인
-    assert summary == _read_json(output / "summary.json")
+    assert summary == _json_data(output / "summary.json")
     # 처리 상태 값이 처리 실패 상태인지 확인
     assert summary["status"] == "FAILED"
     # 처리 실패 이유의 기대 자료 일치 확인
@@ -650,7 +650,7 @@ def test_failed_run_keeps_primary_reason_when_timing_json_is_invalid(tmp_path):
     assert "NaN" not in (output / "summary.json").read_text(encoding="utf-8")
 
 # 비유한 메타데이터·행의 비수치 직렬화 방지 확인
-def test_nonfinite_metadata_and_rows_never_emit_json_nan(tmp_path):
+def test_nonfinite_values(tmp_path):
     # 시험 영상 메타데이터 생성
     metadata = _metadata(tmp_path)
     # 입력값 오류 발생 기대
@@ -669,7 +669,7 @@ def test_nonfinite_metadata_and_rows_never_emit_json_nan(tmp_path):
         # 역할과 자세 관측을 저장할 보고서의 사용 구간 시작
         with ObservationReport(output, **metadata) as report:
             # 관측 보고서에 현재 관측 추가
-            report.append(_frame(), (), (), (), ({"state": "ARM_RAISED", "bad": math.inf},), (), {})
+            report.entry(_frame(), (), (), (), ({"state": "ARM_RAISED", "bad": math.inf},), (), {})
     # 파일에 저장한 문자열에 지정한 항목 미포함 확인
     assert "NaN" not in (output / "observations.jsonl").read_text()
     # 파일에 저장한 문자열에 지정한 항목 미포함 확인
@@ -677,7 +677,7 @@ def test_nonfinite_metadata_and_rows_never_emit_json_nan(tmp_path):
 
 # 원본 해시의 정확한 대문자·소문자 16진수 요구 확인
 @pytest.mark.parametrize("bad_sha", ["", "a" * 63, "g" * 64, 123])
-def test_source_sha256_must_be_exact_lower_or_upper_hex(tmp_path, bad_sha):
+def test_source_sha256(tmp_path, bad_sha):
     # 시험 영상 메타데이터 생성
     metadata = _metadata(tmp_path)
     # 파일 무결성 해시 준비
@@ -689,7 +689,7 @@ def test_source_sha256_must_be_exact_lower_or_upper_hex(tmp_path, bad_sha):
 
 # 출력 생성 전 엄격한 미리보기 상한 확인
 @pytest.mark.parametrize("max_previews", [True, 1, 25])
-def test_preview_limit_is_strict_before_creating_output(tmp_path, max_previews):
+def test_preview_limit(tmp_path, max_previews):
     # 시험 영상 메타데이터 생성
     metadata = _metadata(tmp_path)
     # 출력 자료 준비
@@ -702,7 +702,7 @@ def test_preview_limit_is_strict_before_creating_output(tmp_path, max_previews):
     assert not output.exists()
 
 # 기존 출력·끊어진 링크·작업 트리 경로 거부 확인
-def test_existing_output_dangling_symlink_and_worktree_paths_are_refused(tmp_path):
+def test_output_paths(tmp_path):
     # 시험 영상 메타데이터 생성
     metadata = _metadata(tmp_path)
     # 이미 존재하는 파일 준비
@@ -749,7 +749,7 @@ def test_existing_output_dangling_symlink_and_worktree_paths_are_refused(tmp_pat
             pass
 
 # 동시 생성 요약의 덮어쓰기 방지 확인
-def test_concurrently_created_summary_is_not_overwritten(tmp_path):
+def test_summary_collision(tmp_path):
     # 시험 영상 메타데이터 생성
     metadata = _metadata(tmp_path)
     # 출력 자료 준비
@@ -763,12 +763,12 @@ def test_concurrently_created_summary_is_not_overwritten(tmp_path):
             # 시험 식별 값에 시험 문자열 기록
             marker.write_text("somebody else's data", encoding="utf-8")
             # 관측 보고서의 종료 상태 기록
-            report.finish("COMPLETE", replay={}, timings={})
+            report.completion("COMPLETE", replay={}, timings={})
     # 파일에 저장한 문자열의 기대 자료 일치 확인
     assert marker.read_text(encoding="utf-8") == "somebody else's data"
 
 # 완료 조작 없는 사건 추가와 마감 내보내기 확인
-def test_append_episodes_supports_finish_flush_without_fabricating_completion(tmp_path):
+def test_episode_stream(tmp_path):
     # 시험 영상 메타데이터 생성
     metadata = _metadata(tmp_path)
     # 영상과 검출의 시험 입력 묶음 생성
@@ -780,7 +780,7 @@ def test_append_episodes_supports_finish_flush_without_fabricating_completion(tm
         # 저장된 지속 관측 구간 실행
         report.episodes((episode,))
         # 종료 시점까지 정리한 관측 결과 생성
-        summary = report.finish("COMPLETE", replay={}, timings={})
+        summary = report.completion("COMPLETE", replay={}, timings={})
 
     # 저장된 프레임 수 값이 0인지 확인
     assert summary["counts"]["recordedFrameCount"] == 0
@@ -792,7 +792,7 @@ def test_append_episodes_supports_finish_flush_without_fabricating_completion(tm
     assert "declaredDecision" not in episode
 
 # 잘못된 사건의 기록·집계 제외 확인
-def test_invalid_episode_is_not_written_or_counted(tmp_path):
+def test_invalid_episode(tmp_path):
     # 시험 영상 메타데이터 생성
     metadata = _metadata(tmp_path)
     # 영상과 검출의 시험 입력 묶음 생성
@@ -811,11 +811,11 @@ def test_invalid_episode_is_not_written_or_counted(tmp_path):
     # 파일의 원래 바이트 자료의 기대 자료 일치 확인
     assert (output / "arm-candidates.jsonl").read_bytes() == b""
     # 후보 개수 값이 0인지 확인
-    assert _read_json(output / "summary.json")["counts"]["candidateCount"] == 0
+    assert _json_data(output / "summary.json")["counts"]["candidateCount"] == 0
 
 # 사건의 심판 역할 가설 필수 확인
 @pytest.mark.parametrize("actor_role", [None, "player", "goalkeeper"])
-def test_episode_requires_referee_role_hypothesis(tmp_path, actor_role):
+def test_episode_role(tmp_path, actor_role):
     # 시험 영상 메타데이터 생성
     metadata = _metadata(tmp_path)
     # 영상과 검출의 시험 입력 묶음 생성
@@ -842,4 +842,4 @@ def test_episode_requires_referee_role_hypothesis(tmp_path, actor_role):
     # 파일의 원래 바이트 자료의 기대 자료 일치 확인
     assert (output / "arm-candidates.jsonl").read_bytes() == b""
     # 후보 개수 값이 0인지 확인
-    assert _read_json(output / "summary.json")["counts"]["candidateCount"] == 0
+    assert _json_data(output / "summary.json")["counts"]["candidateCount"] == 0

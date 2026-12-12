@@ -26,7 +26,7 @@ const holding = (record: IncidentRecordV1) => {
 };
 
 // 검증용 승인 구성
-const admit = (record: IncidentRecordV1) => ({
+const admitted = (record: IncidentRecordV1) => ({
     incidentId: record.incidentId,
     sourceSha256: record.sourceSha256,
     recordSha256: incidentDigest(record),
@@ -45,14 +45,14 @@ const admit = (record: IncidentRecordV1) => ({
 });
 
 // 검증용 평가 구성
-const evaluate = (record = fixture()) =>
+const verdict = (record = fixture()) =>
     holdingVerdict(record, "action-1", {
         rules: ruleSet("ifab-2025-26")!,
-        admission: admit(record)
+        admission: admitted(record)
     });
 
 // 검증용 변경 구성
-const change = (fact: IncidentAssertion, state: IncidentAssertion["state"]) => {
+const variant = (fact: IncidentAssertion, state: IncidentAssertion["state"]) => {
     // 사실 상태를 상태 값으로 설정
     fact.state = state;
     // 사실 사유목록을 입력 조건 값으로 설정
@@ -61,7 +61,7 @@ const change = (fact: IncidentAssertion, state: IncidentAssertion["state"]) => {
 
 describe("holding question-specific conclusions", () => {
     it.each(["ifab-2025-26", "ifab-2026-27"])(
-        "evaluates only with the explicitly selected %s references",
+        "explicit %s reference selection",
         (version) => {
             // 사건 입력 준비
             const record = fixture();
@@ -70,7 +70,7 @@ describe("holding question-specific conclusions", () => {
             // 결과 시험용 잡기 판단 결과 준비
             const result = holdingVerdict(record, "action-1", {
                 rules: ruleSet(version)!,
-                admission: admit(record)
+                admission: admitted(record)
             });
             // 결과 결론목록 반칙 상태의 기대값 완료 일치 확인
             expect(result.conclusions.offence.status).toBe("COMPLETED");
@@ -84,9 +84,9 @@ describe("holding question-specific conclusions", () => {
             ).toBe(true);
         }
     );
-    it("completes holding and DFK while leaving disciplinary and referee/VAR questions unevaluated", () => {
+    it("holding DFK partial completion", () => {
         // 결과 시험용 평가 결과 준비
-        const result = evaluate();
+        const result = verdict();
         // 결과 결론목록 반칙의 상태 완료 및 값 잡기 반칙 자료의 필드 일치 확인
         expect(result.conclusions.offence).toMatchObject({
             status: "COMPLETED",
@@ -110,7 +110,7 @@ describe("holding question-specific conclusions", () => {
         expect(result.conclusions.varIntervention.status).toBe("UNSUPPORTED");
     });
 
-    it("does not require duration, pulling or a CARELESS label to establish holding", () => {
+    it("minimal holding establishment", () => {
         // 사건 입력 준비
         const record = fixture();
         // 결과가 알 수 없음 상태로 유지됨 확인
@@ -118,30 +118,30 @@ describe("holding question-specific conclusions", () => {
         // 결과가 알 수 없음 상태로 유지됨 확인
         expect(holding(record).observations.pulling.state).toBe("UNKNOWN");
         // 평가 결과 결론목록 반칙 상태의 기대값 완료 일치 확인
-        expect(evaluate(record).conclusions.offence.status).toBe("COMPLETED");
+        expect(verdict(record).conclusions.offence.status).toBe("COMPLETED");
     });
 
-    it("unknown location blocks restart, not holding establishment", () => {
+    it("unknown location restart block only", () => {
         // 사건 입력 준비
         const record = fixture();
         // 변경 결과 처리 수행
-        change(holding(record).context.insideOwnPenaltyArea, "UNKNOWN");
+        variant(holding(record).context.insideOwnPenaltyArea, "UNKNOWN");
         // 미확정 조건을 포함한 기대 결과 일치 확인
-        expect(evaluate(record).conclusions).toMatchObject({
+        expect(verdict(record).conclusions).toMatchObject({
             offence: { status: "COMPLETED" },
             restart: { status: "UNDETERMINED", value: null }
         });
     });
 
     it.each(["UNKNOWN", "NOT_APPLICABLE"] as const)(
-        "movement %s does not become a negative or a foul",
+        "movement %s non-conclusive",
         (state) => {
             // 사건 입력 준비
             const record = fixture();
             // 변경 결과 처리 수행
-            change(holding(record).observations.movementImpeded, state);
+            variant(holding(record).observations.movementImpeded, state);
             // 미확정 조건을 포함한 기대 결과 일치 확인
-            expect(evaluate(record).conclusions.offence).toMatchObject({
+            expect(verdict(record).conclusions.offence).toMatchObject({
                 status: "UNDETERMINED",
                 value: null
             });
@@ -149,18 +149,18 @@ describe("holding question-specific conclusions", () => {
     );
 
     it.each(["bodyOrEquipmentContact", "movementImpeded"] as const)(
-        "confirmed negative %s rules out this holding question only",
+        "refuted %s holding-only exclusion",
         (key) => {
             // 사건 입력 준비
             const record = fixture();
             // 변경 결과 처리 수행
-            change(holding(record).observations[key], "REFUTED");
+            variant(holding(record).observations[key], "REFUTED");
             // 비접촉 확인과 접촉에 의한 이동 방해 확인의 동시 성립 불가
             if (key === "bodyOrEquipmentContact")
                 // 변경 결과 처리 수행
-                change(holding(record).observations.movementImpeded, "UNKNOWN");
+                variant(holding(record).observations.movementImpeded, "UNKNOWN");
             // 결과 시험용 평가 결과 준비
-            const result = evaluate(record);
+            const result = verdict(record);
             // 잡기 반칙 아님 조건을 포함한 기대 결과 일치 확인
             expect(result.conclusions.offence).toMatchObject({
                 status: "COMPLETED",
@@ -174,19 +174,19 @@ describe("holding question-specific conclusions", () => {
     );
 
     it.each(["gripMaintained", "pulling", "movementImpeded"] as const)(
-        "holds conflicting admitted contact and %s observations",
+        "conflicting contact %s hold",
         (key) => {
             // 기록 및 동작 시험용 시험자료 결과 준비
             const record = fixture(),
                 action = holding(record);
             // 변경 결과 처리 수행
-            change(action.observations.bodyOrEquipmentContact, "REFUTED");
+            variant(action.observations.bodyOrEquipmentContact, "REFUTED");
             // 변경 결과 처리 수행
-            change(action.observations.movementImpeded, "UNKNOWN");
+            variant(action.observations.movementImpeded, "UNKNOWN");
             // 변경 결과 처리 수행
-            change(action.observations[key], "CONFIRMED");
+            variant(action.observations[key], "CONFIRMED");
             // 결과 시험용 평가 결과 준비
-            const result = evaluate(record);
+            const result = verdict(record);
             // 미확정 조건을 포함한 기대 결과 일치 확인
             expect(result.conclusions.offence).toMatchObject({
                 status: "UNDETERMINED",
@@ -213,17 +213,17 @@ describe("holding question-specific conclusions", () => {
     );
 
     it.each(["UNKNOWN", "UNADMITTED", "BAD_HASH", "SHORT_CLIP"])(
-        "does not treat %s grip as an admitted conflict",
+        "non-conflicting %s grip",
         (mode) => {
             // 기록 및 동작 시험용 시험자료 결과 준비
             const record = fixture(),
                 action = holding(record);
             // 변경 결과 처리 수행
-            change(action.observations.bodyOrEquipmentContact, "REFUTED");
+            variant(action.observations.bodyOrEquipmentContact, "REFUTED");
             // 변경 결과 처리 수행
-            change(action.observations.movementImpeded, "UNKNOWN");
+            variant(action.observations.movementImpeded, "UNKNOWN");
             // 모드 비교 조건에 따른 처리 경로 분기
-            if (mode !== "UNKNOWN") change(action.observations.gripMaintained, "CONFIRMED");
+            if (mode !== "UNKNOWN") variant(action.observations.gripMaintained, "CONFIRMED");
             // 기록 근거를 2개 항목 목록 값으로 설정
             record.evidence = [
                 ...record.evidence,
@@ -236,7 +236,7 @@ describe("holding question-specific conclusions", () => {
             // 동작 관측목록 근거 식별자목록을 1개 항목 목록 값으로 설정
             action.observations.gripMaintained.evidenceIds = ["grip-proof"];
             // 수용결과 시험용 시험자료 결과 준비
-            const admission = admit(record);
+            const admission = admitted(record);
             // 모드 비교 조건에 따른 처리 경로 분기
             if (mode === "UNADMITTED")
                 // 수용결과 사실 식별자목록 결과 처리 수행
@@ -257,7 +257,7 @@ describe("holding question-specific conclusions", () => {
     );
 
     it.each(["HASH", "ADMISSION", "TIME", "LINK"])(
-        "preserves private fact-level %s blocking reasons",
+        "private fact-level %s reasons",
         (mode) => {
             // 기록 및 동작 및 사실 시험용 시험자료 결과 준비
             const record = fixture(),
@@ -278,7 +278,7 @@ describe("holding question-specific conclusions", () => {
                 record.evidence[1]!.segmentId = "s2";
             }
             // 수용결과 시험용 시험자료 결과 준비
-            const admission = admit(record);
+            const admission = admitted(record);
             // 모드 비교 조건에 따른 처리 경로 분기
             if (mode === "HASH") admission.evidenceHashes.delete("context-proof");
             // 모드 비교 조건에 따른 처리 경로 분기
@@ -319,16 +319,16 @@ describe("holding question-specific conclusions", () => {
         ["UNADMITTED", "HOLDING_DIRECTION_UNDETERMINED"],
         ["UNKNOWN", "HOLDING_DIRECTION_UNDETERMINED"],
         ["REFUTED", "HOLDING_DIRECTION_CONFLICT"]
-    ])("withholds the holding subject when the direction fact is %s", (mode, reason) => {
+    ])("direction %s holding subject hold", (mode, reason) => {
         // 기록 및 동작 시험용 시험자료 결과 준비
         const record = fixture(),
             action = holding(record);
         // 모드 비교 조건에 따른 처리 경로 분기
         if (mode !== "UNADMITTED")
             // 변경 결과 처리 수행
-            change(action.observations.directionObserved, mode as IncidentAssertion["state"]);
+            variant(action.observations.directionObserved, mode as IncidentAssertion["state"]);
         // 수용결과 시험용 시험자료 결과 준비
-        const admission = admit(record);
+        const admission = admitted(record);
         // 모드 비교 조건에 따른 처리 경로 분기
         if (mode === "UNADMITTED")
             // 수용결과 사실 식별자목록 결과 처리 수행
@@ -355,18 +355,18 @@ describe("holding question-specific conclusions", () => {
         );
     });
 
-    it("keeps the refuted contact conclusion without an admitted direction", () => {
+    it("refuted contact without direction", () => {
         // 기록 및 동작 시험용 시험자료 결과 준비
         const record = fixture(),
             action = holding(record);
         // 변경 결과 처리 수행
-        change(action.observations.bodyOrEquipmentContact, "REFUTED");
+        variant(action.observations.bodyOrEquipmentContact, "REFUTED");
         // 변경 결과 처리 수행
-        change(action.observations.movementImpeded, "UNKNOWN");
+        variant(action.observations.movementImpeded, "UNKNOWN");
         // 변경 결과 처리 수행
-        change(action.observations.directionObserved, "UNKNOWN");
+        variant(action.observations.directionObserved, "UNKNOWN");
         // 결과 시험용 평가 결과 준비
-        const result = evaluate(record);
+        const result = verdict(record);
         // 잡기 반칙 아님 조건을 포함한 기대 결과 일치 확인
         expect(result.conclusions.offence).toMatchObject({
             status: "COMPLETED",
@@ -376,9 +376,9 @@ describe("holding question-specific conclusions", () => {
         expect(result.conclusions.restart.status).toBe("NOT_APPLICABLE");
     });
 
-    it("cites the admitted direction fact in the established holding offence", () => {
+    it("established holding direction citation", () => {
         // 결과 시험용 평가 결과 준비
-        const result = evaluate();
+        const result = verdict();
         // 잡기 반칙 조건을 포함한 기대 결과 일치 확인
         expect(result.conclusions.offence).toMatchObject({
             status: "COMPLETED",
@@ -392,7 +392,7 @@ describe("holding question-specific conclusions", () => {
     });
 
     it.each(["movementImpeded", "insideOwnPenaltyArea"] as const)(
-        "retains %s diagnostics beyond context checks",
+        "beyond-context %s diagnostics",
         (key) => {
             // 기록 및 동작 시험용 시험자료 결과 준비
             const record = fixture(),
@@ -400,7 +400,7 @@ describe("holding question-specific conclusions", () => {
             // 사실 시험용 입력 조건 준비
             const fact = key === "movementImpeded" ? action.observations[key] : action.context[key];
             // 수용결과 시험용 시험자료 결과 준비
-            const admission = admit(record);
+            const admission = admitted(record);
             // 수용결과 사실 식별자목록 결과 처리 수행
             admission.factIds.delete(fact.id);
             // 결과 시험용 잡기 판단 결과 준비
@@ -434,77 +434,77 @@ describe("holding question-specific conclusions", () => {
         "stoppedForThisAction",
         "advantageApplied",
         "otherActionInRestartSequence"
-    ] as const)("unknown %s prevents a restart conclusion", (key) => {
+    ] as const)("unknown %s restart block", (key) => {
         // 사건 입력 준비
         const record = fixture();
         // 변경 결과 처리 수행
-        change(holding(record).context[key], "UNKNOWN");
+        variant(holding(record).context[key], "UNKNOWN");
         // 결과가 미확정 상태로 유지됨 확인
-        expect(evaluate(record).conclusions.restart.status).toBe("UNDETERMINED");
+        expect(verdict(record).conclusions.restart.status).toBe("UNDETERMINED");
     });
 
-    it("confirmed advantage is not automatically converted into an awarded free kick", () => {
+    it("confirmed advantage non-automatic DFK", () => {
         // 사건 입력 준비
         const record = fixture();
         // 변경 결과 처리 수행
-        change(holding(record).context.advantageApplied, "CONFIRMED");
+        variant(holding(record).context.advantageApplied, "CONFIRMED");
         // 평가 결과 결론목록 반칙 상태의 기대값 완료 일치 확인
-        expect(evaluate(record).conclusions.offence.status).toBe("COMPLETED");
+        expect(verdict(record).conclusions.offence.status).toBe("COMPLETED");
         // 평가 결과 결론목록 재개 상태의 기대값 완료 불일치 확인
-        expect(evaluate(record).conclusions.restart.status).not.toBe("COMPLETED");
+        expect(verdict(record).conclusions.restart.status).not.toBe("COMPLETED");
     });
 
-    it("out-of-play holding is outside this evaluator's in-play offence scope, not no foul", () => {
+    it("out-of-play holding scope exclusion", () => {
         // 사건 입력 준비
         const record = fixture();
         // 변경 결과 처리 수행
-        change(holding(record).context.ballInPlay, "REFUTED");
+        variant(holding(record).context.ballInPlay, "REFUTED");
         // 지원하지 않음 내용을 포함한 기대 결과 일치 확인
-        expect(evaluate(record).conclusions.offence).toMatchObject({
+        expect(verdict(record).conclusions.offence).toMatchObject({
             status: "UNSUPPORTED",
             value: null
         });
     });
 
-    it("out-of-field location does not erase holding but needs separate restart rules", () => {
+    it("out-of-field holding separate restart", () => {
         // 사건 입력 준비
         const record = fixture();
         // 변경 결과 처리 수행
-        change(holding(record).context.onField, "REFUTED");
+        variant(holding(record).context.onField, "REFUTED");
         // 지원하지 않음 내용을 포함한 기대 결과 일치 확인
-        expect(evaluate(record).conclusions).toMatchObject({
+        expect(verdict(record).conclusions).toMatchObject({
             offence: { status: "COMPLETED" },
             restart: { status: "UNSUPPORTED" }
         });
     });
 
-    it("an offence anywhere inside the offender's area supports a penalty, independent of card data", () => {
+    it("offender area penalty kick", () => {
         // 사건 입력 준비
         const record = fixture();
         // 변경 결과 처리 수행
-        change(holding(record).context.insideOwnPenaltyArea, "CONFIRMED");
+        variant(holding(record).context.insideOwnPenaltyArea, "CONFIRMED");
         // 평가 결과 결론목록 재개의 상태 완료 및 값 자료의 필드 일치 확인
-        expect(evaluate(record).conclusions.restart).toMatchObject({
+        expect(verdict(record).conclusions.restart).toMatchObject({
             status: "COMPLETED",
             value: { type: "PENALTY_KICK", beneficiaryTeamId: "team-2" }
         });
     });
 
-    it("unknown beneficiary preserves holding but blocks restart", () => {
+    it("unknown beneficiary restart block", () => {
         // 사건 입력 준비
         const record = fixture();
         // 기록 행위자목록 중 선택 항목 식별자를 빈 값 값으로 설정
         record.actors[1]!.teamId = null;
         // 변경 결과 처리 수행
-        change(record.actors[1]!.teamAssignment, "UNKNOWN");
+        variant(record.actors[1]!.teamAssignment, "UNKNOWN");
         // 미확정 조건을 포함한 기대 결과 일치 확인
-        expect(evaluate(record).conclusions).toMatchObject({
+        expect(verdict(record).conclusions).toMatchObject({
             offence: { status: "COMPLETED" },
             restart: { status: "UNDETERMINED" }
         });
     });
 
-    it("does not select restart priority when the same incident contains another action", () => {
+    it("multi-action incident restart hold", () => {
         // 사건 입력 준비
         const record = fixture();
         // 두번째결과 시험용 깊은복사 결과 준비
@@ -521,12 +521,12 @@ describe("holding question-specific conclusions", () => {
         // 기록 동작목록을 2개 항목 목록 값으로 설정
         record.actions = [...record.actions, second];
         // 평가 결과 결론목록 반칙 상태의 기대값 완료 일치 확인
-        expect(evaluate(record).conclusions.offence.status).toBe("COMPLETED");
+        expect(verdict(record).conclusions.offence.status).toBe("COMPLETED");
         // 결과의 지원하지 않음 상태 일치 확인
-        expect(evaluate(record).conclusions.restart.status).toBe("UNSUPPORTED");
+        expect(verdict(record).conclusions.restart.status).toBe("UNSUPPORTED");
     });
 
-    it("does not classify a different observed action as no foul through the holding evaluator", () => {
+    it("non-holding action out-of-scope", () => {
         // 사건 입력 준비
         const record = fixture();
         // 첫결과 시험용 잡기 결과 준비
@@ -545,23 +545,23 @@ describe("holding question-specific conclusions", () => {
             }
         ];
         // 결과의 지원하지 않음 상태 일치 확인
-        expect(evaluate(record).conclusions.offence.status).toBe("UNSUPPORTED");
+        expect(verdict(record).conclusions.offence.status).toBe("UNSUPPORTED");
     });
 
-    it("conflicting actual teams do not get resolved by attacking/defending role defaults", () => {
+    it("conflicting team roles hold", () => {
         // 사건 입력 준비
         const record = fixture();
         // 기록 행위자목록 중 선택 항목 식별자를 1 값으로 설정
         record.actors[1]!.teamId = "team-1";
         // 결과가 미확정 상태로 유지됨 확인
-        expect(evaluate(record).conclusions.offence.status).toBe("UNDETERMINED");
+        expect(verdict(record).conclusions.offence.status).toBe("UNDETERMINED");
     });
 
-    it("a high-confidence model claim is not admitted merely by its state", () => {
+    it("high-confidence assertion non-admission", () => {
         // 사건 입력 준비
         const record = fixture();
         // 수용결과 시험용 시험자료 결과 준비
-        const admission = admit(record);
+        const admission = admitted(record);
         // 수용결과 사실 식별자목록 결과 처리 수행
         admission.factIds.clear();
         // 결과가 미확정 상태로 유지됨 확인
@@ -571,20 +571,20 @@ describe("holding question-specific conclusions", () => {
         ).toBe("UNDETERMINED");
     });
 
-    it("binds admission to the complete observation record and evidence bytes", () => {
+    it("record evidence byte admission binding", () => {
         // 사건 입력 준비
         const record = fixture();
         // 수용결과 시험용 시험자료 결과 준비
-        const admission = admit(record);
+        const admission = admitted(record);
         // 변경 결과 처리 수행
-        change(holding(record).observations.movementImpeded, "REFUTED");
+        variant(holding(record).observations.movementImpeded, "REFUTED");
         // 결과가 미확정 상태로 유지됨 확인
         expect(
             holdingVerdict(record, "action-1", { rules: ruleSet("ifab-2025-26")!, admission })
                 .conclusions.offence.status
         ).toBe("UNDETERMINED");
         // 시험자료 시험용 시험자료 결과 준비
-        const current = admit(record);
+        const current = admitted(record);
         // 시험자료 근거 묶음 결과 처리 수행
         current.evidenceHashes.set("e1", "c".repeat(64));
         // 결과가 미확정 상태로 유지됨 확인
@@ -596,7 +596,7 @@ describe("holding question-specific conclusions", () => {
         ).toBe("UNDETERMINED");
     });
 
-    it("does not treat one frame as proof of movement over the episode", () => {
+    it("single frame movement insufficiency", () => {
         // 사건 입력 준비
         const record = fixture();
         // 기록 근거 중 선택 항목 종류를 지정 문자열 값으로 설정
@@ -606,29 +606,29 @@ describe("holding question-specific conclusions", () => {
         // 기록 근거 중 선택 항목 종료시각을 500 값으로 설정
         record.evidence[0]!.endMs = 500;
         // 결과가 미확정 상태로 유지됨 확인
-        expect(evaluate(record).conclusions.offence.status).toBe("UNDETERMINED");
+        expect(verdict(record).conclusions.offence.status).toBe("UNDETERMINED");
     });
 
-    it("slower footage can establish contact but cannot be substituted for normal-speed risk evidence", () => {
+    it("slow-motion contact vs normal-speed risk", () => {
         // 사건 입력 준비
         const record = fixture();
         // 기록 중 선택 항목을 지정 문자열 값으로 설정
         record.segments[0]!.playbackSpeed = "SLOW";
         // 평가 결과 결론목록 반칙 상태의 기대값 완료 일치 확인
-        expect(evaluate(record).conclusions.offence.status).toBe("COMPLETED");
+        expect(verdict(record).conclusions.offence.status).toBe("COMPLETED");
         // 결과가 알 수 없음 상태로 유지됨 확인
         expect(
             incidentClaim(
                 record,
                 holding(record),
                 holding(record).observations.bodyOrEquipmentContact,
-                admit(record),
+                admitted(record),
                 { normalSpeed: true }
             ).state
         ).toBe("UNKNOWN");
     });
 
-    it("will not combine unlinked replay evidence, but admits an independently approved same-incident link", () => {
+    it("unlinked vs approved replay link", () => {
         // 사건 입력 준비
         const record = fixture();
         // 기록을 2개 항목 목록 값으로 설정
@@ -651,7 +651,7 @@ describe("holding question-specific conclusions", () => {
         // 잡기 결과 관측목록 근거 식별자목록을 1개 항목 목록 값으로 설정
         holding(record).observations.movementImpeded.evidenceIds = ["e2"];
         // 결과가 미확정 상태로 유지됨 확인
-        expect(evaluate(record).conclusions.offence.status).toBe("UNDETERMINED");
+        expect(verdict(record).conclusions.offence.status).toBe("UNDETERMINED");
         // 평가 시험용 사건단정 결과 준비
         const assessment = incidentAssertion("same-incident-link");
         // 평가 근거 식별자목록을 2개 항목 목록 값으로 설정
@@ -667,28 +667,28 @@ describe("holding question-specific conclusions", () => {
             }
         ];
         // 평가 결과 결론목록 반칙 상태의 기대값 완료 일치 확인
-        expect(evaluate(record).conclusions.offence.status).toBe("COMPLETED");
+        expect(verdict(record).conclusions.offence.status).toBe("COMPLETED");
     });
 
-    it("rejects missing or mixed rule editions without erasing evidence", () => {
+    it("missing mixed edition rejection", () => {
         // 사건 입력 준비
         const record = fixture();
         // 결과가 미확정 상태로 유지됨 확인
         expect(
             holdingVerdict(record, "action-1", {
                 rules: ruleSet("ifab-2026-27")!,
-                admission: admit(record)
+                admission: admitted(record)
             }).conclusions.offence.status
         ).toBe("UNDETERMINED");
         // 기록 경기 검증을 지정 문자열 값으로 설정
         record.match.verification = "UNVERIFIED";
         // 결과가 미확정 상태로 유지됨 확인
-        expect(evaluate(record).conclusions.offence.status).toBe("UNDETERMINED");
+        expect(verdict(record).conclusions.offence.status).toBe("UNDETERMINED");
     });
 
-    it("publishes completed questions only, not raw claims or private blocking reasons", () => {
+    it("public completed questions projection", () => {
         // 결과 시험용 사건 공개 결과 준비
-        const result = incidentPublic(evaluate());
+        const result = incidentPublic(verdict());
         // 결과 결론목록 항목변환 결과의 2개 항목 목록 기준 구조 일치 확인
         expect(result.conclusions.map((item) => item.question)).toEqual(["offence", "restart"]);
         // 결과 미평가항목의 징계 포함 확인

@@ -35,7 +35,7 @@ const group = (o: InteractionObservationV1) =>
     JSON.stringify([o.candidateId, o.participantA.continuityId]);
 
 // 실패 사유만 담은 결합 결과 생성
-const fail = (reason: ViewReason): Result => ({ view: null, reasons: [reason] });
+const failure = (reason: ViewReason): Result => ({ view: null, reasons: [reason] });
 
 // 판례 구간과 트랙 쌍과 시간 범위의 관측 시점 결합 반환
 export function agentView(
@@ -59,13 +59,13 @@ export function agentView(
     // 마지막 표본 참조
     const last = samples.at(-1);
     // 묶음 없음의 시점 없음 반환
-    if (first === undefined || last === undefined) return fail("BOUND_VIEW_MISSING");
+    if (first === undefined || last === undefined) return failure("BOUND_VIEW_MISSING");
     // 후보와 연속 구간 묶음 여럿의 시점 모호 반환
-    if (new Set(samples.map(group)).size > 1) return fail("BOUND_VIEW_AMBIGUOUS");
+    if (new Set(samples.map(group)).size > 1) return failure("BOUND_VIEW_AMBIGUOUS");
     // 같은 프레임 시각 중복의 시점 모호 반환
     if (new Set(samples.map((s) => s.frame.timestampMs)).size < samples.length) {
         // 중복 시각 결합 결과 반환
-        return fail("BOUND_VIEW_AMBIGUOUS");
+        return failure("BOUND_VIEW_AMBIGUOUS");
     }
     // 첫 표본 기준 행위자 쪽과 시점 범위의 결합 결과 반환
     return {

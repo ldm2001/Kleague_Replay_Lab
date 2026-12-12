@@ -34,8 +34,10 @@ class DiagnosticArtifact:
         self.path = Path(path).expanduser().absolute()
         # 파일을 아직 없는 상태로 초기화
         self._file: BinaryIO | None = None
-        # 압축기에 압축기 생성 처리 결과 저장
-        self._compressor = zlib.compressobj(level=6, wbits=31)
+        # 빠른 1단계 압축과 표준 gzip 헤더 설정
+        self._compressor = zlib.compressobj(level=1, wbits=31)
+        # 완료 시 재읽기를 피하기 위한 스트리밍 파일 해시 계산기 생성
+        self._sha256 = hashlib.sha256()
         # 원시 바이트를 0 값으로 설정
         self._raw_bytes = 0
         # 압축된 바이트를 0 값으로 설정
@@ -63,7 +65,7 @@ class DiagnosticArtifact:
         return self
 
     # 행 크기·압축 전 용량 제한과 비공개 압축 기록
-    def append(self, record: dict[str, Any]) -> None:
+    def entry(self, record: dict[str, Any]) -> None:
         # 진단 아닌 활성을 감지해 잘못된 입력의 후속 사용 차단
         if self._file is None or self._file.closed or self._metadata is not None:
             # 진단 아닌 활성 오류 알림
@@ -84,14 +86,20 @@ class DiagnosticArtifact:
         if self._raw_bytes + len(raw) > MAX_RAW_BYTES:
             # 진단 원시 한도 오류 알림
             raise ValueError("DIAGNOSTIC_RAW_LIMIT")
-        # 제한된 단일 기록의 시험 압축과 크기 초과 시 실제 스트림 보존
-        proposed = self._compressor.copy()
-        # 읽기 묶음에 압축 처리 결과 및 버퍼 비우기 처리 결과의 합 저장
-        chunk = proposed.compress(raw) + proposed.flush(zlib.Z_SYNC_FLUSH)
-        # 진단 압축된 한도를 감지해 잘못된 입력의 후속 사용 차단
-        if self._compressed_bytes + len(chunk) + _FOOTER_RESERVE > MAX_COMPRESSED_BYTES:
-            # 진단 압축된 한도 오류 알림
-            raise ValueError("DIAGNOSTIC_COMPRESSED_LIMIT")
+        # 잔여 압축 예산이 최악 팽창량보다 충분하면 상태 복사 없이 직접 압축
+        worst_case = len(raw) + (len(raw) >> 12) + 4096 + _FOOTER_RESERVE
+        if self._compressed_bytes + worst_case <= MAX_COMPRESSED_BYTES:
+            proposed = self._compressor
+            chunk = proposed.compress(raw) + proposed.flush(zlib.Z_SYNC_FLUSH)
+        else:
+            # 상한 인접 구간에서는 시험 압축 복사본으로 크기 초과 시 스트림 보존
+            proposed = self._compressor.copy()
+            # 읽기 묶음에 압축 처리 결과 및 버퍼 비우기 처리 결과의 합 저장
+            chunk = proposed.compress(raw) + proposed.flush(zlib.Z_SYNC_FLUSH)
+            # 진단 압축된 한도를 감지해 잘못된 입력의 후속 사용 차단
+            if self._compressed_bytes + len(chunk) + _FOOTER_RESERVE > MAX_COMPRESSED_BYTES:
+                # 진단 압축된 한도 오류 알림
+                raise ValueError("DIAGNOSTIC_COMPRESSED_LIMIT")
         # 쓰기가 도중에 실패하면 불완전한 끝부분을 되돌릴 위치 보존
         position = self._file.tell()
         # 실패 시 아래 예외 처리로 정리할 작업 시작
@@ -110,6 +118,8 @@ class DiagnosticArtifact:
             raise
         # 압축기에 시험 적용한 저장
         self._compressor = proposed
+        # 스트리밍 해시에 기록된 압축 바이트 누적
+        self._sha256.update(chunk)
         # 원시 바이트에 원시의 항목 수를 더해 누적
         self._raw_bytes += len(raw)
         # 압축된 바이트에 읽기 묶음의 항목 수를 더해 누적
@@ -141,12 +151,12 @@ class DiagnosticArtifact:
             self._file.write(tail)
             # 파일의 메모리 버퍼를 출력 스트림에 반영
             self._file.flush()
+            # 스트리밍 해시에 압축 종료 바이트 누적
+            self._sha256.update(tail)
             # 파일의 열린 자원 정리
             self._file.close()
-            # 처리 종료 시 정리되도록 열린 파일 또는 영상 스트림 사용
-            with self.path.open("rb") as stream:
-                # 해시 누적기에 문자열로 표현한 내용 해시 저장
-                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            # 해시 누적기에 문자열로 표현한 내용 해시 저장
+            digest = self._sha256.hexdigest()
             # 메타데이터를 다음 항목으로 구성
             self._metadata = {
                 # 경로 필드 기록
@@ -156,7 +166,7 @@ class DiagnosticArtifact:
                 # 내용 해시 256 필드 기록
                 "contentSha256": digest,
                 # 크기 바이트 필드 기록
-                "sizeBytes": self.path.stat().st_size,
+                "sizeBytes": self._compressed_bytes + len(tail),
             }
         # 발생한 예외를 받아 원인 보존과 후속 처리 수행
         except Exception as finalization_error:

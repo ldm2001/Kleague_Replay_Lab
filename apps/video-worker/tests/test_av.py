@@ -18,7 +18,7 @@ from replay_video.infrastructure.evidence import clip
 from replay_video.infrastructure.streams import ClipAudioResult
 
 # 시험용 시각 보고서 반환
-def visual_report():
+def visualPayload():
     # 시각 비교의 기준이 되는 고정 보고서 계약 반환
     return {
         "schema_version": 2,
@@ -63,7 +63,7 @@ def visual_report():
     }
 
 # 정답 기반 단서 연결과 누락·초과 집계 확인
-def test_cue_matching_uses_fixture_truth_and_counts_misses_and_extras():
+def test_cue_scores():
     # 정답 단서 하나에 정탐과 오탐이 섞인 예측을 대응
     result = cueScores([(400, 800)], [(390, 790), (1000, 1250)])
 
@@ -81,7 +81,7 @@ def test_cue_matching_uses_fixture_truth_and_counts_misses_and_extras():
     assert result["meanAbsoluteOnsetErrorMs"] == 10
 
 # 예측 부재의 완벽한 정밀도 오인 방지 확인
-def test_cue_matching_does_not_claim_perfect_precision_for_no_predictions():
+def test_empty_predictions():
     # 정답은 있지만 예측이 없는 미탐 상황 평가
     result = cueScores([(400, 800)], [])
 
@@ -95,9 +95,9 @@ def test_cue_matching_does_not_claim_perfect_precision_for_no_predictions():
     assert result["precision"] is None
 
 # 음향·산출물 필드만 제외하는 시각 비교 확인
-def test_visual_comparator_ignores_only_audio_and_artifact_fields():
+def test_visual_fields():
     # 음향 추가 전 기준 시각 보고서 준비
-    baseline = visual_report()
+    baseline = visualPayload()
     # 비교 기준 결과에 입력을 반영하여 상태 갱신
     baseline.update({"audioObservations": None, "reportVersion": "old", "artifactRoot": "/one"})
     # 원본을 보존하도록 시각 보고서를 깊게 복사
@@ -120,9 +120,9 @@ def test_visual_comparator_ignores_only_audio_and_artifact_fields():
     assert visualComparison(baseline, av)["comparable"] is False
 
 # 실제 보고서 구조의 시각 변화 보존 비교 확인
-def test_visual_comparator_handles_actual_report_shape_without_masking_visual_changes():
+def test_visual_shape():
     # 완료된 기준 시각 보고서 준비
-    baseline = visual_report()
+    baseline = visualPayload()
     # 기준과 독립적으로 변경할 음향 결합 보고서 복사
     av = json.loads(json.dumps(baseline))
     # 자료 형식 판본을 시험 조건에 맞춰 고정
@@ -149,7 +149,7 @@ def test_visual_comparator_handles_actual_report_shape_without_masking_visual_ch
     assert visualComparison(baseline, av)["exactVisualUnchanged"] is False
 
 # 해시만 있거나 구조가 빈 보고서의 시각 비교 거부 확인
-def test_visual_comparator_rejects_hash_only_or_structurally_empty_reports():
+def test_invalid_payloads():
     # 비교 가능 여부가 거짓인지 확인
     assert visualComparison(None, None)["comparable"] is False
     # 원본 지문만 있고 시각 자료가 빠진 불완전 보고서 준비
@@ -160,30 +160,30 @@ def test_visual_comparator_rejects_hash_only_or_structurally_empty_reports():
     assert visualComparison(hash_only, hash_only)["exactVisualUnchanged"] is False
 
     # 필수 필드를 제거할 보고서 준비
-    incomplete = visual_report()
+    incomplete = visualPayload()
     # 처리 범위를 누적할 빈 자료 구조 준비
     incomplete["perception"]["coverage"] = {}
     # 비교 가능 여부가 거짓인지 확인
     assert visualComparison(incomplete, incomplete)["comparable"] is False
 
     # 내부 출처 정보와 충돌하는 최상위 지문을 넣을 보고서 준비
-    contradictory_source = visual_report()
+    contradictory_source = visualPayload()
     # 최상위 원본 지문을 바꾸어 중첩 출처와 모순 재현
     contradictory_source["sourceSha256"] = "b" * 64
     # 비교 가능 여부가 거짓인지 확인
     assert visualComparison(contradictory_source, contradictory_source)["comparable"] is False
 
     # 원본 파일 이름이 누락된 보고서를 만들 기준 준비
-    missing_source_name = visual_report()
+    missing_source_name = visualPayload()
     # 출처 확인에 필요한 원본 이름 제거
     missing_source_name["video"].pop("source_name")
     # 비교 가능 여부가 거짓인지 확인
     assert visualComparison(missing_source_name, missing_source_name)["comparable"] is False
 
 # 음향만 부분 완료인 이유와 미지원 상태 거부 확인
-def test_visual_comparator_explains_audio_only_partial_but_rejects_unsupported_status():
+def test_partial_audio_status():
     # 영상 차이 검출용 기준 보고서 준비
-    baseline = visual_report()
+    baseline = visualPayload()
     # 시각 필드를 독립적으로 바꿀 깊은 복사본 준비
     av = json.loads(json.dumps(baseline))
     # 처리 완료 상태를 시험 조건에 맞춰 고정
@@ -212,7 +212,7 @@ def test_visual_comparator_explains_audio_only_partial_but_rejects_unsupported_s
     assert visualComparison(baseline, av)["exactVisualUnchanged"] is False
 
 # 영상·음향 출력 누락과 정렬 오류의 측정 실패 확인
-def test_audio_measurement_fails_on_missing_and_misaligned_av_output(tmp_path):
+def test_misaligned_output(tmp_path):
     # 입력 영상을 시험용 기준 경로에서 구성
     source = tmp_path / "source.mkv"
     # 원점과 음향 상태를 지정한 합성 시험 영상 생성
@@ -251,7 +251,7 @@ def test_audio_measurement_fails_on_missing_and_misaligned_av_output(tmp_path):
     assert abs(misaligned["onsetErrorMs"]) > 50
 
 # 음향 없는 원본의 유효 영상과 길이 요구 확인
-def test_no_audio_source_still_requires_valid_av_video_and_duration(tmp_path):
+def test_visual_checks(tmp_path):
     # 입력 영상을 시험용 기준 경로에서 구성
     source = tmp_path / "source.mkv"
     # 원점과 음향 상태를 지정한 합성 시험 영상 생성
@@ -291,7 +291,7 @@ def test_no_audio_source_still_requires_valid_av_video_and_duration(tmp_path):
     assert measured["avValidVideo"] is False
 
 # 메타데이터만으로 디코딩 불가 출력의 승인 방지 확인
-def test_video_metadata_alone_cannot_validate_undecodable_output(tmp_path, monkeypatch):
+def test_undecodable_output(tmp_path, monkeypatch):
     # 입력 영상을 시험용 기준 경로에서 구성
     source = tmp_path / "source.mkv"
     # 원점과 음향 상태를 지정한 합성 시험 영상 생성
@@ -308,7 +308,7 @@ def test_video_metadata_alone_cannot_validate_undecodable_output(tmp_path, monke
     real_tracks = evaluator.tracks
 
     # 잘못된 스트림 정보 모형
-    def misleading_tracks(path):
+    def stubTracks(path):
         # 손상 클립에 대해서만 정상 메타데이터로 위장
         if path == broken:
             # 길이가 정상인 영상 스트림 메타데이터를 가짜로 반환
@@ -317,7 +317,7 @@ def test_video_metadata_alone_cannot_validate_undecodable_output(tmp_path, monke
         return real_tracks(path)
 
     # 미디어 스트림 목록을 시험용 값으로 교체
-    monkeypatch.setattr(evaluator, 'tracks', misleading_tracks)
+    monkeypatch.setattr(evaluator, 'tracks', stubTracks)
     # 원본과 증거 클립의 음향 보존 및 시간 정렬 비교
     measured = audioComparison(source, baseline, broken, 0, 1000, expected_onset_ms=None)
     # 음향 결합 영상 유효성이 거짓인지 확인
@@ -326,7 +326,7 @@ def test_video_metadata_alone_cannot_validate_undecodable_output(tmp_path, monke
     assert measured["avHasAudio"] is None
 
 # 헤더·첫 프레임 정상이어도 꼬리 손상 영상 거부 확인
-def test_no_audio_output_with_valid_header_and_first_frame_but_corrupt_tail_is_invalid(tmp_path):
+def test_corrupt_tail(tmp_path):
     # 입력 영상을 시험용 기준 경로에서 구성
     source = tmp_path / "source.mkv"
     # 원점과 음향 상태를 지정한 합성 시험 영상 생성
@@ -398,9 +398,9 @@ def test_no_audio_output_with_valid_header_and_first_frame_but_corrupt_tail_is_i
     assert measured["avHasAudio"] is None
 
 # 정상 종료와 전체 진행 기록이 있어도 디코딩 오류가 있으면 거부
-def test_decoding_error_with_complete_progress_is_invalid(tmp_path, monkeypatch):
+def test_decoding_stderr(tmp_path, monkeypatch):
     # 전체 길이를 처리한 것처럼 보이는 진행 기록과 오류를 함께 주입
-    monkeypatch.setattr(evaluator, "process", lambda *args, **kwargs: subprocess.CompletedProcess(
+    monkeypatch.setattr(evaluator, "mediaTool", lambda *args, **kwargs: subprocess.CompletedProcess(
         [], 0, stdout=b"frame=20\nout_time_us=1000000\nprogress=end\n",
         stderr=b"decoder reported damaged data",
     ))
@@ -408,12 +408,12 @@ def test_decoding_error_with_complete_progress_is_invalid(tmp_path, monkeypatch)
     assert decoding(tmp_path / "clip.mp4", {"index": 0}, 1000) is None
 
 # 인코더 출력 없는 합성 무음 영상의 실패 확인
-def test_synthetic_no_audio_case_fails_if_encoder_returns_without_output(tmp_path, monkeypatch):
+def test_absent_clip(tmp_path, monkeypatch):
     # 특정 실패 사례 이외에는 실제 클립을 만들 원래 함수 보관
     real_clip = evaluator.clip
 
     # 음향 없는 출력 누락 모형
-    def omit_no_audio(source, destination, start_ms, end_ms):
+    def emptyClip(source, destination, start_ms, end_ms):
         # 음향 없는 사례의 클립 생성만 생략하는 경로 선택
         if destination.parent.name == "no_audio":
             # 파일이 없어도 음향 부재 상태만 반환하는 잘못된 대역 재현
@@ -422,7 +422,7 @@ def test_synthetic_no_audio_case_fails_if_encoder_returns_without_output(tmp_pat
         return real_clip(source, destination, start_ms, end_ms)
 
     # 증거 생성 경로를 통제하도록 프레임·클립 처리 대역 연결
-    monkeypatch.setattr(evaluator, "clip", omit_no_audio)
+    monkeypatch.setattr(evaluator, "clip", emptyClip)
     # 잘못된 음향 부재 처리 대역을 포함해 합성 비교 실행
     report = synthetic(tmp_path / "benchmark")
     # 합성 신호 검사 통과 여부가 거짓인지 확인
@@ -431,12 +431,12 @@ def test_synthetic_no_audio_case_fails_if_encoder_returns_without_output(tmp_pat
     assert report["cases"][6]["clipAudioMetrics"]["avValidVideo"] is False
 
 # 합성 무음 트랙에 음 삽입 시 실패 확인
-def test_synthetic_silent_track_fails_if_av_output_contains_injected_tone(tmp_path, monkeypatch):
+def test_silent_contamination(tmp_path, monkeypatch):
     # 일부 입력 교체 이외에는 실제 클립을 만들 원래 함수 보관
     real_clip = evaluator.clip
 
     # 무음 출력의 음 삽입 모형
-    def inject_tone_into_silent_output(source, destination, start_ms, end_ms):
+    def noisyClip(source, destination, start_ms, end_ms):
         # 무음 트랙 사례에만 다른 소리를 끼워 넣는 경로 선택
         if destination.parent.name == "silent_tracked":
             # 무음 대신 소리 있는 역위상 시험 원본 선택
@@ -447,7 +447,7 @@ def test_synthetic_silent_track_fails_if_av_output_contains_injected_tone(tmp_pa
         return real_clip(source, destination, start_ms, end_ms)
 
     # 증거 생성 경로를 통제하도록 프레임·클립 처리 대역 연결
-    monkeypatch.setattr(evaluator, "clip", inject_tone_into_silent_output)
+    monkeypatch.setattr(evaluator, "clip", noisyClip)
     # 무음 오염을 주입한 상태로 전체 합성 비교 실행
     report = synthetic(tmp_path / "benchmark")
     # 전체 결과에서 무음 보존 사례만 선택
@@ -460,7 +460,7 @@ def test_synthetic_silent_track_fails_if_av_output_contains_injected_tone(tmp_pa
     assert report["syntheticChecksPass"] is False
 
 # 실제 인코딩 클립과 독립 원시 음향 시작 시각의 음향 측정 확인
-def test_audio_measurement_accepts_real_encoded_clip_and_independent_pcm_onset(tmp_path):
+def test_real_onset(tmp_path):
     # 입력 영상을 시험용 기준 경로에서 구성
     source = tmp_path / "source.mkv"
     # 원점과 음향 상태를 지정한 합성 시험 영상 생성
@@ -491,7 +491,7 @@ def test_audio_measurement_accepts_real_encoded_clip_and_independent_pcm_onset(t
     assert abs(measured["sourceOnsetErrorMs"]) <= 50
 
 # 합성 실행의 배타성과 의미 정확도 미검증 표시 확인
-def test_synthetic_run_is_exclusive_and_marks_semantic_accuracy_unproven(tmp_path):
+def test_synthetic_benchmark(tmp_path):
     # 출력 경로를 시험용 기준 경로에서 구성
     output = tmp_path / "benchmark"
     # 알려진 영상·음향 신호로 전체 합성 비교 보고서 생성

@@ -299,7 +299,7 @@ class WhistleCueDetector:
         self._representative: AudioFrameMeasures | None = None
 
     # 음향 프레임을 연속 구간으로 누적하고 종료된 휘슬 유사 단서를 반환
-    def update(self, measures: AudioFrameMeasures, frame_start_ms: int) -> AudioCue | None:
+    def frame(self, measures: AudioFrameMeasures, frame_start_ms: int) -> AudioCue | None:
         # 음향 측정 자료와 원본 표본 시각의 입력 형식 확인
         if not isinstance(measures, AudioFrameMeasures) or type(frame_start_ms) is not int:
             # 올바른 측정 결과와 정수 시각이 아닌 입력 거부
@@ -339,7 +339,7 @@ class WhistleCueDetector:
         return emitted
 
     # 남은 연속 관측을 마감하고 최종 결과를 반환
-    def finish(self) -> AudioCue | None:
+    def finalCue(self) -> AudioCue | None:
         # 입력 종료 시 아직 누적 중인 마지막 소리 구간 마감
         return self.emission()
 
@@ -728,7 +728,7 @@ def pcmScan(
                 # 원본 음향 시작 차이를 반영한 영상 상대 표본 시각 계산
                 timestamp_ms = metadata.audio_offset_ms + decoded_frames * FRAME_DURATION_MS
                 # 현재 패턴 측정을 연속 소리 구간에 연결
-                cue = detector.update(measures, timestamp_ms)
+                cue = detector.frame(measures, timestamp_ms)
                 # 현재 표본으로 마감된 소리 단서 존재 여부 확인
                 if cue is not None:
                     # 마감된 휘슬 유사 소리 구간 보존
@@ -765,7 +765,7 @@ def pcmScan(
         # 검증한 실제 표본이 있을 때만 마지막 관측 구간 마감
         if failure_reason is None:
             # 디코딩 끝에 남아 있는 마지막 연속 소리 구간 마감
-            final_cue = detector.finish()
+            final_cue = detector.finalCue()
             # 마지막 구간이 최소 지속 조건을 만족했는지 확인
             if final_cue is not None:
                 # 입력 끝에서 마감된 소리 단서 추가

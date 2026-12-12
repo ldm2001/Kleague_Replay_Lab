@@ -14,7 +14,7 @@ import {
 const NOW = new Date("2026-08-31T00:00:00.000Z");
 
 // 증거 권한 저장소 모형
-class EvidenceStoreFake implements EvidenceStore {
+class EvidenceFake implements EvidenceStore {
     commands: EvidenceAccessCommand[] = [];
     response: EvidenceAccess = {
         kind: "AUTHORIZED",
@@ -64,14 +64,14 @@ class Storage implements EvidenceStorage {
 }
 
 describe("evidence grants", () => {
-    it("passes verified-format media hash and revision into an immutable grant", async () => {
+    it("verified media immutable grant", async () => {
         // 저장공간 시험용 저장공간 준비
         const storage = new Storage();
         // 근거 결과를 값에 저장
         const value = await evidence({
             clock: { now: () => NOW },
             hasher: { sha256: async () => new Uint8Array(32) },
-            repository: new EvidenceStoreFake(),
+            repository: new EvidenceFake(),
             storage
         })({
             jobId: "11111111-1111-4111-8111-111111111111",
@@ -92,9 +92,9 @@ describe("evidence grants", () => {
         // 저장공간 입력목록 중 선택 항목의 작업 개정번호 2 및 내용 해시 자료의 필드 일치 확인
         expect(storage.inputs[0]).toMatchObject({ jobRevision: 2, contentSha256: "c".repeat(64) });
     });
-    it("authorizes a lease and grants only bounded evidence files", async () => {
+    it("active lease bounded grants", async () => {
         // 유효한 작업 임대 증거 권한 실행
-        const repository = new EvidenceStoreFake();
+        const repository = new EvidenceFake();
         // 저장공간 시험용 저장공간 준비
         const storage = new Storage();
         // 근거 결과를 결과에 저장
@@ -130,9 +130,9 @@ describe("evidence grants", () => {
         });
     });
 
-    it("rejects unsupported evidence before storage", async () => {
+    it("unsupported evidence rejection", async () => {
         // 지원하지 않는 증거 요청 실행
-        const repository = new EvidenceStoreFake();
+        const repository = new EvidenceFake();
         // 저장공간 시험용 저장공간 준비
         const storage = new Storage();
         // 작업 시험용 근거 결과 준비
@@ -165,9 +165,9 @@ describe("evidence grants", () => {
         expect(storage.inputs).toHaveLength(0);
     });
 
-    it("accepts evidence for every baseline candidate", async () => {
+    it("baseline candidate evidence grants", async () => {
         // 후보 전체 증거 권한 실행
-        const repository = new EvidenceStoreFake();
+        const repository = new EvidenceFake();
         // 저장공간 시험용 저장공간 준비
         const storage = new Storage();
         // 작업 시험용 근거 결과 준비
@@ -201,9 +201,9 @@ describe("evidence grants", () => {
         expect(storage.inputs).toHaveLength(48);
     });
 
-    it("grants one immutable checksum-bound gzip diagnostic", async () => {
+    it("immutable gzip diagnostic grant", async () => {
         // 저장소 시험용 근거 저장소 모의 준비
-        const repository = new EvidenceStoreFake();
+        const repository = new EvidenceFake();
         // 저장공간 시험용 저장공간 준비
         const storage = new Storage();
         // 해시 시험용 지정 문자열 반복문자열 결과 준비
@@ -258,9 +258,9 @@ describe("evidence grants", () => {
         expect(storage.inputs).toHaveLength(0);
     });
 
-    it("allows a 128 MiB gzip while preserving the 50 MiB media and 200 MiB request limits", async () => {
+    it("128 MiB gzip 50 MiB media limits", async () => {
         // 저장소 시험용 근거 저장소 모의 준비
-        const repository = new EvidenceStoreFake();
+        const repository = new EvidenceFake();
         // 저장공간 시험용 저장공간 준비
         const storage = new Storage();
         // 작업 시험용 근거 결과 준비
@@ -364,9 +364,9 @@ describe("evidence grants", () => {
                 contentSha256: `${index}`.repeat(64)
             }))
         ]
-    ])("rejects malformed or repeated gzip diagnostic items %#", async (items) => {
+    ])("invalid gzip diagnostic %#", async (items) => {
         // 저장소 시험용 근거 저장소 모의 준비
-        const repository = new EvidenceStoreFake();
+        const repository = new EvidenceFake();
         // 저장공간 시험용 저장공간 준비
         const storage = new Storage();
         // 작업 시험용 근거 결과 준비
@@ -390,9 +390,9 @@ describe("evidence grants", () => {
         expect(repository.commands).toHaveLength(0);
     });
 
-    it("fails closed when gzip storage support is unavailable", async () => {
+    it("unavailable gzip storage fail-closed", async () => {
         // 저장소 시험용 근거 저장소 모의 준비
-        const repository = new EvidenceStoreFake();
+        const repository = new EvidenceFake();
         // 기존형식 저장공간 시험 입력으로 근거 자료 생성
         const legacyStorage = {
             evidence: async () => ({ objectKey: "unused", uploadUrl: "unused" })

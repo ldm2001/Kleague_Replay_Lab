@@ -93,7 +93,7 @@ type AutomaticPublicResult = Pick<EvaluationResult,
     "varAssessment" | "citations" | "decisionMatch" | "factSignature">;
 
 // 결과 처리
-export const publicAutomaticResult = (result: AutomaticPublicResult): AutomaticPublicResult => ({
+export const publicOutcome = (result: AutomaticPublicResult): AutomaticPublicResult => ({
     // 규정 대조로 계산한 판정 기록
     decision: result.decision,
     // 행위 강도 평가 기록

@@ -66,7 +66,7 @@ export const scopeVerdict = (
     if (clips.length === 0) return null;
     // 결론에 연결된 규정 인용 선별
     const citations = book
-        .cite("VAR_REVIEWABLE_CATEGORIES")
+        .citations("VAR_REVIEWABLE_CATEGORIES")
         .filter(
             (item) =>
                 item.authority === "KLEAGUE" &&
@@ -79,7 +79,7 @@ export const scopeVerdict = (
     if (citations.length === 0) return null;
     // 판본을 지정하지 않고 IFAB와 FIFA 규정에 위임하는 대회요강 조항 선별
     const delegations = book
-        .cite("VAR_REVIEW_PROCESS")
+        .citations("VAR_REVIEW_PROCESS")
         .filter(
             (item) =>
                 item.authority === "KLEAGUE" &&

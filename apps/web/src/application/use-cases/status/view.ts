@@ -5,7 +5,7 @@ import { pinnedModels, pipelineFilter, scopeVerdict } from "@replay/rule-engine"
 // 공유 자료 계약과 검증 기능 가져옴
 import {
     broadcastCueData,
-    knownVideoSource,
+    videoSource,
     sceneEventData,
     type AutomaticJudgment,
     type AutomaticRuleContext,
@@ -24,7 +24,7 @@ import type {
     JudgmentView,
     MediaSnapshot,
     MediaView
-} from "../../ports/repositories/status-store";
+} from "../../ports/repositories/status";
 // 현재 근거와 일치하는 자동 판정 연결 가져옴
 import { automaticJudgments } from "../evaluation/binding";
 
@@ -132,7 +132,7 @@ const analysisView = (analysis: AnalysisSnapshot, sourceSha256: string | null): 
     // 처리 버전 유무로 자동 산출물과 예전 수동 이력 구분
     const pipelineOutput = analysis.pipelineVersion != null;
     // 원본 내용 해시와 일치하는 검증된 경기 등록 정보 조회
-    const source = knownVideoSource(sourceSha256 ?? "");
+    const source = videoSource(sourceSha256 ?? "");
     // 등록된 원본의 대회와 시즌에 맞는 규정집 조회
     const book = source ? competitionRules(source.competition, source.season) : null;
     // 예전 수동 이력에는 자동 평가를 연결하지 않음

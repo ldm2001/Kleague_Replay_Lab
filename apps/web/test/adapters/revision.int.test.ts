@@ -139,7 +139,7 @@ describe.skipIf(!process.env.DATABASE_URL)("사실 버전", () => {
         // 판정 결과를 시험자료에 저장
         const previous = await decision();
         // 저장소 저장 결과의 종류 생성완료 자료의 필드 일치 확인
-        expect(await store.save(previous)).toMatchObject({ kind: "CREATED" });
+        expect(await store.record(previous)).toMatchObject({ kind: "CREATED" });
         // 새 사실을 저장한 뒤 기존 판정을 숨김
         const changed = structuredClone(judgment.facts);
         // 깊은복사 반환값 추가 접촉감지여부 값을 거짓 값으로 설정
@@ -162,9 +162,9 @@ describe.skipIf(!process.env.DATABASE_URL)("사실 버전", () => {
             candidates: [{ judgment: null }]
         });
         // 오래된 사실 개정번호 내용을 포함한 기대 결과 일치 확인
-        expect(await store.save(previous)).toMatchObject({ kind: "STALE_FACT_REVISION" });
+        expect(await store.record(previous)).toMatchObject({ kind: "STALE_FACT_REVISION" });
         // 새 사실의 판정 완료와 이력 보존 확인
-        expect(await store.save(await decision())).toMatchObject({ kind: "CREATED" });
+        expect(await store.record(await decision())).toMatchObject({ kind: "CREATED" });
         // 상태 분석 결과를 시험자료에 저장
         const updated = await analysisView(status, {
             anonymousSessionId: session,

@@ -13,7 +13,7 @@ describe("HeroMotion", () => {
         vi.restoreAllMocks();
     });
 
-    it("marks the hero as scrolled without subscribing React state", () => {
+    it("scrolled hero attribute", () => {
         // 애니메이션 프레임 모형 구성
         vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation((callback) => {
             // 애니메이션 프레임 콜백을 시작 시각으로 호출

@@ -70,7 +70,7 @@ def _manifest(*entries: dict[str, object]) -> dict[str, object]:
 
 
 # 실제 외부 실행을 대신할 시험 객체 정의
-class FakeResponse:
+class StubResponse:
 
     # 초기 상태와 입력 계약 구성
     def __init__(self, payload: bytes, *, content_length: int | None = None):
@@ -100,12 +100,12 @@ class FakeResponse:
 
 # 제한된 자식을 실제 크기와 해시 검증 코드를 거치는 제어된 전송으로 대체
 @pytest.fixture(autouse=True)
-def _replace_bounded_child_with_controlled_transport(monkeypatch):
+def _transport_fixture(monkeypatch):
     # 제한된 자식을 제어된 전송으로 대체 의존성의 시험 대역 주입
     monkeypatch.setattr(assets, "_urlopen", None, raising=False)
 
     # 제어된 전송 실행
-    def controlled_transfer(model_key, filename, descriptor, timeout_seconds):
+    def stream_stub(model_key, filename, descriptor, timeout_seconds):
         # 검출 모델 키로 전송을 요청했는지 확인
         assert model_key == "detector"
         # 검출 모델에 고정된 자산 명세 읽음
@@ -138,12 +138,12 @@ def _replace_bounded_child_with_controlled_transport(monkeypatch):
     # 제한된 자식을 제어된 전송으로 대체 의존성의 시험 대역 주입
     monkeypatch.setattr(
         weights,
-        'boundedDownload',
-        controlled_transfer,
+        'boundedStream',
+        stream_stub,
     )
 
 # 승인된 모델 자산만 고정한 명세 확인
-def test_packaged_manifest_pins_only_the_approved_model_assets():
+def test_detector_manifest():
     # 고정 모델 명세 준비
     manifest = catalog.detectorManifest()
     # 승인 모델 식별자의 기대 자료 일치 확인
@@ -225,7 +225,7 @@ def test_packaged_manifest_pins_only_the_approved_model_assets():
     }
 
 # 저장소 외부의 기본 모델 경로 확인
-def test_default_model_dir_is_outside_the_repository(monkeypatch, tmp_path):
+def test_default_directory(monkeypatch, tmp_path):
     # 저장소 외부의 기본 모델 경로 의존성의 시험 대역 주입
     monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
     # 시험 모델 파일 폴더의 기대 자료 일치 확인
@@ -234,7 +234,7 @@ def test_default_model_dir_is_outside_the_repository(monkeypatch, tmp_path):
     )
 
 # 모델 파일 누락의 고정 실패 코드 확인
-def test_missing_model_file_has_a_stable_failure_code(tmp_path):
+def test_absent_file(tmp_path):
     # 모델 계약 오류 발생 기대
     with pytest.raises(FileNotFoundError, match="^MODEL_FILE_MISSING: model.safetensors$"):
         # 검출 모델 키로 자산 항목 무결성 검증 실행
@@ -245,7 +245,7 @@ def test_missing_model_file_has_a_stable_failure_code(tmp_path):
         )
 
 # 변조된 모델 거부 확인
-def test_tampered_model_is_rejected(tmp_path):
+def test_tampered_file(tmp_path):
     # 파일 경로 준비
     path = tmp_path / "model.safetensors"
     # 파일 경로에 시험 바이트 기록
@@ -260,7 +260,7 @@ def test_tampered_model_is_rejected(tmp_path):
         )
 
 # 크기만 다른 모델 파일 거부 확인
-def test_model_file_with_a_different_size_is_rejected(tmp_path):
+def test_size_mismatch(tmp_path):
     # 전송 본문 준비
     payload = b"verified local bytes"
     # 파일 경로 준비
@@ -275,7 +275,7 @@ def test_model_file_with_a_different_size_is_rejected(tmp_path):
         weights.entryValidation(path, entry, "detector")
 
 # 유효한 모델 파일 허용 확인
-def test_valid_model_file_is_accepted(tmp_path):
+def test_valid_file(tmp_path):
     # 전송 본문 준비
     payload = b"verified local bytes"
     # 파일 경로 준비
@@ -286,7 +286,7 @@ def test_valid_model_file_is_accepted(tmp_path):
     assert weights.entryValidation(path, _entry("config.json", payload), "detector") is None
 
 # 필수 파일 검증과 출처 기록 확인
-def test_verify_model_assets_requires_all_required_files_and_reports_provenance(
+def test_asset_provenance(
     monkeypatch, tmp_path
 ):
     # 첫 번째 관측 준비
@@ -321,7 +321,7 @@ def test_verify_model_assets_requires_all_required_files_and_reports_provenance(
     assert metadata["preprocessing"]["size"] == {"height": 640, "width": 640}
 
 # 선택적 모델 카드 존재 시 검증 확인
-def test_optional_model_card_is_verified_when_present(monkeypatch, tmp_path):
+def test_optional_card(monkeypatch, tmp_path):
     # 필수 자산 파일 준비
     required = b"config"
     # 선택 자산 파일 준비
@@ -344,7 +344,7 @@ def test_optional_model_card_is_verified_when_present(monkeypatch, tmp_path):
         assets.assetVerification(tmp_path)
 
 # 대상 없는 선택 모델 카드 링크의 누락 거부 확인
-def test_optional_model_card_dangling_link_is_rejected(monkeypatch, tmp_path):
+def test_orphan_card(monkeypatch, tmp_path):
     # 필수 자산 파일 준비
     required = b"config"
     # 고정 자산 시험 명세 읽음
@@ -365,7 +365,7 @@ def test_optional_model_card_dangling_link_is_rejected(monkeypatch, tmp_path):
         assets.assetVerification(tmp_path)
 
 # 네트워크 없이 검증된 기존 파일 재사용 확인
-def test_download_reuses_a_verified_existing_file_without_network(monkeypatch, tmp_path):
+def test_cache_hit(monkeypatch, tmp_path):
     # 전송 본문 준비
     payload = b"already downloaded"
     # 고정 자산 시험 명세 읽음
@@ -378,21 +378,21 @@ def test_download_reuses_a_verified_existing_file_without_network(monkeypatch, t
     path.write_bytes(payload)
 
     # 금지된 네트워크 호출 검출
-    def network_must_not_run(*_args, **_kwargs):
+    def offline_guard(*_args, **_kwargs):
         # 금지된 네트워크 호출 검출의 예외 상황 재현
         raise AssertionError("verified cached assets must not use the network")
 
     # 네트워크 없이 검증된 기존 파일 재사용 의존성의 시험 대역 주입
-    monkeypatch.setattr(assets, "_urlopen", network_must_not_run)
+    monkeypatch.setattr(assets, "_urlopen", offline_guard)
     # 승인 자산 다운로드 결과 생성
-    metadata = assets.download(tmp_path)
+    metadata = assets.assetCache(tmp_path)
     # 파일의 원래 바이트 자료의 기대 자료 일치 확인
     assert path.read_bytes() == payload
     # 설정 파일의 출처 해시가 실제 파일 바이트 해시와 같은지 확인
     assert metadata["files"]["config.json"] == hashlib.sha256(payload).hexdigest()
 
 # 잘못된 기존 파일의 교체 없는 거부 확인
-def test_download_rejects_an_invalid_existing_file_without_replacing_it(monkeypatch, tmp_path):
+def test_invalid_cache(monkeypatch, tmp_path):
     # 기대 자료 준비
     expected = b"expected"
     # 파일 경로 준비
@@ -407,22 +407,22 @@ def test_download_rejects_an_invalid_existing_file_without_replacing_it(monkeypa
     )
 
     # 금지된 네트워크 호출 검출
-    def network_must_not_run(*_args, **_kwargs):
+    def offline_guard(*_args, **_kwargs):
         # 금지된 네트워크 호출 검출의 예외 상황 재현
         raise AssertionError("invalid cached assets must not be replaced")
 
     # 잘못된 기존 파일의 교체 없는 거부 의존성의 시험 대역 주입
-    monkeypatch.setattr(assets, "_urlopen", network_must_not_run)
+    monkeypatch.setattr(assets, "_urlopen", offline_guard)
     # 파일 해시 불일치 발생 기대
     with pytest.raises(ValueError, match="^MODEL_HASH_MISMATCH"):
         # 승인 자산 다운로드 결과 실행
-        assets.download(tmp_path)
+        assets.assetCache(tmp_path)
     # 파일의 원래 바이트 자료의 기대 자료 일치 확인
     assert path.read_bytes() == b"user cache content"
 
 # 디렉터리 생성과 통신 전 저장소 상위 경로 거부 확인
 @pytest.mark.parametrize("git_marker_kind", ["directory", "file", "dangling_symlink"])
-def test_download_rejects_repository_ancestor_before_mkdir_or_network(
+def test_repository_ancestor(
     monkeypatch, tmp_path, git_marker_kind
 ):
     # 가중치 저장 폴더 준비
@@ -463,7 +463,7 @@ def test_download_rejects_repository_ancestor_before_mkdir_or_network(
     # 파일 경로 오류 발생 기대
     with pytest.raises(ValueError, match="^MODEL_PATH_IN_REPOSITORY"):
         # 승인 자산 다운로드 결과 실행
-        assets.download(target)
+        assets.assetCache(target)
 
     # 파일 존재 여부의 부재 또는 비활성 확인
     assert not target.exists()
@@ -471,7 +471,7 @@ def test_download_rejects_repository_ancestor_before_mkdir_or_network(
     assert network_calls == []
 
 # 저장소 내부를 가리키는 심볼릭 링크 다운로드 거부 확인
-def test_download_rejects_symlink_that_resolves_inside_a_repository(monkeypatch, tmp_path):
+def test_repository_symlink(monkeypatch, tmp_path):
     # 가중치 저장 폴더 준비
     repository = tmp_path / "repository"
     # 가중치 저장 폴더 생성
@@ -502,7 +502,7 @@ def test_download_rejects_symlink_that_resolves_inside_a_repository(monkeypatch,
     # 파일 경로 오류 발생 기대
     with pytest.raises(ValueError, match="^MODEL_PATH_IN_REPOSITORY"):
         # 승인 자산 다운로드 결과 실행
-        assets.download(target)
+        assets.assetCache(target)
 
     # 파일 존재 여부의 부재 또는 비활성 확인
     assert not target.resolve().exists()
@@ -510,7 +510,7 @@ def test_download_rejects_symlink_that_resolves_inside_a_repository(monkeypatch,
     assert network_calls == []
 
 # 저장소 내부 자산의 검증 거부 확인
-def test_verification_rejects_assets_located_inside_a_repository(monkeypatch, tmp_path):
+def test_repository_verification(monkeypatch, tmp_path):
     # 가중치 저장 폴더 준비
     repository = tmp_path / "repository"
     # 모델 저장 폴더 준비
@@ -536,7 +536,7 @@ def test_verification_rejects_assets_located_inside_a_repository(monkeypatch, tm
         assets.assetVerification(model_dir)
 
 # 고정 주소와 제한 시간 사용 확인
-def test_download_uses_fixed_url_and_bounded_timeout(monkeypatch, tmp_path):
+def test_fixed_url(monkeypatch, tmp_path):
     # 전송 본문 준비
     payload = b"downloaded"
     # 시험 자산 명세 항목 읽음
@@ -547,16 +547,16 @@ def test_download_uses_fixed_url_and_bounded_timeout(monkeypatch, tmp_path):
     observed = {}
 
     # 모의 주소 응답 반환
-    def fake_urlopen(request, *, timeout):
+    def url_stub(request, *, timeout):
         # 관측 결과에 현재 입력 반영
         observed.update(url=request.full_url, timeout=timeout)
         # 다운로드 본문과 헤더를 가진 모의 응답 반환
-        return FakeResponse(payload, content_length=len(payload))
+        return StubResponse(payload, content_length=len(payload))
 
     # 고정 주소와 제한 시간 사용 의존성의 시험 대역 주입
-    monkeypatch.setattr(assets, "_urlopen", fake_urlopen)
+    monkeypatch.setattr(assets, "_urlopen", url_stub)
     # 승인 자산 다운로드 결과 실행
-    assets.download(tmp_path)
+    assets.assetCache(tmp_path)
 
     # 다운로드 주소의 기대 자료 일치 확인
     assert observed["url"] == entry["url"]
@@ -568,7 +568,7 @@ def test_download_uses_fixed_url_and_bounded_timeout(monkeypatch, tmp_path):
     assert not list(tmp_path.glob(".*.download-*"))
 
 # 선언·전송 크기 초과 거부와 임시 파일 정리 확인
-def test_download_rejects_declared_or_streamed_oversize_and_cleans_temp_files(
+def test_oversize_stream(
     monkeypatch, tmp_path
 ):
     # 기대 자료 준비
@@ -582,12 +582,12 @@ def test_download_rejects_declared_or_streamed_oversize_and_cleans_temp_files(
     monkeypatch.setattr(
         assets,
         "_urlopen",
-        lambda *_args, **_kwargs: FakeResponse(expected + b"x", content_length=len(expected) + 1),
+        lambda *_args, **_kwargs: StubResponse(expected + b"x", content_length=len(expected) + 1),
     )
     # 파일 크기 불일치 발생 기대
     with pytest.raises(ValueError, match="^MODEL_SIZE_MISMATCH"):
         # 승인 자산 다운로드 결과 실행
-        assets.download(tmp_path)
+        assets.assetCache(tmp_path)
     # 파일 존재 여부의 부재 또는 비활성 확인
     assert not (tmp_path / "config.json").exists()
     # 조건에 맞는 출력 파일 목록의 비교 자료의 부재 또는 비활성 확인
@@ -597,19 +597,19 @@ def test_download_rejects_declared_or_streamed_oversize_and_cleans_temp_files(
     monkeypatch.setattr(
         assets,
         "_urlopen",
-        lambda *_args, **_kwargs: FakeResponse(expected + b"x"),
+        lambda *_args, **_kwargs: StubResponse(expected + b"x"),
     )
     # 파일 크기 불일치 발생 기대
     with pytest.raises(ValueError, match="^MODEL_SIZE_MISMATCH"):
         # 승인 자산 다운로드 결과 실행
-        assets.download(tmp_path)
+        assets.assetCache(tmp_path)
     # 파일 존재 여부의 부재 또는 비활성 확인
     assert not (tmp_path / "config.json").exists()
     # 조건에 맞는 출력 파일 목록의 비교 자료의 부재 또는 비활성 확인
     assert not list(tmp_path.glob(".*.download-*"))
 
 # 다운로드 시간 초과 시 부분·공개 파일 부재 확인
-def test_download_timeout_leaves_no_partial_or_published_file(monkeypatch, tmp_path):
+def test_stream_timeout(monkeypatch, tmp_path):
     # 기대 자료 준비
     expected = b"payload"
     # 다운로드 시간 초과 시 부분·공개 파일 부재 의존성의 시험 대역 주입
@@ -620,7 +620,7 @@ def test_download_timeout_leaves_no_partial_or_published_file(monkeypatch, tmp_p
     )
 
     # 실제 외부 실행을 대신할 시험 객체 정의
-    class TimedOutResponse(FakeResponse):
+    class TimeoutResponse(StubResponse):
 
         # 자료 읽음
         def read(self, _amount):
@@ -631,19 +631,19 @@ def test_download_timeout_leaves_no_partial_or_published_file(monkeypatch, tmp_p
     monkeypatch.setattr(
         assets,
         "_urlopen",
-        lambda *_args, **_kwargs: TimedOutResponse(expected, content_length=len(expected)),
+        lambda *_args, **_kwargs: TimeoutResponse(expected, content_length=len(expected)),
     )
     # 제한 시간 초과 발생 기대
     with pytest.raises(TimeoutError, match="^MODEL_DOWNLOAD_TIMEOUT"):
         # 승인 자산 다운로드 결과 실행
-        assets.download(tmp_path)
+        assets.assetCache(tmp_path)
     # 파일 존재 여부의 부재 또는 비활성 확인
     assert not (tmp_path / "config.json").exists()
     # 조건에 맞는 출력 파일 목록의 비교 자료의 부재 또는 비활성 확인
     assert not list(tmp_path.glob(".*.download-*"))
 
 # 동시 캐시 기록을 덮어쓰지 않는 원자적 공개 확인
-def test_atomic_publication_never_clobbers_a_racing_cache_writer(monkeypatch, tmp_path):
+def test_atomic_link(monkeypatch, tmp_path):
     # 다운로드한 바이트 자료 준비
     downloaded = b"downloaded"
     # 경쟁하는 근접 관측 준비
@@ -656,29 +656,29 @@ def test_atomic_publication_never_clobbers_a_racing_cache_writer(monkeypatch, tm
     monkeypatch.setattr(
         assets,
         "_urlopen",
-        lambda *_args, **_kwargs: FakeResponse(downloaded, content_length=len(downloaded)),
+        lambda *_args, **_kwargs: StubResponse(downloaded, content_length=len(downloaded)),
     )
 
     # 동시 파일 공개 모사
-    def racing_link(_source, destination):
+    def link_race(_source, destination):
         # 시험 파일 경로에 시험 바이트 기록
         Path(destination).write_bytes(competing)
         # 동시 파일 공개 모사의 예외 상황 재현
         raise FileExistsError(destination)
 
     # 후보 연결 기록의 시험 대역 주입
-    monkeypatch.setattr(weights.os, "link", racing_link)
+    monkeypatch.setattr(weights.os, "link", link_race)
     # 파일 해시 불일치 발생 기대
     with pytest.raises(ValueError, match="^MODEL_HASH_MISMATCH"):
         # 승인 자산 다운로드 결과 실행
-        assets.download(tmp_path)
+        assets.assetCache(tmp_path)
     # 파일의 원래 바이트 자료의 기대 자료 일치 확인
     assert (tmp_path / "config.json").read_bytes() == competing
     # 조건에 맞는 출력 파일 목록의 비교 자료의 부재 또는 비활성 확인
     assert not list(tmp_path.glob(".*.download-*"))
 
 # 제한된 전송 위임과 양의 제한 시간 전달 확인
-def test_download_delegates_to_the_bounded_transfer_with_a_positive_deadline(monkeypatch, tmp_path):
+def test_deadline_limit(monkeypatch, tmp_path):
     # 전송 본문 준비
     payload = b"delegated"
     # 시험 자산 명세 항목 읽음
@@ -689,16 +689,16 @@ def test_download_delegates_to_the_bounded_transfer_with_a_positive_deadline(mon
     calls = []
 
     # 제한된 전송 호출 기록
-    def recorder(model_key, filename, descriptor, timeout_seconds):
+    def stream_spy(model_key, filename, descriptor, timeout_seconds):
         # 호출 이력에 모델 키와 파일 이름과 제한 시간 추가
         calls.append((model_key, filename, timeout_seconds))
         # 전달받은 핸들에 전송 본문 기록
         os.write(descriptor, payload)
 
     # 제한된 전송 위임과 양의 제한 시간 전달 의존성의 시험 대역 주입
-    monkeypatch.setattr(weights, 'boundedDownload', recorder)
+    monkeypatch.setattr(weights, 'boundedStream', stream_spy)
     # 승인 자산 다운로드 결과 실행
-    assets.download(tmp_path)
+    assets.assetCache(tmp_path)
 
     # 호출 이력의 모델 키와 파일 이름의 기대 자료 일치 확인
     assert [call[:2] for call in calls] == [("detector", "config.json")]
@@ -708,7 +708,7 @@ def test_download_delegates_to_the_bounded_transfer_with_a_positive_deadline(mon
     assert (tmp_path / "config.json").read_bytes() == payload
 
 # 선택 모델 카드까지 내려받는지 확인
-def test_download_fetches_the_optional_model_card_too(monkeypatch, tmp_path):
+def test_card_cache(monkeypatch, tmp_path):
     # 필수 자산 본문 준비
     required = b"config"
     # 선택 자산 본문 준비
@@ -723,16 +723,16 @@ def test_download_fetches_the_optional_model_card_too(monkeypatch, tmp_path):
     bodies = {config["url"]: required, card["url"]: optional}
 
     # 모의 주소 응답 반환
-    def fake_urlopen(request, *, timeout):
+    def url_stub(request, *, timeout):
         # 요청 주소에 대응하는 전송 본문 읽음
         body = bodies[request.full_url]
         # 다운로드 본문과 헤더를 가진 모의 응답 반환
-        return FakeResponse(body, content_length=len(body))
+        return StubResponse(body, content_length=len(body))
 
     # 선택 모델 카드 내려받기 의존성의 시험 대역 주입
-    monkeypatch.setattr(assets, "_urlopen", fake_urlopen)
+    monkeypatch.setattr(assets, "_urlopen", url_stub)
     # 승인 자산 다운로드 결과 생성
-    metadata = assets.download(tmp_path)
+    metadata = assets.assetCache(tmp_path)
 
     # 필수 파일 바이트의 기대 자료 일치 확인
     assert (tmp_path / "config.json").read_bytes() == required
@@ -745,45 +745,45 @@ def test_download_fetches_the_optional_model_card_too(monkeypatch, tmp_path):
     }
 
 # 제한된 전송 실패 시 부분·공개 파일 부재 확인
-def test_bounded_transfer_failure_leaves_no_partial_or_published_file(monkeypatch, tmp_path):
+def test_transfer_failure(monkeypatch, tmp_path):
     # 시험 자산 명세 항목 읽음
     entry = _entry("config.json", b"payload")
     # 제한된 전송 실패 의존성의 시험 대역 주입
     monkeypatch.setattr(assets, 'detectorManifest', lambda: _manifest(entry))
 
     # 일부 본문만 기록하고 실패하는 제한된 전송
-    def failing_transfer(_model_key, _filename, descriptor, _timeout_seconds):
+    def stream_error(_model_key, _filename, descriptor, _timeout_seconds):
         # 임시 파일에 일부 본문 기록
         os.write(descriptor, b"part")
         # 제한된 전송의 예외 상황 재현
         raise RuntimeError("MODEL_DOWNLOAD_FAILED: config.json")
 
     # 제한된 전송 실패 의존성의 시험 대역 주입
-    monkeypatch.setattr(weights, 'boundedDownload', failing_transfer)
+    monkeypatch.setattr(weights, 'boundedStream', stream_error)
     # 고정 내려받기 실패 발생 기대
     with pytest.raises(RuntimeError, match="^MODEL_DOWNLOAD_FAILED: config.json$"):
         # 승인 자산 다운로드 결과 실행
-        assets.download(tmp_path)
+        assets.assetCache(tmp_path)
     # 파일 존재 여부의 부재 또는 비활성 확인
     assert not (tmp_path / "config.json").exists()
     # 조건에 맞는 출력 파일 목록의 비교 자료의 부재 또는 비활성 확인
     assert not list(tmp_path.glob(".*.download-*"))
 
 # 잘못된 명세의 폴더 생성 전 거부 확인
-def test_download_rejects_an_invalid_manifest_before_creating_directories(monkeypatch, tmp_path):
+def test_invalid_manifest(monkeypatch, tmp_path):
     # 대상 경로 준비
     target = tmp_path / "nested" / "model-cache"
 
     # 잘못된 명세 읽기 실패 재현
-    def invalid_manifest():
+    def manifest_error():
         # 잘못된 명세의 예외 상황 재현
         raise ValueError("MODEL_MANIFEST_INVALID")
 
     # 잘못된 명세의 폴더 생성 전 거부 의존성의 시험 대역 주입
-    monkeypatch.setattr(assets, 'detectorManifest', invalid_manifest)
+    monkeypatch.setattr(assets, 'detectorManifest', manifest_error)
     # 모델 명세 오류 발생 기대
     with pytest.raises(ValueError, match="^MODEL_MANIFEST_INVALID$"):
         # 승인 자산 다운로드 결과 실행
-        assets.download(target)
+        assets.assetCache(target)
     # 대상 경로의 상위 폴더까지 생성되지 않았는지 확인
     assert not (tmp_path / "nested").exists()

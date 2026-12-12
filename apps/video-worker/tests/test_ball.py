@@ -18,14 +18,14 @@ def point(x=50, y=50):
     return BallCandidate(x, y, 4, 0.85)
 
 # 갱신 모형
-def update(tracker, time, x=50, *, candidates=None, affine=IDENTITY, continuity=0):
+def ballStep(tracker, time, x=50, *, candidates=None, affine=IDENTITY, continuity=0):
     # 추적기에 입력을 반영하여 상태 갱신 결과 반환
-    return tracker.update(
+    return tracker.frame(
         time, continuity, 320, 180, candidates if candidates is not None else (point(x),), affine
     )
 
 # 작고 둥근 후보 검출과 선·큰 물체 제외 확인
-def test_detects_small_round_candidate_and_rejects_lines_and_large_objects():
+def test_ball_shape():
     # 공과 밝은 사각형을 비교할 잔디 화면 생성
     image = pitch()
     # 공 크기에 맞는 작은 밝은 원 배치
@@ -44,11 +44,11 @@ def test_detects_small_round_candidate_and_rejects_lines_and_large_objects():
     assert ballCandidates(np.zeros_like(image)) == ()
 
 # 복수 밝은 영역의 임의 선택 금지 확인
-def test_multiple_blobs_are_not_silently_resolved():
+def test_ambiguous_blobs():
     # 카메라 이동을 보정하는 공 추적기 생성
     tracker = BallTracker()
     # 비슷한 점수의 두 공 후보를 동시에 전달하여 모호성 재현
-    result = update(tracker, 0, candidates=(point(40), point(60)))
+    result = ballStep(tracker, 0, candidates=(point(40), point(60)))
     # 처리 상태가 예상 계약과 일치하는지 확인
     assert result.status == "UNKNOWN"
     # 변화 후보가 비어 있는지 확인
@@ -57,7 +57,7 @@ def test_multiple_blobs_are_not_silently_resolved():
     assert result.reason == "AMBIGUOUS_BALL_CANDIDATES"
 
 # 고립된 녹색 표시의 공 탐색 영역 확장 방지 확인
-def test_isolated_green_overlay_does_not_expand_ball_search_area():
+def test_isolated_overlay():
     # 시험 이미지를 지정 크기와 자료형의 시험 배열로 생성
     image = np.full((180, 320, 3), (40, 40, 40), dtype=np.uint8)
     # 화면 아래쪽에 주 경기장 잔디 영역 배치
@@ -76,7 +76,7 @@ def test_isolated_green_overlay_does_not_expand_ball_search_area():
     assert candidates[0].x == pytest.approx(170, abs=1)
 
 # 잔디 적은 근접 화면의 공 추적 시작 차단 확인
-def test_low_grass_closeup_does_not_seed_a_ball_track():
+def test_low_grass():
     # 시험 이미지를 지정 크기와 자료형의 시험 배열로 생성
     image = np.full((180, 320, 3), (40, 40, 40), dtype=np.uint8)
     # 잔디 비율이 낮아지도록 좁은 띠만 배치
@@ -87,7 +87,7 @@ def test_low_grass_closeup_does_not_seed_a_ball_track():
     assert ballCandidates(image) == ()
 
 # 경기장 바로 위 공중 공의 후보 포함 확인
-def test_airborne_ball_just_above_pitch_is_included_as_a_candidate():
+def test_airborne_ball():
     # 프레임 가장자리 후보 제외 시험용 잔디 화면 생성
     image = pitch()
     # 시험 이미지를 비교에 사용할 고정 시험 자료로 구성
@@ -101,36 +101,36 @@ def test_airborne_ball_just_above_pitch_is_included_as_a_candidate():
     )
 
 # 정지 후 이동을 후보 움직임으로만 기록 확인
-def test_stationary_then_moving_is_only_a_candidate_motion_event():
+def test_motion_onset():
     # 카메라 이동을 보정하는 공 추적기 생성
     tracker = BallTracker()
     # 같은 위치의 공을 200밀리초 간격으로 반복 관측
     for time in (0, 200, 400, 600):
         # 움직이지 않는 공으로 정지 시간 누적
-        result = update(tracker, time)
+        result = ballStep(tracker, time)
     # 처리 상태가 예상 계약과 일치하는지 확인
     assert result.status == "STATIONARY"
     # 누적 정지 시간이 600밀리초인지 확인
     assert result.stationary_ms == 600
     # 움직임 시작 시각이 비어 있는지 확인
-    assert update(tracker, 800, 55).motion_onset_ms is None
+    assert ballStep(tracker, 800, 55).motion_onset_ms is None
     # 정지 이후 공 위치를 옮겨 움직임 시작 재현
-    onset = update(tracker, 1000, 60)
+    onset = ballStep(tracker, 1000, 60)
     # 움직임 시작 시각이 800과 일치하는지 확인
     assert onset.motion_onset_ms == 800
     # 움직임 시작 시각이 비어 있는지 확인
-    assert update(tracker, 1200, 65).motion_onset_ms is None
+    assert ballStep(tracker, 1200, 65).motion_onset_ms is None
     # 움직임 시작 신호를 경기 중단 사실로 승격하지 않는지 확인
     assert not hasattr(onset, "dead_ball")
 
 # 카메라 수평 이동의 움직임 시작 오인 방지 확인
-def test_camera_pan_does_not_generate_motion_onset():
+def test_camera_pan():
     # 카메라 이동을 보정하는 공 추적기 생성
     tracker = BallTracker()
     # 여덟 프레임에 걸쳐 카메라만 수평 이동하는 상황 재현
     for frame in range(8):
         # 공 좌표 변화와 동일한 카메라 이동 보정량 전달
-        result = update(tracker, frame * 200, 50 + frame * 5, affine=(1, 0, 5, 0, 1, 0))
+        result = ballStep(tracker, frame * 200, 50 + frame * 5, affine=(1, 0, 5, 0, 1, 0))
         # 움직임 시작 시각이 비어 있는지 확인
         assert result.motion_onset_ms is None
     # 처리 상태가 예상 계약과 일치하는지 확인
@@ -139,7 +139,7 @@ def test_camera_pan_does_not_generate_motion_onset():
     assert result.compensated_displacement_px == 0
 
 # 카메라 확대의 움직임 시작 오인 방지 확인
-def test_camera_scale_does_not_generate_motion_onset():
+def test_camera_scale():
     # 카메라 이동을 보정하는 공 추적기 생성
     tracker = BallTracker()
     # 여섯 프레임에 걸쳐 확대되는 카메라 상황 재현
@@ -147,7 +147,7 @@ def test_camera_scale_does_not_generate_motion_onset():
         # 프레임마다 2퍼센트씩 누적되는 확대율 계산
         scale = 1.02 ** frame
         # 추적기에 입력을 반영하여 상태 갱신
-        result = tracker.update(
+        result = tracker.frame(
             frame * 200,
             0,
             320,
@@ -162,13 +162,13 @@ def test_camera_scale_does_not_generate_motion_onset():
 
 # 불연속 시 이전 정지 이력 초기화 확인
 @pytest.mark.parametrize("failure", ["occlusion", "cut", "gap", "camera", "ambiguous"])
-def test_discontinuity_clears_previous_stationary_history(failure):
+def test_discontinuity_reset(failure):
     # 카메라 이동을 보정하는 공 추적기 생성
     tracker = BallTracker()
     # 실패 전 동일 위치 관측으로 정지 상태 확보
     for time in (0, 200, 400, 600):
         # 정상 정지 관측을 추적기에 누적
-        update(tracker, time)
+        ballStep(tracker, time)
     # 시간 공백 사례일 때만 관측 간격을 길게 설정
     time = 1400 if failure == "gap" else 800
     # 화면 전환 사례일 때 연속 구간 식별자 변경
@@ -180,7 +180,7 @@ def test_discontinuity_clears_previous_stationary_history(failure):
         else (point(51), point(52)) if failure == "ambiguous" else (point(55),)
     )
     # 시간 공백과 화면 전환 및 관측 누락을 추적기에 전달
-    result = update(
+    result = ballStep(
         tracker,
         time,
         candidates=candidates,
@@ -190,42 +190,42 @@ def test_discontinuity_clears_previous_stationary_history(failure):
     # 움직임 시작 시각이 비어 있는지 확인
     assert result.motion_onset_ms is None
     # 움직임 시작 시각이 비어 있는지 확인
-    assert update(tracker, time + 200, 60, continuity=continuity).motion_onset_ms is None
+    assert ballStep(tracker, time + 200, 60, continuity=continuity).motion_onset_ms is None
 
 # 점진 이동·단일 도약의 움직임 시작 제외 확인
-def test_no_motion_trigger_on_gradual_drift_or_a_single_jump():
+def test_drift_jump():
     # 카메라 이동을 보정하는 공 추적기 생성
     tracker = BallTracker()
     # 연속 움직임을 반복하여 정지 없는 이동 상황 재현
     for frame in range(8):
         # 움직임 시작 시각이 비어 있는지 확인
-        assert update(tracker, frame * 200, 50 + frame).motion_onset_ms is None
+        assert ballStep(tracker, frame * 200, 50 + frame).motion_onset_ms is None
     # 카메라 이동을 보정하는 공 추적기 생성
     tracker = BallTracker()
     # 이후 정지 구간을 만들어 재출발 조건 확보
     for time in (0, 200, 400, 600):
         # 공이 같은 위치에 머무는 관측 누적
-        update(tracker, time)
+        ballStep(tracker, time)
     # 움직임 시작 시각이 비어 있는지 확인
-    assert update(tracker, 800, 55).motion_onset_ms is None
+    assert ballStep(tracker, 800, 55).motion_onset_ms is None
     # 움직임 시작 시각이 비어 있는지 확인
-    assert update(tracker, 1000, 55).motion_onset_ms is None
+    assert ballStep(tracker, 1000, 55).motion_onset_ms is None
 
 # 미확인 변환과 시간 역순 입력 확인
-def test_unknown_transform_and_out_of_order_input():
+def test_invalid_inputs():
     # 카메라 이동을 보정하는 공 추적기 생성
     tracker = BallTracker()
     # 유효한 첫 관측으로 추적 시간축 시작
-    update(tracker, 0)
+    ballStep(tracker, 0)
     # 사유가 예상 계약과 일치하는지 확인
-    assert update(tracker, 200, affine=None).reason == "CAMERA_TRANSFORM_UNAVAILABLE"
+    assert ballStep(tracker, 200, affine=None).reason == "CAMERA_TRANSFORM_UNAVAILABLE"
     # 미확인 변환과 시간 역순 입력을 위한 예상 예외 확인
     with pytest.raises(ValueError, match="ball-time-not-increasing"):
         # 이전 시각보다 역행하는 관측 거부 경로 실행
-        update(tracker, 100)
+        ballStep(tracker, 100)
 
 # 세트피스 주장 없는 공 출발 후보 진단 기록 확인
-def test_video_diagnostic_records_a_candidate_release_without_claiming_a_setpiece(tmp_path: Path):
+def test_diagnostic_release(tmp_path: Path):
     # 입력 영상을 시험용 기준 경로에서 구성
     source = tmp_path / "ball.mp4"
     # 초당 열 프레임의 공 움직임 시험 영상 인코더 생성

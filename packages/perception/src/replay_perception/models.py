@@ -73,7 +73,7 @@ class Detection:
         object.__setattr__(self, "score", float(self.score))
 
     # 관측 값을 저장 계약에 맞는 직렬화 레코드로 변환
-    def as_record(self) -> dict[str, Any]:
+    def record(self) -> dict[str, Any]:
         # 필드별로 묶은 기록 반환
         return {
             # 검출 식별자 필드 기록

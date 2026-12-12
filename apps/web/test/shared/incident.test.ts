@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { incidentRecordData } from "../../src/shared/incident-schema";
+import { incidentRecordData } from "../../src/shared/schema";
 import { incidentAssertion, incidentFixture } from "../fixtures/incident";
 import { INCIDENT_OBSERVATION_KEYS } from "../../src/shared/incident";
 
 describe("incident-record-v1 structural contract", () => {
-    it("names referee-response context after observed actions, not established offences", () => {
+    it("observed-action referee-response keys", () => {
         // 조회결과 시험용 사건 시험자료 결과 준비
         const r = incidentFixture();
         // 조회결과 동작목록 중 선택 항목 맥락의 동작 항목 존재 확인
@@ -16,7 +16,7 @@ describe("incident-record-v1 structural contract", () => {
         // 조회결과 동작목록 중 선택 항목 맥락의 반칙 재개 항목 없음 확인
         expect(r.actions[0]!.context).not.toHaveProperty("competingOffenceAffectsRestart");
     });
-    it("accepts producer claims without promoting model confidence to rule facts", () => {
+    it("valid producer assertions", () => {
         // 사건 기록 자료 결과의 기대값 참 일치 확인
         expect(incidentRecordData(incidentFixture())).toBe(true);
     });
@@ -119,7 +119,7 @@ describe("incident-record-v1 structural contract", () => {
                 r.incidentId = "x".repeat(257);
             }
         ]
-    ])("rejects %s", (_name, mutate) => {
+    ])("invalid record %s", (_name, mutate) => {
         // 조회결과 시험용 사건 시험자료 결과 준비
         const r = incidentFixture();
         // 거부할 자료 형태로 시험 입력 변경
@@ -127,7 +127,7 @@ describe("incident-record-v1 structural contract", () => {
         // 사건 기록 자료 결과의 기대값 거짓 일치 확인
         expect(incidentRecordData(r)).toBe(false);
     });
-    it("accepts a frame with zero duration", () => {
+    it("zero-duration point frame", () => {
         // 조회결과 시험용 사건 시험자료 결과 준비
         const r: any = incidentFixture();
         // 조회결과 근거 중 선택 항목 종류를 지정 문자열 값으로 설정
@@ -137,7 +137,7 @@ describe("incident-record-v1 structural contract", () => {
         // 사건 기록 자료 결과의 기대값 참 일치 확인
         expect(incidentRecordData(r)).toBe(true);
     });
-    it("rejects cyclic input safely", () => {
+    it("cyclic input rejection", () => {
         // 조회결과 시험용 사건 시험자료 결과 준비
         const r: any = incidentFixture();
         // 조회결과 경기를 조회결과 값으로 설정
@@ -145,7 +145,7 @@ describe("incident-record-v1 structural contract", () => {
         // 사건 기록 자료 결과의 기대값 거짓 일치 확인
         expect(incidentRecordData(r)).toBe(false);
     });
-    it.each(["evidenceIds", "reasons"])("rejects sparse assertion %s", (field) => {
+    it.each(["evidenceIds", "reasons"])("sparse assertion %s rejection", (field) => {
         // 조회결과 시험용 사건 시험자료 결과 준비
         const r: any = incidentFixture();
         // 조회결과 동작목록 중 선택 항목 관측목록 중 선택 항목을 배열 값으로 설정
@@ -153,7 +153,7 @@ describe("incident-record-v1 structural contract", () => {
         // 사건 기록 자료 결과의 기대값 거짓 일치 확인
         expect(incidentRecordData(r)).toBe(false);
     });
-    it("rejects extra array properties", () => {
+    it("extra array property rejection", () => {
         // 조회결과 시험용 사건 시험자료 결과 준비
         const r: any = incidentFixture();
         // 조회결과 링크목록 판단을 파울 값으로 설정
@@ -161,7 +161,7 @@ describe("incident-record-v1 structural contract", () => {
         // 사건 기록 자료 결과의 기대값 거짓 일치 확인
         expect(incidentRecordData(r)).toBe(false);
     });
-    it("accepts all five action families together without argmax or inferred links", () => {
+    it("five action families together", () => {
         // 조회결과 시험용 사건 시험자료 결과 준비
         const r: any = incidentFixture();
         // 기본자료 시험용 조회결과 동작목록 중 선택 항목 준비
@@ -184,7 +184,7 @@ describe("incident-record-v1 structural contract", () => {
         // 조회결과 링크목록의 0개 항목 목록 기준 구조 일치 확인
         expect(r.links).toEqual([]);
     });
-    it("validates image measurement units, finiteness, proof and unknown values", () => {
+    it("image measurement units proof", () => {
         // 조회결과 시험용 사건 시험자료 결과 준비
         const r: any = incidentFixture();
         // 시험자료 시험 입력으로 기존 항목 및 상태 지정 문자열 및 지정 항목 지정 문자열 및 값 10 자료 생성
@@ -227,7 +227,7 @@ describe("incident-record-v1 structural contract", () => {
         // 사건 기록 자료 결과의 기대값 참 일치 확인
         expect(incidentRecordData(r)).toBe(true);
     });
-    it("keeps referee null unknown distinct from confirmed NONE", () => {
+    it("referee null unknown vs NONE", () => {
         // 조회결과 시험용 사건 시험자료 결과 준비
         const r: any = incidentFixture();
         // 조회결과를 1개 항목 목록 값으로 설정
@@ -257,7 +257,7 @@ describe("incident-record-v1 structural contract", () => {
         // 사건 기록 자료 결과의 기대값 거짓 일치 확인
         expect(incidentRecordData(r)).toBe(false);
     });
-    it("only accepts explicit links between existing different segments", () => {
+    it("explicit cross-segment links", () => {
         // 조회결과 시험용 사건 시험자료 결과 준비
         const r: any = incidentFixture();
         // 조회결과 추가 결과 처리 수행
@@ -288,7 +288,7 @@ describe("incident-record-v1 structural contract", () => {
         }
     });
     it.each(["within actor", "across actors"])(
-        "rejects duplicate tracklet ownership %s",
+        "duplicate tracklet ownership %s",
         (location) => {
             // 조회결과 시험용 사건 시험자료 결과 준비
             const r: any = incidentFixture();
@@ -302,7 +302,7 @@ describe("incident-record-v1 structural contract", () => {
         }
     );
     it.each(["UNKNOWN", "NOT_APPLICABLE", "REFUTED"])(
-        "requires null team identity when assignment is %s",
+        "null team id for %s assignment",
         (state) => {
             // 조회결과 시험용 사건 시험자료 결과 준비
             const r: any = incidentFixture();
@@ -317,7 +317,7 @@ describe("incident-record-v1 structural contract", () => {
         }
     );
     it.each(["UNKNOWN", "NOT_APPLICABLE", "REFUTED"])(
-        "requires null referee values when observations are %s",
+        "null referee values for %s",
         (state) => {
             // 4개 항목 목록의 각 사례 순회
             for (const [claim, field, affirmed] of [
@@ -361,7 +361,7 @@ describe("incident-record-v1 structural contract", () => {
             }
         }
     );
-    it("bounds UTF-8 payload bytes, not only JavaScript string length", () => {
+    it("UTF-8 payload byte bound", () => {
         // 조회결과 시험용 사건 시험자료 결과 준비
         const r: any = incidentFixture();
         // 조회결과 동작목록 중 선택 항목 관측목록 사유목록을 배열 변환 결과 값으로 설정
@@ -406,7 +406,7 @@ describe("incident-record-v1 structural contract", () => {
         "2026-00-01",
         "2026-01-00",
         "26-01-01"
-    ])("rejects invalid match date %s", (date) => {
+    ])("invalid match date %s", (date) => {
         // 조회결과 시험용 사건 시험자료 결과 준비
         const r: any = incidentFixture();
         // 조회결과 경기 경기 날짜를 시험자료로 설정
@@ -418,7 +418,7 @@ describe("incident-record-v1 structural contract", () => {
         // 사건 기록 자료 결과의 기대값 거짓 일치 확인
         expect(incidentRecordData(r)).toBe(false);
     });
-    it("allows an actual leap day or an absent unverified date", () => {
+    it("leap day absent unverified date", () => {
         // 조회결과 시험용 사건 시험자료 결과 준비
         const r: any = incidentFixture();
         // 조회결과 경기 경기 날짜를 2024 02 29 값으로 설정
@@ -435,7 +435,7 @@ describe("incident-record-v1 structural contract", () => {
     it.each([
         ["restart", "restartType"],
         ["goal", "goalDecision"]
-    ])("rejects confirmed legacy UNKNOWN %s sentinel", (claim, field) => {
+    ])("confirmed legacy UNKNOWN %s", (claim, field) => {
         // 조회결과 시험용 사건 시험자료 결과 준비
         const r: any = incidentFixture();
         // 시험자료 시험 입력으로 식별자 판정 1 및 지정 항목 지정 문자열 및 식별자 지정 문자열 및 시작시각 0 자료 생성

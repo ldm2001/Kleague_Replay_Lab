@@ -7,6 +7,7 @@ from copy import deepcopy
 # 파일 경로를 운영체제에 맞춰 다룰 도구 읽음
 from pathlib import Path
 # 입출력 자료형과 호출 규약 읽음
+from types import SimpleNamespace
 from typing import Any
 # 영상과 모델 결과를 배열로 다룰 수치 도구 읽음
 import numpy as np
@@ -115,43 +116,8 @@ class RtdetrDetector:
             },
         }
 
-    # 고정된 로컬 모델로 현재 삼원색 표본의 관측을 추론
-    def predict(self, rgb: np.ndarray) -> tuple[Detection, ...]:
-        # 검출기 입력의 자료 형식과 허용 조건 확인
-        if (
-            not isinstance(rgb, np.ndarray)
-            or rgb.dtype != np.uint8
-            or rgb.ndim != 3
-            or rgb.shape[2] != 3
-            or rgb.shape[0] <= 0
-            or rgb.shape[1] <= 0
-        ):
-            # 검출기 입력 유효하지 않음 오류 알림
-            raise ValueError("DETECTOR_INPUT_INVALID")
-
-        # 원본 영상의 세로와 가로 크기를 읽어 후처리 좌표 복원 준비
-        height, width = rgb.shape[:2]
-        # 원본 영상을 고정 입력 처리기에 통과시키고 추론 장치로 이동
-        inputs = self._processor(images=rgb, return_tensors="pt").to(self._device)
-        # 처리 종료 시 정리되도록 학습용 기울기 기록을 끈 추론 문맥 사용
-        with self._torch.inference_mode():
-            # 승인 검출 모델로 현재 표본의 원시 예측값 계산
-            outputs = self._model(**inputs)
-        # 후처리 좌표를 원본 높이와 너비 기준으로 복원할 크기 전달
-        target_sizes = self._torch.tensor([[height, width]], device=self._device)
-        # 고정 점수 기준을 적용하고 예측 상자를 원본 화면 크기로 복원
-        processed = self._processor.post_process_object_detection(
-            outputs,
-            threshold=SCORE_THRESHOLD,
-            target_sizes=target_sizes,
-        )
-        # 처리된이 비어 있거나 조건을 충족하지 않는지 확인
-        if not processed:
-            # 승인 검출 구조와 사용자 연산 비활성 및 레이블 대응 설정의 일치 여부 반환
-            return ()
-
-        # 결과에 처리된의 선택 항목 저장
-        result = processed[0]
+    # 고정된 로컬 모델로 단일 삼원색 표본의 원시 출력을 검출 목록으로 변환
+    def _detections(self, result: Any, width: int, height: int) -> tuple[Detection, ...]:
         # 상자 목록에 저장된 값 목록 저장
         boxes = values(result["boxes"])
         # 점수 목록에 저장된 값 목록 저장
@@ -209,6 +175,92 @@ class RtdetrDetector:
             )
         # 검출 목록의 순서를 고정한 튜플 변환 결과 반환
         return tuple(detections)
+
+    # 모델 출력을 CPU로 옮겨 장치 동적 마스킹 동기화 없이 후처리 수행
+    def _boxes(self, outputs: Any, sizes: list[list[int]]) -> list[Any]:
+        logits = getattr(outputs, "logits", None)
+        pred_boxes = getattr(outputs, "pred_boxes", None)
+        tensor_type = getattr(self._torch, "Tensor", None)
+        if (
+            tensor_type is not None
+            and isinstance(logits, tensor_type)
+            and isinstance(pred_boxes, tensor_type)
+        ):
+            cpu_outputs = SimpleNamespace(
+                logits=logits.detach().cpu(), pred_boxes=pred_boxes.detach().cpu()
+            )
+            target_sizes = self._torch.tensor(sizes, device="cpu")
+            return self._processor.post_process_object_detection(
+                cpu_outputs,
+                threshold=SCORE_THRESHOLD,
+                target_sizes=target_sizes,
+            )
+        target_sizes = self._torch.tensor(sizes, device=self._device)
+        return self._processor.post_process_object_detection(
+            outputs,
+            threshold=SCORE_THRESHOLD,
+            target_sizes=target_sizes,
+        )
+
+    # 고정된 로컬 모델로 복수 삼원색 표본의 관측을 일괄 추론
+    def batch(self, rgbs: list[np.ndarray]) -> list[tuple[Detection, ...]]:
+        # 빈 입력 목록 처리
+        if not rgbs:
+            return []
+        # 모든 표본의 입력 형식 검증과 크기 수집
+        sizes: list[list[int]] = []
+        for rgb in rgbs:
+            if (
+                not isinstance(rgb, np.ndarray)
+                or rgb.dtype != np.uint8
+                or rgb.ndim != 3
+                or rgb.shape[2] != 3
+                or rgb.shape[0] <= 0
+                or rgb.shape[1] <= 0
+            ):
+                raise ValueError("DETECTOR_INPUT_INVALID")
+            sizes.append([rgb.shape[0], rgb.shape[1]])
+        # 배치 입력 전처리 후 추론 장치로 한 번에 이동
+        inputs = self._processor(images=rgbs, return_tensors="pt").to(self._device)
+        with self._torch.inference_mode():
+            outputs = self._model(**inputs)
+        processed = self._boxes(outputs, sizes)
+        if not processed:
+            return [() for _ in rgbs]
+        return [
+            self._detections(item, width, height)
+            for item, (height, width) in zip(processed, sizes, strict=False)
+        ]
+
+    # 고정된 로컬 모델로 현재 삼원색 표본의 관측을 추론
+    def predict(self, rgb: np.ndarray) -> tuple[Detection, ...]:
+        # 검출기 입력의 자료 형식과 허용 조건 확인
+        if (
+            not isinstance(rgb, np.ndarray)
+            or rgb.dtype != np.uint8
+            or rgb.ndim != 3
+            or rgb.shape[2] != 3
+            or rgb.shape[0] <= 0
+            or rgb.shape[1] <= 0
+        ):
+            # 검출기 입력 유효하지 않음 오류 알림
+            raise ValueError("DETECTOR_INPUT_INVALID")
+
+        # 원본 영상의 세로와 가로 크기를 읽어 후처리 좌표 복원 준비
+        height, width = rgb.shape[:2]
+        # 원본 영상을 고정 입력 처리기에 통과시키고 추론 장치로 이동
+        inputs = self._processor(images=rgb, return_tensors="pt").to(self._device)
+        # 처리 종료 시 정리되도록 학습용 기울기 기록을 끈 추론 문맥 사용
+        with self._torch.inference_mode():
+            # 승인 검출 모델로 현재 표본의 원시 예측값 계산
+            outputs = self._model(**inputs)
+        # 고정 점수 기준을 적용하고 예측 상자를 원본 화면 크기로 복원
+        processed = self._boxes(outputs, [[height, width]])
+        # 처리된이 비어 있거나 조건을 충족하지 않는지 확인
+        if not processed:
+            # 승인 검출 구조와 사용자 연산 비활성 및 레이블 대응 설정의 일치 여부 반환
+            return ()
+        return self._detections(processed[0], width, height)
 
 # 모델 설정이 승인된 구조와 로컬 실행 조건을 만족하는지 확인
 def safeConfig(config: Any) -> bool:

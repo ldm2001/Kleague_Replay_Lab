@@ -38,7 +38,7 @@ _BONES = (
 # 미리보기와 원본 사이의 시각·좌표 대응 정보를 기록
 def previewRecord(frame: Any, output_width: int, output_height: int) -> dict[str, Any]:
     # 표본에 저장용 관측 기록 저장
-    sample = frame.sample.as_record()
+    sample = frame.sample.record()
     # 원본 너비에 표본의 너비 저장
     source_width = sample["width"]
     # 원본 높이에 표본의 높이 저장

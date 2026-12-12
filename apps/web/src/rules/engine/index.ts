@@ -9,13 +9,13 @@ export type { IncidentAdmission, IncidentAssertionRead } from "./incidents/evide
 // 판정 기준별 설명를 공통 진입점에 공개
 export type { PushAccountView } from "./interpreter/accounts";
 // 밀기 적용 조건 검사를 공통 진입점에 공개
-export { pushGates, discipline } from "./gates/push-gates";
+export { pushGates, discipline } from "./gates/push";
 // 밀기 적용 조건 검사를 공통 진입점에 공개
-export type { PushVerdict } from "./gates/push-gates";
+export type { PushVerdict } from "./gates/push";
 // 사실 내용 해시 기능를 공통 진입점에 공개
-export { factSignature, FORBIDDEN_SIGNATURE_KEY_PATTERN } from "./signatures/fact-signature";
+export { factSignature, FORBIDDEN_SIGNATURE_KEY_PATTERN } from "./signatures/fact";
 // 사실 내용 해시 기능를 공통 진입점에 공개
-export type { FactSignature } from "./signatures/fact-signature";
+export type { FactSignature } from "./signatures/fact";
 // 하위 모듈의 자료형과 기능를 공통 진입점에 공개
 export { pushResult } from "./evaluators/pushing/decision";
 // 하위 모듈의 자료형과 기능를 공통 진입점에 공개
@@ -25,7 +25,7 @@ export { scopeVerdict } from "./var/scope";
 // 하위 모듈의 자료형과 기능를 공통 진입점에 공개
 export type { VarScopeInput } from "./var/scope";
 // 영상 후보 필터 계약를 공통 진입점에 공개
-export { pipelineFilter } from "./gates/pipeline-filter";
+export { pipelineFilter } from "./gates/filter";
 // 하위 모듈의 자료형과 기능를 공통 진입점에 공개
 export {
     perceptionAdmission,

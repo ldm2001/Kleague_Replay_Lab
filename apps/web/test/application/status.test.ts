@@ -45,7 +45,7 @@ class StatusDouble implements MediaStatusStore {
 }
 
 describe("media status", () => {
-    it("does not leak private automatic review counts or raw candidates through polling", async () => {
+    it("private polling projection", async () => {
         // 원시 후보와 미평가 인식 장면 및 자동 평가 요약을 가진 처리 산출 원자료 준비
         const pipeline = mediaSnapshot({
             pipelineVersion: "video-baseline-v1",
@@ -102,7 +102,7 @@ describe("media status", () => {
         // 출력의 분석 진단 항목 없음 확인
         expect(output).not.toHaveProperty("analysis.diagnostics");
     });
-    it("loads an owned video and analysis view", async () => {
+    it("owned video analysis view", async () => {
         // 저장소 시험용 상태 준비
         const repository = new StatusDouble();
         // 상태 결과를 결과에 저장
@@ -138,7 +138,7 @@ describe("media status", () => {
         ]);
     });
 
-    it("rejects malformed ownership identifiers", async () => {
+    it("malformed ownership id rejection", async () => {
         // 저장소 시험용 상태 준비
         const repository = new StatusDouble();
         // 입력 오류 내용을 포함한 기대 결과 일치 확인
@@ -152,7 +152,7 @@ describe("media status", () => {
         expect(repository.commands).toHaveLength(0);
     });
 
-    it("loads an owned evidence object reference", async () => {
+    it("owned evidence object reference", async () => {
         // 명령목록 시험용 0개 항목 목록 준비
         const commands: EvidenceMediaCommand[] = [];
         // 저장소 시험 입력으로 지정 항목 자료 생성
@@ -183,7 +183,7 @@ describe("media status", () => {
         expect(commands).toHaveLength(1);
     });
 
-    it("loads the latest owned video identifier", async () => {
+    it("latest owned video id", async () => {
         // 명령목록 시험용 0개 항목 목록 준비
         const commands: LatestMediaCommand[] = [];
         // 저장소 시험 입력으로 최신자료 자료 생성

@@ -8,12 +8,12 @@ import { agentCase, agentSample } from "../fixtures/agent";
 const OTHER = `candidate-${"d".repeat(64)}`;
 
 describe("agent fixture", () => {
-    it("builds a case that passes the case format check", () => {
+    it("valid fixture case schema", () => {
         // 기본 시험 판례의 형식 검사 결과 참 확인
         expect(agentCaseData(agentCase())).toBe(true);
     });
 
-    it("builds shifted samples that pass the interaction format check", () => {
+    it("valid shifted interaction samples", () => {
         // 이동한 시각과 높이와 측정값 하나의 표본 생성
         const sample = agentSample({
             timestampMs: 1500,
@@ -38,7 +38,7 @@ describe("agent fixture", () => {
         ).toHaveLength(14);
     });
 
-    it("rejects a measurement key outside the interaction contract", () => {
+    it("unknown measurement key error", () => {
         // 계약 밖 측정 키 거절 확인
         expect(() => agentSample({ timestampMs: 1000, values: { wrist: 1 } }))
             .toThrow("AGENT_SAMPLE_KEY_UNKNOWN");
@@ -46,7 +46,7 @@ describe("agent fixture", () => {
 });
 
 describe("agentView", () => {
-    it("binds one sorted view with its bounds and actor side A", () => {
+    it("sorted view bounds actor side A", () => {
         // 시각 순서가 섞인 표본 생성
         const samples = [1200, 1000, 1100].map((timestampMs) => agentSample({ timestampMs }));
         // 기본 판례에 결합
@@ -66,7 +66,7 @@ describe("agentView", () => {
         });
     });
 
-    it("sets actor side B when the case actor is the second participant", () => {
+    it("second participant actor side B", () => {
         // 기본 판례 트랙 참조
         const { tracks } = agentCase();
         // 행위자와 대상 트랙을 바꾼 판례 생성
@@ -77,7 +77,7 @@ describe("agentView", () => {
         expect(view?.actorSide).toBe("B");
     });
 
-    it("excludes other segments and pairs and out of window samples with inclusive bounds", () => {
+    it("segment pair inclusive window filter", () => {
         // 판례 범위 경계 시각의 표본 생성
         const kept = [agentSample({ timestampMs: 1000 }), agentSample({ timestampMs: 2000 })];
         // 다른 구간과 다른 트랙 쌍과 범위 밖 표본 생성
@@ -95,7 +95,7 @@ describe("agentView", () => {
         expect(view?.samples).toEqual(kept);
     });
 
-    it("reports BOUND_VIEW_MISSING when nothing binds", () => {
+    it("empty match BOUND_VIEW_MISSING", () => {
         // 빈 관측 목록 결합 결과 확인
         expect(agentView([], agentCase())).toEqual({
             view: null,
@@ -108,7 +108,7 @@ describe("agentView", () => {
         });
     });
 
-    it("reports BOUND_VIEW_AMBIGUOUS for two candidates", () => {
+    it("two candidates BOUND_VIEW_AMBIGUOUS", () => {
         // 후보 식별자가 다른 두 표본 생성
         const samples = [
             agentSample({ timestampMs: 1000 }),
@@ -121,7 +121,7 @@ describe("agentView", () => {
         });
     });
 
-    it("reports BOUND_VIEW_AMBIGUOUS for two continuity ids", () => {
+    it("two continuities BOUND_VIEW_AMBIGUOUS", () => {
         // 연속 구간 식별자가 다른 두 표본 생성
         const samples = [
             agentSample({ timestampMs: 1000 }),
@@ -134,7 +134,7 @@ describe("agentView", () => {
         });
     });
 
-    it("reports BOUND_VIEW_AMBIGUOUS for a duplicate frame time", () => {
+    it("duplicate frame BOUND_VIEW_AMBIGUOUS", () => {
         // 같은 시각의 두 표본 생성
         const samples = [agentSample({ timestampMs: 1000 }), agentSample({ timestampMs: 1000 })];
         // 같은 시각 중복의 결합 모호 확인

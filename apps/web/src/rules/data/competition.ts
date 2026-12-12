@@ -21,7 +21,7 @@ import kleague22026 from "./kleague/2026/kleague2.json" with { type: "json" };
 // 규정 판본 조회 기능 가져오기
 import { ruleSet } from "./catalog";
 // 대회요강 파일 구조 가져오기
-import type { CompetitionRuleBookFile } from "./competition-schema";
+import type { CompetitionRuleBookFile } from "./league";
 // 규정 자료 구조 가져오기
 import type { StoredCitation } from "./schema";
 
@@ -91,7 +91,7 @@ const ruleBook = (file: CompetitionRuleBookFile): CompetitionRuleBook => {
         // 최종 판정 공개 안내 조건 기록
         publicAnnouncement: file.publicAnnouncement,
         // 규정 의미별 인용 조회 함수 기록
-        cite: (concept: ConceptKey) => [...(citations.get(concept) ?? [])]
+        citations: (concept: ConceptKey) => [...(citations.get(concept) ?? [])]
     });
 };
 
@@ -138,7 +138,7 @@ export const competitionSet = ({
     // 규정 의미별 인용 조회 함수 및 규정 조항의 의미별 조회 키를 반영한 결과 반환
     return Object.freeze({
         // 규정 의미별 인용 조회 함수 기록
-        cite: (concept: ConceptKey) => [...base.cite(concept), ...book.cite(concept)],
+        citations: (concept: ConceptKey) => [...base.citations(concept), ...book.citations(concept)],
         // 허용된 비디오 판독 범주 기록
         varCategories: () => categories,
         // 대회에서 정한 검토 시간 예외 기록

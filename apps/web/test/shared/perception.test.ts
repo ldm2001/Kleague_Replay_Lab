@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { perceptionRefs, perceptionRunData, type PerceptionRun } from "@replay/shared-types";
+import { perceptionRefs, perceptionData, type PerceptionRun } from "@replay/shared-types";
 
 // 시험자료 시험용 지정 문자열 반복문자열 결과 준비
 const SHA_A = "a".repeat(64);
@@ -7,7 +7,7 @@ const SHA_A = "a".repeat(64);
 const SHA_B = "b".repeat(64);
 
 // 검증용 실행 구성
-const run = (): PerceptionRun => ({
+const payload = (): PerceptionRun => ({
     schemaVersion: "perception-run-v1",
     sourceSha256: SHA_A,
     // 예정된 표본 처리 완료 표시이며 파울 판정 완료와 별개
@@ -75,10 +75,10 @@ const run = (): PerceptionRun => ({
     ]
 });
 
-describe("perception run contract", () => {
+describe("perception contract", () => {
     // 검증용 시청각 실행 구성
-    const avRun = (): any => ({
-        ...run(),
+    const avPayload = (): any => ({
+        ...payload(),
         schemaVersion: "perception-run-v2",
         audio: {
             version: "audio-observations-v1",
@@ -121,23 +121,23 @@ describe("perception run contract", () => {
         }
     });
 
-    it("accepts v2 audio and preserves the exact v1 shape", () => {
+    it("v2 audio v1 compatibility", () => {
         // 인식실행자료 결과의 기대값 참 일치 확인
-        expect(perceptionRunData(run())).toBe(true);
+        expect(perceptionData(payload())).toBe(true);
         // 인식실행자료 결과의 기대값 참 일치 확인
-        expect(perceptionRunData(avRun())).toBe(true);
+        expect(perceptionData(avPayload())).toBe(true);
         // 시험자료 시험용 깊은복사 결과 준비
-        const v1 = structuredClone(run()) as any;
+        const v1 = structuredClone(payload()) as any;
         // 시험자료 음향을 실행 결과 음향 값으로 설정
-        v1.audio = avRun().audio;
+        v1.audio = avPayload().audio;
         // 인식실행자료 결과의 기대값 거짓 일치 확인
-        expect(perceptionRunData(v1)).toBe(false);
+        expect(perceptionData(v1)).toBe(false);
         // 시험자료 시험용 실행 결과 준비
-        const v2 = avRun();
+        const v2 = avPayload();
         // 입력 조건 처리 수행
         delete v2.audio;
         // 인식실행자료 결과의 기대값 거짓 일치 확인
-        expect(perceptionRunData(v2)).toBe(false);
+        expect(perceptionData(v2)).toBe(false);
     });
 
     it.each([
@@ -241,31 +241,31 @@ describe("perception run contract", () => {
                 v.audio.status = "SILENT";
             }
         ]
-    ])("rejects v2 %s", (_label, mutate) => {
+    ])("invalid v2 %s", (_label, mutate) => {
         // 값 시험용 실행 결과 준비
-        const value = avRun();
+        const value = avPayload();
         // 거부할 자료 형태로 시험 입력 변경
         mutate(value);
         // 인식실행자료 결과의 기대값 거짓 일치 확인
-        expect(perceptionRunData(value)).toBe(false);
+        expect(perceptionData(value)).toBe(false);
     });
 
-    it("requires audio failure to make an otherwise complete visual run PARTIAL", () => {
+    it("audio failure PARTIAL status", () => {
         // 시험자료 시험용 실행 결과 준비
-        const failed = avRun();
+        const failed = avPayload();
         // 실행 반환값 음향 상태를 실패 값으로 설정
         failed.audio.status = "FAILED";
         // 인식실행자료 결과의 기대값 거짓 일치 확인
-        expect(perceptionRunData(failed)).toBe(false);
+        expect(perceptionData(failed)).toBe(false);
         // 실행 반환값 상태를 부분 값으로 설정
         failed.processingStatus = "PARTIAL";
         // 인식실행자료 결과의 기대값 참 일치 확인
-        expect(perceptionRunData(failed)).toBe(true);
+        expect(perceptionData(failed)).toBe(true);
     });
 
-    it("distinguishes absent track, unsupported track and zero-decoded available track", () => {
+    it("absent unsupported zero-decoded audio", () => {
         // 시험자료 시험용 실행 결과 준비
-        const absent = avRun();
+        const absent = avPayload();
         // 실행 반환값 음향을 기존 항목 및 상태 지정 문자열 및 원본 빈 값 및 원본 빈 값 자료로 설정
         absent.audio = {
             ...absent.audio,
@@ -285,14 +285,14 @@ describe("perception run contract", () => {
             }
         };
         // 인식실행자료 결과의 기대값 참 일치 확인
-        expect(perceptionRunData(absent)).toBe(true);
+        expect(perceptionData(absent)).toBe(true);
         // 실행 반환값 음향 개수를 1 값으로 설정
         absent.audio.timeline.decodedFrameCount = 1;
         // 인식실행자료 결과의 기대값 거짓 일치 확인
-        expect(perceptionRunData(absent)).toBe(false);
+        expect(perceptionData(absent)).toBe(false);
 
         // 시험자료 시험용 실행 결과 준비
-        const unsupported = avRun();
+        const unsupported = avPayload();
         // 실행 반환값 상태를 부분 값으로 설정
         unsupported.processingStatus = "PARTIAL";
         // 실행 반환값 음향 상태를 지정 문자열 값으로 설정
@@ -304,14 +304,14 @@ describe("perception run contract", () => {
         // 실행 반환값 음향 연결목록을 0개 항목 목록 값으로 설정
         unsupported.audio.associations = [];
         // 인식실행자료 결과의 기대값 참 일치 확인
-        expect(perceptionRunData(unsupported)).toBe(true);
+        expect(perceptionData(unsupported)).toBe(true);
         // 실행 반환값 상태를 완료 값으로 설정
         unsupported.processingStatus = "COMPLETE";
         // 인식실행자료 결과의 기대값 거짓 일치 확인
-        expect(perceptionRunData(unsupported)).toBe(false);
+        expect(perceptionData(unsupported)).toBe(false);
 
         // 시험자료 시험용 실행 결과 준비
-        const delayed = avRun();
+        const delayed = avPayload();
         // 실행 반환값 음향 단서 개수를 0 값으로 설정
         delayed.audio.cueCount = 0;
         // 실행 반환값 음향 단서목록을 0개 항목 목록 값으로 설정
@@ -326,7 +326,7 @@ describe("perception run contract", () => {
             audioOffsetMs: 3_000
         });
         // 인식실행자료 결과의 기대값 참 일치 확인
-        expect(perceptionRunData(delayed)).toBe(true);
+        expect(perceptionData(delayed)).toBe(true);
     });
 
     it.each([
@@ -394,18 +394,18 @@ describe("perception run contract", () => {
                 v.audio.reasons = ["x".repeat(129)];
             }
         ]
-    ])("rejects bounded audio %s", (_label, mutate) => {
+    ])("invalid bounded audio %s", (_label, mutate) => {
         // 값 시험용 실행 결과 준비
-        const value = avRun();
+        const value = avPayload();
         // 거부할 자료 형태로 시험 입력 변경
         mutate(value);
         // 인식실행자료 결과의 기대값 거짓 일치 확인
-        expect(perceptionRunData(value)).toBe(false);
+        expect(perceptionData(value)).toBe(false);
     });
 
-    it("requires a same-candidate CLIP to contain the entire associated cue", () => {
+    it("same-candidate CLIP cue coverage", () => {
         // 값 시험용 실행 결과 준비
-        const value = avRun();
+        const value = avPayload();
         // 후보목록 시험용 1개 항목 목록 준비
         const candidates = [{ index: 1, startMs: 500, endMs: 1_500 }];
         // 영상조각 시험 입력으로 후보 순번 1 및 종류 및 시작시각 700 및 종료시각 1_100 자료 생성
@@ -431,19 +431,19 @@ describe("perception run contract", () => {
         // 인식 결과의 기대값 거짓 일치 확인
         expect(perceptionRefs(value, candidates, [frame, clip])).toBe(false);
     });
-    it("accepts the exact bounded v1 shape", () => {
+    it("bounded v1 contract", () => {
         // 인식실행자료 결과의 기대값 참 일치 확인
-        expect(perceptionRunData(run())).toBe(true);
+        expect(perceptionData(payload())).toBe(true);
         // 시험자료 시험용 깊은복사 결과 준비
-        const largest = structuredClone(run()) as any;
+        const largest = structuredClone(payload()) as any;
         // 시험자료 산출물 크기 바이트를 128 비교 조건 비교 조건 값으로 설정
         largest.artifact.sizeBytes = 128 * 1_024 * 1_024;
         // 인식실행자료 결과의 기대값 참 일치 확인
-        expect(perceptionRunData(largest)).toBe(true);
+        expect(perceptionData(largest)).toBe(true);
         // 시험자료 산출물 크기 바이트를 1 값으로 설정
         largest.artifact.sizeBytes += 1;
         // 인식실행자료 결과의 기대값 거짓 일치 확인
-        expect(perceptionRunData(largest)).toBe(false);
+        expect(perceptionData(largest)).toBe(false);
     });
 
     it.each([
@@ -508,18 +508,18 @@ describe("perception run contract", () => {
                 (value.summary as Record<string, unknown>).linkCount = 129;
             }
         ]
-    ])("rejects %s", (_name, mutate) => {
+    ])("invalid v1 %s", (_name, mutate) => {
         // 값 시험용 깊은복사 결과 준비
-        const value = structuredClone(run()) as unknown as Record<string, unknown>;
+        const value = structuredClone(payload()) as unknown as Record<string, unknown>;
         // 거부할 자료 형태로 시험 입력 변경
         mutate(value);
         // 인식실행자료 결과의 기대값 거짓 일치 확인
-        expect(perceptionRunData(value)).toBe(false);
+        expect(perceptionData(value)).toBe(false);
     });
 
-    it("rejects inconsistent processing counts", () => {
+    it("inconsistent processing counts", () => {
         // 시험자료 시험용 깊은복사 결과 준비
-        const partial = structuredClone(run()) as any;
+        const partial = structuredClone(payload()) as any;
         // 시험자료 상태를 부분 값으로 설정
         partial.processingStatus = "PARTIAL";
         // 시험자료 분석범위를 3 값으로 설정
@@ -527,39 +527,39 @@ describe("perception run contract", () => {
         // 시험자료 분석범위를 2 값으로 설정
         partial.coverage.failedSamples = 2;
         // 인식실행자료 결과의 기대값 거짓 일치 확인
-        expect(perceptionRunData(partial)).toBe(false);
+        expect(perceptionData(partial)).toBe(false);
 
         // 완료 시험용 깊은복사 결과 준비
-        const complete = structuredClone(run()) as any;
+        const complete = structuredClone(payload()) as any;
         // 완료 분석범위를 3 값으로 설정
         complete.coverage.processedSamples = 3;
         // 인식실행자료 결과의 기대값 거짓 일치 확인
-        expect(perceptionRunData(complete)).toBe(false);
+        expect(perceptionData(complete)).toBe(false);
     });
 
     it.each([
         { expectedSamples: 0, processedSamples: 0, failedSamples: 0 },
         { expectedSamples: 3, processedSamples: 3, failedSamples: 0 },
         { expectedSamples: 5, processedSamples: 4, failedSamples: 0 }
-    ])("rejects zero or miscomputed sample counts %j", (coverage) => {
+    ])("invalid sample counts %j", (coverage) => {
         // 값 시험용 깊은복사 결과 준비
-        const value = structuredClone(run()) as any;
+        const value = structuredClone(payload()) as any;
         // 객체 결과 처리 수행
         Object.assign(value.coverage, coverage);
         // 인식실행자료 결과의 기대값 거짓 일치 확인
-        expect(perceptionRunData(value)).toBe(false);
+        expect(perceptionData(value)).toBe(false);
     });
 
-    it("accepts independent totals when retained incidents are official-only or truncated", () => {
+    it("independent totals on truncated incidents", () => {
         // 시험자료 시험용 깊은복사 결과 준비
-        const officialOnly = structuredClone(run()) as any;
+        const officialOnly = structuredClone(payload()) as any;
         // 시험자료 요약 개수를 0 값으로 설정
         officialOnly.summary.linkCount = 0;
         // 인식실행자료 결과의 기대값 참 일치 확인
-        expect(perceptionRunData(officialOnly)).toBe(true);
+        expect(perceptionData(officialOnly)).toBe(true);
 
         // 잘림여부 시험용 깊은복사 결과 준비
-        const truncated = structuredClone(run()) as any;
+        const truncated = structuredClone(payload()) as any;
         // 잘림여부 요약 잘림여부를 참 값으로 설정
         truncated.summary.truncated = true;
         // 잘림여부 요약 관측 개수를 5_000 값으로 설정
@@ -573,25 +573,25 @@ describe("perception run contract", () => {
         // 잘림여부 요약 개수를 1_500 값으로 설정
         truncated.summary.linkCount = 1_500;
         // 인식실행자료 결과의 기대값 참 일치 확인
-        expect(perceptionRunData(truncated)).toBe(true);
+        expect(perceptionData(truncated)).toBe(true);
     });
 
-    it("requires continuity ids to be non-negative safe integers", () => {
+    it("non-negative integer continuity ids", () => {
         // 값 시험용 깊은복사 결과 준비
-        const value = structuredClone(run()) as any;
+        const value = structuredClone(payload()) as any;
         // 값 사건목록 중 선택 항목 식별자를 1 값으로 설정
         value.incidents[0].continuityId = "continuity-1";
         // 인식실행자료 결과의 기대값 거짓 일치 확인
-        expect(perceptionRunData(value)).toBe(false);
+        expect(perceptionData(value)).toBe(false);
         // 값 사건목록 중 선택 항목 식별자를 숫자 성공여부 비교 조건 값으로 설정
         value.incidents[0].continuityId = Number.MAX_SAFE_INTEGER + 1;
         // 인식실행자료 결과의 기대값 거짓 일치 확인
-        expect(perceptionRunData(value)).toBe(false);
+        expect(perceptionData(value)).toBe(false);
     });
 
-    it("rejects a run larger than 256 KiB even when every item limit is valid", () => {
+    it("256 KiB payload size cap", () => {
         // 값 시험용 깊은복사 결과 준비
-        const value = structuredClone(run()) as any;
+        const value = structuredClone(payload()) as any;
         // 값 사건목록을 배열 변환 결과 값으로 설정
         value.incidents = Array.from({ length: 128 }, (_, index) => ({
             ...value.incidents[0]!,
@@ -605,12 +605,12 @@ describe("perception run contract", () => {
         // 바이트버퍼 길이 결과의 256 비교 조건 초과 확인
         expect(Buffer.byteLength(JSON.stringify(value), "utf8")).toBeGreaterThan(256 * 1_024);
         // 인식실행자료 결과의 기대값 거짓 일치 확인
-        expect(perceptionRunData(value)).toBe(false);
+        expect(perceptionData(value)).toBe(false);
     });
 
-    it("requires incident references to exist and belong to the same bounded candidate", () => {
+    it("same-candidate incident reference bound", () => {
         // 값 시험용 실행 결과 준비
-        const value = run();
+        const value = payload();
         // 후보목록 시험용 1개 항목 목록 준비
         const candidates = [{ index: 1, startMs: 500, endMs: 1_500 }];
         // 근거 시험용 1개 항목 목록 준비

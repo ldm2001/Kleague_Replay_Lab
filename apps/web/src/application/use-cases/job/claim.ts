@@ -5,12 +5,16 @@ import type { Hasher } from "../../ports/hashing/hasher";
 // 비밀 토큰 생성 계약 가져옴
 import type { Secret } from "../../ports/hashing/secret";
 // 영상 작업의 임대와 결과 처리 계약 가져옴
-import type { JobClaim, JobStore, JobType } from "../../ports/repositories/job-store";
+import type { JobClaim, JobStore, JobType } from "../../ports/repositories/job";
 // 영상 업로드의 허가와 완료 계약 가져옴
-import type { JobSourceStorage } from "../../ports/storage/upload-storage";
+import type { JobSourceStorage } from "../../ports/storage/upload";
 
 // 작업자가 선점할 수 있는 영상 처리 작업 종류 정의
-const TYPES = ["VALIDATE_VIDEO", "ANALYZE_VIDEO"] as const satisfies readonly JobType[];
+const TYPES = [
+    "VALIDATE_VIDEO",
+    "ANALYZE_VIDEO",
+    "ENRICH_PERCEPTION"
+] as const satisfies readonly JobType[];
 
 // 작업 선점 입력 계약 정의
 export type ClaimInput = Readonly<{
@@ -52,7 +56,7 @@ const type = (value: JobType): value is (typeof TYPES)[number] =>
     TYPES.includes(value as (typeof TYPES)[number]);
 
 // 작업 선점 유스케이스
-export const claim =
+export const jobLease =
     ({ clock, hasher, repository, secret, source, leaseMs }: ClaimDependencies) =>
     async (input: ClaimInput): Promise<ClaimResult> => {
         // 작업자 식별자 정규화
@@ -75,7 +79,7 @@ export const claim =
         // 작업 임대 비밀 토큰 생성
         const leaseToken = secret.token();
         // 작업 선점 요청
-        const lease = await repository.claim({
+        const lease = await repository.lease({
             // 작업을 수행하는 실행자의 식별자
             workerId,
             // 영상 검증과 분석의 작업 구분
@@ -94,5 +98,5 @@ export const claim =
         // 원본 경로가 없으면 토큰만 연결한 선점 결과 반환
         if (!item.objectKey) return item;
         // 저장소 원본 주소 연결
-        return { ...item, sourceUrl: await source.read(item.objectKey) };
+        return { ...item, sourceUrl: await source.sourceUrl(item.objectKey) };
     };

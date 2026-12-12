@@ -5,7 +5,7 @@ import * as React from "react";
 import type { AnalysisView } from "@replay/application";
 import { Footer } from "../../components/Footer";
 import { Header } from "../../components/Header";
-import { ReviewAssistPanel } from "../../components/ReviewAssistPanel";
+import { AssistPanel } from "../../components/AssistPanel";
 import { SceneView } from "../../components/SceneView";
 
 // 결과 조회 중과 조회 성공 및 실패를 구분할 상태 형식 정의
@@ -150,7 +150,7 @@ export function ResultView({ analysisId }: Readonly<{ analysisId: string }>) {
                     <SceneView key={analysisId} analysis={state.analysis} />
                     {state.analysis.reviewAssist ? (
                         // 확정 판정 구역과 분리된 검토 보조 기준과 장면 및 판례 표시
-                        <ReviewAssistPanel
+                        <AssistPanel
                             analysisId={analysisId}
                             assist={state.analysis.reviewAssist}
                         />

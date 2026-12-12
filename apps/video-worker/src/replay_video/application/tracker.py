@@ -18,7 +18,7 @@ class CandidateTracker:
         self.motion = BallTracker()
 
     # 현재 표본을 기존 연속 관측과 연결해 추적 상태를 갱신
-    def update(
+    def frame(
         self,
         time: int,
         continuity: int,
@@ -28,11 +28,11 @@ class CandidateTracker:
         affine: tuple[float, ...] | None,
     ) -> tuple[PathSelection, BallMotion]:
         # 현재 표본을 이전 경로와 연결하여 후보 선택
-        selected = self.paths.update(time, continuity, width, height, candidates)
+        selected = self.paths.frame(time, continuity, width, height, candidates)
         # 선택한 단일 후보 또는 빈 후보 묶음 생성
         points = (selected.candidate,) if selected.candidate else ()
         # 경로 식별자가 바뀌면 이전 물체의 정지 이력을 계승 금지
-        motion = self.motion.update(time, selected.track_id or -1, width, height, points, affine)
+        motion = self.motion.frame(time, selected.track_id or -1, width, height, points, affine)
         # 경로 선택에서 위치를 얻었는지 확인
         if selected.candidate is not None:
             # 움직임 추적에서 위치가 빠졌는지 확인

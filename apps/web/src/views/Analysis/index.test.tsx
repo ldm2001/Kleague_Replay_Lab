@@ -43,7 +43,7 @@ describe("AnalysisView", () => {
     });
 
     // 업로드 화면 확인
-    it("presents the upload flow on its own analysis page", () => {
+    it("analysis page upload flow", () => {
         // 분석 화면 렌더링
         render(<AnalysisView />);
 

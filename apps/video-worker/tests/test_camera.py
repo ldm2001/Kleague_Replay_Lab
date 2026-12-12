@@ -52,19 +52,19 @@ def pitch():
     return image
 
 # 지정 픽셀만큼 평행 이동한 화면 반환
-def pan(image, dx=6, dy=3):
+def shiftedFrame(image, dx=6, dy=3):
     # 화면의 세로와 가로 읽음
     height, width = image.shape[:2]
     # 같은 크기 화면 안에서 내용만 옮긴 결과 반환
     return cv2.warpAffine(image, np.float32([[1, 0, dx], [0, 1, dy]]), (width, height))
 
 # 질감을 유지한 채 지정 크기로 키운 경기장 화면 반환
-def wide(width, height):
+def wideFrame(width, height):
     # 잡음 덩어리가 뭉개지지 않도록 최근접 보간으로 확대한 화면 반환
     return cv2.resize(pitch(), (width, height), interpolation=cv2.INTER_NEAREST)
 
 # 어댑터 기록마다 키와 어휘와 상태별 값 형식 확인
-def check(*records):
+def recordSchema(*records):
     # 기록마다 확인
     for record in records:
         # 여섯 키가 정한 순서대로 있는지 확인
@@ -88,25 +88,25 @@ def check(*records):
             assert record["affine"] is None
 
 # 새 어댑터에 같은 구간의 화면열을 차례로 넣은 기록 목록 반환
-def records(frames):
+def adapterRecords(frames):
     # 이전 상태가 없는 새 어댑터 생성
     adapter = CameraAdapter()
     # 100ms 간격 시각으로 넣은 기록을 순서대로 모아 반환
     return [adapter.update(frame, 0, 1000 + 100 * index) for index, frame in enumerate(frames)]
 
 # 호출 인자를 모으면서 실제 추정기를 그대로 부르는 대역 반환
-def spy(calls):
+def callSpy(calls):
     # 넘겨받은 두 화면을 기록하고 실제 추정 결과 반환
-    def run(frame, previous=None):
+    def proxy(frame, previous=None):
         # 현재 화면과 이전 화면을 호출 순서대로 기록
         calls.append((frame, previous))
         # 실제 추정기의 결과를 그대로 반환
         return frameContext(frame, previous)
     # 어댑터 모듈에 끼울 대역 반환
-    return run
+    return proxy
 
 # 이전 화면이 있을 때만 고정 변환을 돌려주는 추정기 대역
-def fixed(frame, previous=None):
+def fixedContext(frame, previous=None):
     # 이전 화면 없는 호출인지 확인
     if previous is None:
         # 분석 크기만 담은 측정 불가 결과 반환
@@ -136,7 +136,7 @@ def fixed(frame, previous=None):
     )
 
 # 기하 함수 대상 · 항등 변환의 점과 차 벡터 보존 확인
-def test_geometry_identity_keeps_points_and_offsets():
+def test_geometry_identity():
     # 항등 변환이 점을 옮기지 않는지 확인
     assert point(IDENTITY, 12.5, -3.0) == (12.5, -3.0)
     # 항등 변환이 차 벡터를 바꾸지 않는지 확인
@@ -145,7 +145,7 @@ def test_geometry_identity_keeps_points_and_offsets():
     assert affine([1, 0, 0, 0, 1, 0]) == IDENTITY
 
 # 기하 함수 대상 · 알려진 평행 이동과 배율 적용 확인
-def test_geometry_applies_known_translation_and_scale():
+def test_geometry_affine():
     # 가로 2배 세로 절반 배율과 이동을 담은 변환 구성
     values = (2.0, 0.0, 6.0, 0.0, 0.5, 3.0)
     # 점에는 배율과 이동이 모두 적용되는지 확인
@@ -154,7 +154,7 @@ def test_geometry_applies_known_translation_and_scale():
     assert offset(values, 10.0, 20.0) == (20.0, 10.0)
 
 # 기하 함수 대상 · 분석 좌표 변환과 원본 좌표 환산의 교환 관계 확인
-def test_geometry_original_commutes_with_scaling():
+def test_geometry_scaling():
     # 가로와 세로가 서로 다른 배율 구성
     kx, ky = 2.0, 3.0
     # 원본 좌표 기준으로 환산한 변환 계산
@@ -171,7 +171,7 @@ def test_geometry_original_commutes_with_scaling():
     assert original(MIXED, 1.0, 1.0) == MIXED
 
 # 기하 함수 대상 · 첫 변환 뒤 둘째 변환 순서의 합성 확인
-def test_geometry_chain_applies_first_then_second():
+def test_geometry_chain():
     # 가로로 5만큼 옮기는 변환 구성
     shift = (1.0, 0.0, 5.0, 0.0, 1.0, 0.0)
     # 두 배로 키우는 변환 구성
@@ -186,7 +186,7 @@ def test_geometry_chain_applies_first_then_second():
     assert point(chain(MIXED, zoom), 40.0, -7.0) == pytest.approx(expected)
 
 # 기하 함수 대상 · 역변환과 합성의 항등 복원 확인
-def test_geometry_inverse_restores_identity():
+def test_geometry_inverse():
     # 시험 변환의 역변환 계산
     back = inverse(MIXED)
     # 변환 뒤 역변환이 항등인지 확인
@@ -197,7 +197,7 @@ def test_geometry_inverse_restores_identity():
     assert point(back, *point(MIXED, 123.0, 45.0)) == pytest.approx((123.0, 45.0))
 
 # 기하 함수 대상 · 되돌릴 수 없는 변환의 빈 역변환 확인
-def test_geometry_inverse_of_singular_is_none():
+def test_geometry_singular():
     # 두 행이 비례하는 변환의 역변환이 없는지 확인
     assert inverse((1.0, 2.0, 0.0, 2.0, 4.0, 0.0)) is None
     # 모든 값이 0인 변환의 역변환이 없는지 확인
@@ -223,7 +223,7 @@ def test_geometry_inverse_of_singular_is_none():
         7,
     ],
 )
-def test_geometry_rejects_invalid_affine(values):
+def test_invalid_affine(values):
     # 변환을 받는 모든 함수의 호출 구성
     calls = (
         lambda: affine(values),
@@ -246,14 +246,14 @@ def test_geometry_rejects_invalid_affine(values):
     "kx, ky",
     [(0.0, 1.0), (1.0, 0.0), (-2.0, 1.0), (1.0, float("nan")), (float("inf"), 1.0)],
 )
-def test_geometry_rejects_invalid_scale(kx, ky):
+def test_invalid_scale(kx, ky):
     # 쓸 수 없는 배율 거부를 위한 예상 예외 확인
     with pytest.raises(ValueError, match="invalid-camera-scale"):
         # 유한한 양수가 아닌 배율로 환산 호출
         original(IDENTITY, kx, ky)
 
 # 기하 함수 대상 · 표준 라이브러리만 가져오는 순수 모듈 확인
-def test_geometry_module_imports_standard_library_only():
+def test_geometry_stdlib():
     # 기하 모듈의 구문 트리 읽음
     tree = ast.parse((ROOT / "domain" / "camera.py").read_text(encoding="utf-8"))
     # 가져온 최상위 모듈 이름 모음 초기화
@@ -276,13 +276,13 @@ def test_geometry_module_imports_standard_library_only():
     assert not names & {"cv2", "numpy"}
 
 # 어댑터 대상 · 첫 표본의 여섯 키와 이전 화면 없음 기록 확인
-def test_adapter_first_sample_has_six_keys_and_no_previous_frame():
+def test_adapter_initial():
     # 이전 상태가 없는 새 어댑터 생성
     adapter = CameraAdapter()
     # 첫 표본 기록 생성
     record = adapter.update(pitch(), 0, 1000)
     # 키와 어휘와 값 형식 확인
-    check(record)
+    recordSchema(record)
     # 이전 화면이 없어 측정하지 못한 기록인지 확인
     assert record == {
         "state": "UNAVAILABLE",
@@ -296,13 +296,13 @@ def test_adapter_first_sample_has_six_keys_and_no_previous_frame():
     assert adapter.analysis == (320, 180)
 
 # 어댑터 대상 · 알려진 평행 이동의 원본 픽셀 측정 확인
-def test_adapter_measures_known_pan():
+def test_adapter_shift():
     # 기준 화면 생성
     before = pitch()
     # 같은 구간의 두 표본 기록 생성
-    first, second = records([before, pan(before)])
+    first, second = adapterRecords([before, shiftedFrame(before)])
     # 두 기록의 키와 어휘와 값 형식 확인
-    check(first, second)
+    recordSchema(first, second)
     # 둘째 표본이 측정됐는지 확인
     assert second["state"] == "MEASURED"
     # 직전 표본의 시각을 담는지 확인
@@ -319,9 +319,9 @@ def test_adapter_measures_known_pan():
     assert second["residual"] < 0.02
 
 # 어댑터 대상 · 분석 좌표 변환의 원본 픽셀 환산 확인
-def test_adapter_converts_analysis_affine_to_original_pixels(monkeypatch):
+def test_adapter_rescaling(monkeypatch):
     # 분석 크기 640×360과 알려진 변환을 돌려주는 추정기 대역 연결
-    monkeypatch.setattr(TARGET, fixed)
+    monkeypatch.setattr(TARGET, fixedContext)
     # 가로 배율 2와 세로 배율 3이 되는 원본 화면 생성
     frame = np.zeros((1080, 1280, 3), dtype=np.uint8)
     # 이전 상태가 없는 새 어댑터 생성
@@ -331,7 +331,7 @@ def test_adapter_converts_analysis_affine_to_original_pixels(monkeypatch):
     # 측정 대상인 둘째 표본 기록 생성
     record = adapter.update(frame, 0, 1100)
     # 키와 어휘와 값 형식 확인
-    check(record)
+    recordSchema(record)
     # 축마다 다른 배율로 환산한 여섯 값인지 확인
     assert record["affine"] == pytest.approx([1.0, 0.2, 10.0, -0.45, 1.0, 6.0])
     # 일치 비율과 잔차를 그대로 담는지 확인
@@ -340,28 +340,28 @@ def test_adapter_converts_analysis_affine_to_original_pixels(monkeypatch):
     assert adapter.analysis == (640, 360)
 
 # 어댑터 대상 · 가로 640 초과 실제 화면의 원본 픽셀 측정 확인
-def test_adapter_measures_wide_input_in_original_pixels():
+def test_adapter_wide():
     # 분석 크기의 두 배인 기준 화면 생성
-    before = wide(1280, 720)
+    before = wideFrame(1280, 720)
     # 원본 픽셀로 가로 12 세로 6만큼 옮긴 두 표본 기록 생성
-    _, record = records([before, pan(before, 12, 6)])
+    _, record = adapterRecords([before, shiftedFrame(before, 12, 6)])
     # 키와 어휘와 값 형식 확인
-    check(record)
+    recordSchema(record)
     # 둘째 표본이 측정됐는지 확인
     assert record["state"] == "MEASURED"
     # 이동부가 분석 픽셀이 아닌 원본 픽셀 이동량인지 확인
     assert (record["affine"][2], record["affine"][5]) == pytest.approx((12, 6), abs=1.4)
 
 # 어댑터 대상 · 거절 뒤 이전 화면 교체와 다음 표본의 직전 시각 확인
-def test_adapter_replaces_previous_frame_after_rejection():
+def test_adapter_rejection():
     # 기준 화면 생성
     before = pitch()
     # 잔디가 없는 회색 화면 생성
     grey = np.full((180, 320, 3), 128, dtype=np.uint8)
     # 기준 화면과 회색 화면과 기준 화면과 이동 화면의 기록 생성
-    _, rejected, after, recovered = records([before, grey, before, pan(before)])
+    _, rejected, after, recovered = adapterRecords([before, grey, before, shiftedFrame(before)])
     # 세 기록의 키와 어휘와 값 형식 확인
-    check(rejected, after, recovered)
+    recordSchema(rejected, after, recovered)
     # 회색 화면이 잔디 부족으로 거절되고 직전 시각을 담는지 확인
     assert (rejected["reason"], rejected["fromTimestampMs"]) == ("LOW_GRASS_COVERAGE", 1000)
     # 다음 표본이 거절된 회색 화면과 짝지어지는지 확인
@@ -370,11 +370,11 @@ def test_adapter_replaces_previous_frame_after_rejection():
     assert (recovered["state"], recovered["fromTimestampMs"]) == ("MEASURED", 1200)
 
 # 어댑터 대상 · OpenCV 오류의 측정 불가 기록과 이전 화면 교체 확인
-def test_adapter_reports_opencv_error_and_replaces_previous_frame(monkeypatch):
+def test_adapter_error(monkeypatch):
     # 이전 화면 전달 여부를 모을 목록 초기화
     calls = []
     # 둘째 호출에서만 OpenCV 오류를 내는 추정기 대역
-    def broken(frame, previous=None):
+    def errorStub(frame, previous=None):
         # 이전 화면을 넘겨받았는지 기록
         calls.append(previous is not None)
         # 둘째 호출인지 확인
@@ -384,13 +384,13 @@ def test_adapter_reports_opencv_error_and_replaces_previous_frame(monkeypatch):
         # 그 밖의 호출은 실제 추정 결과 반환
         return frameContext(frame, previous)
     # 오류를 내는 추정기 대역 연결
-    monkeypatch.setattr(TARGET, broken)
+    monkeypatch.setattr(TARGET, errorStub)
     # 기준 화면 생성
     before = pitch()
     # 오류가 나는 둘째 표본과 그다음 표본의 기록 생성
-    _, failed, after = records([before, before, pan(before)])
+    _, failed, after = adapterRecords([before, before, shiftedFrame(before)])
     # 두 기록의 키와 어휘와 값 형식 확인
-    check(failed, after)
+    recordSchema(failed, after)
     # 오류가 예외 대신 측정 불가 기록으로 남는지 확인
     assert failed == {
         "state": "UNAVAILABLE",
@@ -406,30 +406,30 @@ def test_adapter_reports_opencv_error_and_replaces_previous_frame(monkeypatch):
     assert calls == [False, True, True]
 
 # 어댑터 대상 · 이전 화면 없는 표본의 OpenCV 오류 기록 확인
-def test_adapter_reports_opencv_error_on_first_sample(monkeypatch):
+def test_initial_error(monkeypatch):
     # 항상 OpenCV 오류를 내는 추정기 대역
-    def broken(frame, previous=None):
+    def errorStub(frame, previous=None):
         # OpenCV 내부 오류 재현
         raise cv2.error("forced")
     # 오류를 내는 추정기 대역 연결
-    monkeypatch.setattr(TARGET, broken)
+    monkeypatch.setattr(TARGET, errorStub)
     # 이전 상태가 없는 새 어댑터 생성
     adapter = CameraAdapter()
     # 첫 표본 기록 생성
     record = adapter.update(pitch(), 0, 1000)
     # 키와 어휘와 값 형식 확인
-    check(record)
+    recordSchema(record)
     # 보관한 이전 화면이 없어 직전 시각이 비어 있는지 확인
     assert (record["reason"], record["fromTimestampMs"]) == ("ESTIMATOR_ERROR", None)
     # 추정기가 결과를 내지 못해 분석 크기가 비어 있는지 확인
     assert adapter.analysis is None
 
 # 어댑터 대상 · 연속 구간 변경 시 이전 화면 폐기 확인
-def test_adapter_drops_previous_frame_when_continuity_changes(monkeypatch):
+def test_continuity_change(monkeypatch):
     # 추정기 호출 인자를 모을 목록 초기화
     calls = []
     # 실제 추정기를 그대로 부르는 대역 연결
-    monkeypatch.setattr(TARGET, spy(calls))
+    monkeypatch.setattr(TARGET, callSpy(calls))
     # 기준 화면 생성
     before = pitch()
     # 이전 상태가 없는 새 어댑터 생성
@@ -437,11 +437,11 @@ def test_adapter_drops_previous_frame_when_continuity_changes(monkeypatch):
     # 첫 구간의 표본 입력
     adapter.update(before, 0, 1000)
     # 구간 번호가 바뀐 표본 기록 생성
-    changed = adapter.update(pan(before), 1, 1100)
+    changed = adapter.update(shiftedFrame(before), 1, 1100)
     # 새 구간의 다음 표본 기록 생성
-    after = adapter.update(pan(pan(before)), 1, 1200)
+    after = adapter.update(shiftedFrame(shiftedFrame(before)), 1, 1200)
     # 두 기록의 키와 어휘와 값 형식 확인
-    check(changed, after)
+    recordSchema(changed, after)
     # 구간이 바뀐 표본에 이전 화면이 넘어가지 않았는지 확인
     assert calls[1][1] is None
     # 구간이 바뀐 표본이 이전 화면 없음으로 기록되는지 확인
@@ -450,21 +450,21 @@ def test_adapter_drops_previous_frame_when_continuity_changes(monkeypatch):
     assert (after["state"], after["fromTimestampMs"]) == ("MEASURED", 1100)
 
 # 어댑터 대상 · 같은 구간 안 원본 화면 크기 변경 기록 확인
-def test_adapter_reports_original_size_change_within_continuity(monkeypatch):
+def test_size_change(monkeypatch):
     # 추정기 호출 인자를 모을 목록 초기화
     calls = []
     # 실제 추정기를 그대로 부르는 대역 연결
-    monkeypatch.setattr(TARGET, spy(calls))
+    monkeypatch.setattr(TARGET, callSpy(calls))
     # 이전 상태가 없는 새 어댑터 생성
     adapter = CameraAdapter()
     # 분석 크기가 640×360이 되는 큰 화면 입력
-    adapter.update(wide(1920, 1080), 0, 1000)
+    adapter.update(wideFrame(1920, 1080), 0, 1000)
     # 분석 크기는 같고 원본 크기만 다른 화면의 기록 생성
-    changed = adapter.update(wide(1280, 720), 0, 1100)
+    changed = adapter.update(wideFrame(1280, 720), 0, 1100)
     # 새 크기의 다음 표본 기록 생성
-    after = adapter.update(pan(wide(1280, 720), 12, 6), 0, 1200)
+    after = adapter.update(shiftedFrame(wideFrame(1280, 720), 12, 6), 0, 1200)
     # 두 기록의 키와 어휘와 값 형식 확인
-    check(changed, after)
+    recordSchema(changed, after)
     # 크기가 다른 이전 화면이 추정기에 넘어가지 않았는지 확인
     assert calls[1][1] is None
     # 크기 변경 사유와 직전 시각을 함께 담는지 확인
@@ -475,11 +475,11 @@ def test_adapter_reports_original_size_change_within_continuity(monkeypatch):
     assert adapter.analysis == (640, 360)
 
 # 어댑터 대상 · RGB 입력의 BGR 전달과 호출자 배열 미보관 확인
-def test_adapter_passes_bgr_copy_to_estimator(monkeypatch):
+def test_bgr_copy(monkeypatch):
     # 추정기 호출 인자를 모을 목록 초기화
     calls = []
     # 실제 추정기를 그대로 부르는 대역 연결
-    monkeypatch.setattr(TARGET, spy(calls))
+    monkeypatch.setattr(TARGET, callSpy(calls))
     # 기준 화면 생성
     rgb = pitch()
     # 첫 채널만 다른 값으로 채워 R과 B가 다른 화면 구성
@@ -498,11 +498,11 @@ def test_adapter_passes_bgr_copy_to_estimator(monkeypatch):
     assert not np.shares_memory(passed, rgb)
 
 # 어댑터 대상 · 호출자가 입력 배열을 바꿔도 유지되는 이전 화면 확인
-def test_adapter_keeps_own_copy_of_previous_frame():
+def test_previous_copy():
     # 기준 화면 생성
     before = pitch()
     # 이동 화면 생성
-    after = pan(before)
+    after = shiftedFrame(before)
     # 이전 상태가 없는 새 어댑터 생성
     adapter = CameraAdapter()
     # 기준 화면을 첫 표본으로 입력
@@ -512,23 +512,28 @@ def test_adapter_keeps_own_copy_of_previous_frame():
     # 이동 화면의 기록 생성
     record = adapter.update(after, 0, 1100)
     # 키와 어휘와 값 형식 확인
-    check(record)
+    recordSchema(record)
     # 지워지기 전 화면과 짝지어져 측정되는지 확인
     assert record["state"] == "MEASURED"
     # 이동부가 알려진 이동량과 일치하는지 확인
     assert (record["affine"][2], record["affine"][5]) == pytest.approx((6, 3), abs=0.7)
 
 # 어댑터 대상 · 같은 입력 두 번의 같은 출력 확인
-def test_adapter_repeats_same_output_for_same_input():
+def test_adapter_determinism():
     # 기준 화면 생성
     before = pitch()
     # 측정과 거절이 섞인 화면열 구성
-    frames = [before, pan(before), pan(pan(before)), np.full((180, 320, 3), 128, dtype=np.uint8)]
+    frames = [
+        before,
+        shiftedFrame(before),
+        shiftedFrame(shiftedFrame(before)),
+        np.full((180, 320, 3), 128, dtype=np.uint8),
+    ]
     # 새 어댑터 둘의 기록이 완전히 같은지 확인
-    assert records(frames) == records(frames)
+    assert adapterRecords(frames) == adapterRecords(frames)
 
 # 어댑터 대상 · 숨기지 않는 예외의 전파와 상태 유지 확인
-def test_adapter_propagates_invalid_frame_without_changing_state():
+def test_invalid_frame():
     # 기준 화면 생성
     before = pitch()
     # 이전 상태가 없는 새 어댑터 생성
@@ -544,14 +549,14 @@ def test_adapter_propagates_invalid_frame_without_changing_state():
         # 화면이 아닌 값 입력
         adapter.update(None, 0, 1150)
     # 예외 뒤의 다음 표본 기록 생성
-    record = adapter.update(pan(before), 0, 1200)
+    record = adapter.update(shiftedFrame(before), 0, 1200)
     # 키와 어휘와 값 형식 확인
-    check(record)
+    recordSchema(record)
     # 예외가 난 표본을 건너뛰고 처음 표본과 짝지어지는지 확인
     assert (record["state"], record["fromTimestampMs"]) == ("MEASURED", 1000)
 
 # 어댑터 대상 · 방법 판본과 OpenCV 판과 관련 파일 해시 출처 확인
-def test_adapter_provenance_names_method_and_source_hashes():
+def test_adapter_provenance():
     # 새 어댑터의 출처 정보 읽음
     provenance = CameraAdapter().provenance
     # 방법 판본이 계약과 일치하는지 확인

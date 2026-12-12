@@ -5,7 +5,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { scopeVerdict, pipelineFilter } from "@replay/rule-engine";
 import { competitionRules, ruleSet } from "@replay/rule-data";
-import { VAR_SCOPE_NOT_ASSESSED, knownVideoSource } from "@replay/shared-types";
+import { VAR_SCOPE_NOT_ASSESSED, videoSource } from "@replay/shared-types";
 import { analysis, candidate, judgment } from "../../../test/fixtures/result";
 import { RulePanel } from "./index";
 import { delegationNote, question, unassessed } from "./model";
@@ -14,7 +14,7 @@ import { automaticJudgment } from "../../../test/fixtures/automatic";
 // 득점 표시 단서와 클립 근거를 실제 엔진에 전달해 만든 완료된 범위 평가 생성
 const completedScope = () => {
     // 원본 시험용 영상 원본 결과 준비
-    const source = knownVideoSource(
+    const source = videoSource(
         "2242f5fc1b0e61e7b6ef9e184aab7ef4ff3dc13bfc9e03f9a16ab0e015b00857"
     )!;
     // 테스트용 득점 표시 단서를 실제 엔진에 전달한 화면 입력 모형이며 실제 영상 검출을 입증 범위 제외
@@ -37,7 +37,7 @@ const completedScope = () => {
 };
 
 describe("RulePanel", () => {
-    it("shows a completed automatic pushing answer without claiming overall correctness or requesting facts", () => {
+    it("completed automatic pushing panel", () => {
         // 현재 시험자료로 화면 컴포넌트 렌더링
         render(
             <RulePanel
@@ -56,7 +56,7 @@ describe("RulePanel", () => {
         // 화면의 규정 판단 근거 부족 요소의 화면에 표시되지 않음 확인
         expect(screen.queryByText("규정 판단 근거 부족")).not.toBeInTheDocument();
     });
-    it("shows unknown contact and an explicit missing-facts explanation", () => {
+    it("unknown contact missing facts notice", () => {
         // 시험자료 시험 입력으로 기존 항목 및 사유 자료 생성
         const unknown = {
             ...structuredClone(judgment),
@@ -76,7 +76,7 @@ describe("RulePanel", () => {
         cleanup();
     });
 
-    it("shows a pending state without inventing a decision", () => {
+    it("pending panel state", () => {
         // 사실 대기 후보 렌더링
         render(<RulePanel analysis={analysis()} candidate={candidate(0)} />);
         // 화면의 규정 판단 근거 부족 요소의 화면 표시 확인
@@ -87,7 +87,7 @@ describe("RulePanel", () => {
         expect(screen.queryByText("파울 가능성 있음")).not.toBeInTheDocument();
     });
 
-    it("separates facts IFAB K League and VAR evidence", () => {
+    it("separate IFAB K League VAR sections", () => {
         // 판정이 있는 후보 렌더링
         render(<RulePanel analysis={analysis()} candidate={candidate(1, judgment)} />);
         // 화면의 확인된 사실 요소의 화면 표시 확인
@@ -104,7 +104,7 @@ describe("RulePanel", () => {
         );
     });
 
-    it("displays the server filter instead of legacy model or user judgments", () => {
+    it("server filter over legacy judgments", () => {
         // 현재 시험자료로 화면 컴포넌트 렌더링
         render(
             <RulePanel
@@ -132,7 +132,7 @@ describe("RulePanel", () => {
         expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     });
 
-    it("prioritizes a completed competition VAR scope over unknown foul conditions and saved judgments", () => {
+    it("completed VAR scope priority", () => {
         // 완료된 득점 관련 범위 평가 준비
         const scope = completedScope();
         // 적용범위 상태의 기대값 완료 일치 확인
@@ -213,7 +213,7 @@ describe("RulePanel", () => {
         expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     });
 
-    it("lists every unassessed question separately without exposing internal codes", () => {
+    it("separate unassessed questions", () => {
         // 완료된 득점 관련 범위 평가 준비
         const scope = completedScope();
         // 현재 시험자료로 화면 컴포넌트 렌더링
@@ -244,7 +244,7 @@ describe("RulePanel", () => {
         expect(screen.queryByText(/검토 시한과 IFAB 판본 채택 여부/)).not.toBeInTheDocument();
     });
 
-    it("shows the clause delegating to IFAB and FIFA only under the edition question", () => {
+    it("edition delegation clause placement", () => {
         // 완료된 득점 관련 범위 평가 준비
         const scope = completedScope();
         // 대회요강 위임 조항의 한 건 연결 확인
@@ -286,7 +286,7 @@ describe("RulePanel", () => {
         );
     });
 
-    it("omits the delegation clause when the competition rules have none", () => {
+    it("absent delegation clause", () => {
         // 위임 조항이 없는 범위 평가 준비
         const scope = { ...completedScope(), delegations: [] };
         // 현재 시험자료로 화면 컴포넌트 렌더링
@@ -311,7 +311,7 @@ describe("RulePanel", () => {
         expect(region).toHaveTextContent(unassessed.IFAB_EDITION_ADOPTION.name);
     });
 
-    it("keeps an unknown unassessed question visible without its internal code", () => {
+    it("unknown unassessed question visibility", () => {
         // 알려지지 않은 질문 코드를 덧붙인 범위 평가 준비
         const known = completedScope();
         // 질문 코드 목록 확장
@@ -345,7 +345,7 @@ describe("RulePanel", () => {
         expect(region).toHaveTextContent(general.reason);
     });
 
-    it("keeps the unassessed questions of a completed scope beside a completed automatic answer", () => {
+    it("unassessed questions beside automatic result", () => {
         // 완료된 득점 관련 범위 평가 준비
         const scope = completedScope();
         // 위임 조항 준비
@@ -420,7 +420,7 @@ describe("RulePanel", () => {
     });
 
     it.each([null, "ifab-2026-27"])(
-        "shows the observed corner and unverified conditions for context %s",
+        "observed corner conditions %s",
         (versionId) => {
             // 장면 사건 시험용 종류 코너킥 및 상태 관측완료 및 방법 코너킥 및 시작시각 0 자료 준비
             const sceneEvent = {
@@ -480,7 +480,7 @@ describe("RulePanel", () => {
         }
     );
 
-    it("keeps a recognized corner visible when its video evidence is unavailable", () => {
+    it("recognized corner without video evidence", () => {
         // 장면 사건 시험용 종류 코너킥 및 상태 관측완료 및 방법 코너킥 및 시작시각 0 자료 준비
         const sceneEvent = {
             kind: "CORNER_KICK",
@@ -536,7 +536,7 @@ describe("RulePanel", () => {
         expect(filter.reasonCodes).toContain("EVIDENCE_UNAVAILABLE");
     });
 
-    it("preserves unverified law conditions supplied with a corner lacking video evidence", () => {
+    it("corner law conditions without video", () => {
         // 장면 사건 시험용 종류 코너킥 및 상태 관측완료 및 방법 코너킥 및 시작시각 0 자료 준비
         const sceneEvent = {
             kind: "CORNER_KICK",
@@ -592,7 +592,7 @@ describe("RulePanel", () => {
         expect(filter.status).toBe("UNDETERMINED");
     });
 
-    it("does not identify a corner from missing evidence without a valid scene event", () => {
+    it("missing evidence without scene event", () => {
         // 장면 시험 입력으로 기존 항목 및 근거 자료 생성
         const scene = { ...candidate(0), evidence: [] };
         // 필터 시험용 파이프라인 필터 결과 준비
@@ -618,7 +618,7 @@ describe("RulePanel", () => {
         expect(screen.queryByRole("heading", { name: "코너킥 장면" })).not.toBeInTheDocument();
     });
 
-    it("preserves the legacy missing-evidence result when diagnostics are absent", () => {
+    it("legacy missing-evidence fallback", () => {
         // 장면 사건 시험용 종류 코너킥 및 상태 관측완료 및 방법 코너킥 및 시작시각 0 자료 준비
         const sceneEvent = {
             kind: "CORNER_KICK",

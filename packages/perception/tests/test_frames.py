@@ -39,7 +39,7 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 # 시험 영상 생성
-def _make_video(path: Path, *, color: str = "red") -> None:
+def _video_file(path: Path, *, color: str = "red") -> None:
     # 시험 명령 실행 결과 생성
     result = subprocess.run(
         [
@@ -82,7 +82,7 @@ def _source_record(path: Path) -> dict:
     }
 
 # 시험 보고서 생성
-def _create_report(source: Path, run_dir: Path) -> tuple[tuple[Detection, ...], ...]:
+def _upstream_report(source: Path, run_dir: Path) -> tuple[tuple[Detection, ...], ...]:
     # 경로와 해시를 갖춘 원본 식별 기록 생성
     source_record = _source_record(source)
     # 변경 전 자료의 빈 누적 공간 생성
@@ -114,15 +114,15 @@ def _create_report(source: Path, run_dir: Path) -> tuple[tuple[Detection, ...], 
                 # 변경 전 자료에 현재 관측 추가
                 original.append(detections)
                 # 보고서 기록기에 현재 관측 추가
-                writer.append(sample, detections, continuity_id=index // 3, inference_seconds=0.01)
+                writer.entry(sample, detections, continuity_id=index // 3, inference_seconds=0.01)
         # 보고서 기록기의 종료 상태 기록
-        writer.finish("COMPLETE", video=reader.as_record(), timings={"totalSeconds": 0.1})
+        writer.completion("COMPLETE", video=reader.record(), timings={"totalSeconds": 0.1})
     # 변경 전 자료의 비교 자료 반환
     return tuple(original)
 
 # 기록된 실행 생성
 @pytest.fixture
-def recorded_run(tmp_path):
+def recorded_report(tmp_path):
     # 기록된 실행의 선택적 의존성 유무 확인
     pytest.importorskip("av")
     # 원본 입력 준비
@@ -130,19 +130,19 @@ def recorded_run(tmp_path):
     # 실행 결과 폴더 준비
     run_dir = tmp_path / "upstream"
     # 디코더 검사용 합성 영상 실행
-    _make_video(source)
+    _video_file(source)
     # 합성 영상에서 만든 검출 보고서 생성
-    detections = _create_report(source, run_dir)
+    detections = _upstream_report(source, run_dir)
     # 원본 입력과 실행 결과 폴더 반환
     return source, run_dir, detections
 
 # 요약 자료 읽음
-def _read_summary(run_dir: Path) -> dict:
+def _summary_data(run_dir: Path) -> dict:
     # 직렬화 문자열에서 읽은 자료 반환
     return json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
 
 # 요약 자료 기록
-def _write_summary(run_dir: Path, summary: dict) -> None:
+def _summary_file(run_dir: Path, summary: dict) -> None:
     # 시험 파일 경로에 시험 문자열 기록
     (run_dir / "summary.json").write_text(
         json.dumps(summary, separators=(",", ":"), allow_nan=False) + "\n",
@@ -150,7 +150,7 @@ def _write_summary(run_dir: Path, summary: dict) -> None:
     )
 
 # 행 자료 읽음
-def _read_rows(run_dir: Path) -> list[dict]:
+def _row_list(run_dir: Path) -> list[dict]:
     # 직렬화 문자열에서 읽은 자료 목록 반환
     return [
         json.loads(line)
@@ -158,7 +158,7 @@ def _read_rows(run_dir: Path) -> list[dict]:
     ]
 
 # 행 자료 기록
-def _write_rows(run_dir: Path, rows: list[dict]) -> None:
+def _row_file(run_dir: Path, rows: list[dict]) -> None:
     # 시험 파일 경로에 시험 문자열 기록
     (run_dir / "frames.jsonl").write_text(
         "".join(json.dumps(row, separators=(",", ":"), allow_nan=False) + "\n" for row in rows),
@@ -166,9 +166,9 @@ def _write_rows(run_dir: Path, rows: list[dict]) -> None:
     )
 
 # 행 기준 요약 조정
-def _adjust_summary_for_rows(run_dir: Path, rows: list[dict]) -> None:
+def _summary_counts(run_dir: Path, rows: list[dict]) -> None:
     # 저장된 실행 요약 읽음
-    summary = _read_summary(run_dir)
+    summary = _summary_data(run_dir)
     # 기록 행 목록의 개수 생성
     summary["counts"]["recordedFrameCount"] = len(rows)
     # 기록 행 목록의 개수 생성
@@ -202,12 +202,12 @@ def _adjust_summary_for_rows(run_dir: Path, rows: list[dict]) -> None:
             {detection["trackId"] for detection in tracked if detection["label"] == label}
         )
     # 변경한 시험 실행 요약 실행
-    _write_summary(run_dir, summary)
+    _summary_file(run_dir, summary)
 
 # 입력 변경 없는 원본 색상 메타데이터와 검출 재현 확인
-def test_replays_original_rgb_metadata_and_detections_without_changing_inputs(recorded_run):
+def test_frame_replay(recorded_report):
     # 원본 입력과 실행 결과 폴더 준비
-    source, run_dir, original_detections = recorded_run
+    source, run_dir, original_detections = recorded_report
     # 파일의 원래 바이트 자료 읽음
     original_source = source.read_bytes()
     # 파일의 원래 바이트 자료 읽음
@@ -215,7 +215,7 @@ def test_replays_original_rgb_metadata_and_detections_without_changing_inputs(re
     # 파일의 원래 바이트 자료 읽음
     original_rows = (run_dir / "frames.jsonl").read_bytes()
     # 저장된 프레임 기록 목록 읽음
-    expected_rows = _read_rows(run_dir)
+    expected_rows = _row_list(run_dir)
 
     # 저장된 검출과 원본 영상을 대조할 읽기 객체의 사용 구간 시작
     with RecordedFrames(source, run_dir) as recorded:
@@ -224,7 +224,7 @@ def test_replays_original_rgb_metadata_and_detections_without_changing_inputs(re
         # 원본과 모델 출처 준비
         provenance = recorded.provenance
         # 저장 계약에 맞춘 직렬화 자료 생성
-        replay = recorded.as_record()
+        replay = recorded.record()
 
     # 영상 프레임 목록의 개수의 기대 자료 일치 확인
     assert len(frames) == len(expected_rows) == 5
@@ -247,7 +247,7 @@ def test_replays_original_rgb_metadata_and_detections_without_changing_inputs(re
     # 재생한 빨간 원본의 빨강 채널이 파랑 채널보다 큰지 확인
     assert frames[0].sample.rgb[0, 0, 0] > frames[0].sample.rgb[0, 0, 2]
     # 원본 입력의 기대 자료 일치 확인
-    assert provenance["source"] == _read_summary(run_dir)["source"]
+    assert provenance["source"] == _summary_data(run_dir)["source"]
     # 요약 파일 해시의 기대 자료 일치 확인
     assert provenance["upstream"]["summarySha256"] == _sha256(run_dir / "summary.json")
     # 프레임 기록 파일 해시의 기대 자료 일치 확인
@@ -270,9 +270,9 @@ def test_replays_original_rgb_metadata_and_detections_without_changing_inputs(re
     assert (run_dir / "frames.jsonl").read_bytes() == original_rows
 
 # 기록된 프레임의 불변성 확인
-def test_recorded_frame_is_frozen(recorded_run):
+def test_frozen_frame(recorded_report):
     # 원본 입력과 실행 결과 폴더 준비
-    source, run_dir, _ = recorded_run
+    source, run_dir, _ = recorded_report
     # 저장된 검출과 원본 영상을 대조할 읽기 객체의 사용 구간 시작
     with RecordedFrames(source, run_dir) as recorded:
         # 조건에 맞는 다음 항목 생성
@@ -283,9 +283,9 @@ def test_recorded_frame_is_frozen(recorded_run):
             frame.record_index = 9
 
 # 이름 변경 후 동일 원본 바이트 재현 확인
-def test_same_source_bytes_can_be_replayed_after_rename(recorded_run):
+def test_renamed_source(recorded_report):
     # 원본 입력과 실행 결과 폴더 준비
-    source, run_dir, _ = recorded_run
+    source, run_dir, _ = recorded_report
     # 파일 이름만 바꾼 시험 경로 생성
     renamed = source.with_name("renamed-source.mkv")
     # 이름을 바꾼 시험 파일 실행
@@ -299,7 +299,7 @@ def test_same_source_bytes_can_be_replayed_after_rename(recorded_run):
     # 영상 프레임 목록의 개수 값이 5인지 확인
     assert len(frames) == 5
     # 파일 경로의 기대 자료 일치 확인
-    assert recorded.as_record()["source"]["path"] == str(renamed.resolve())
+    assert recorded.record()["source"]["path"] == str(renamed.resolve())
     # 파일 경로의 기대 자료 일치 확인
     assert recorded.provenance["source"]["path"] == str(source.resolve())
 
@@ -319,15 +319,15 @@ def test_same_source_bytes_can_be_replayed_after_rename(recorded_run):
         (lambda value: value["video"].update(sampleCount=4), "UPSTREAM_COUNT_MISMATCH"),
     ],
 )
-def test_invalid_summary_contract_is_rejected(recorded_run, change, reason):
+def test_invalid_summary(recorded_report, change, reason):
     # 원본 입력과 실행 결과 폴더 준비
-    source, run_dir, _ = recorded_run
+    source, run_dir, _ = recorded_report
     # 저장된 실행 요약 읽음
-    summary = _read_summary(run_dir)
+    summary = _summary_data(run_dir)
     # 잘못된 요약 계약 거부 대상 동작 실행
     change(summary)
     # 변경한 시험 실행 요약 실행
-    _write_summary(run_dir, summary)
+    _summary_file(run_dir, summary)
 
     # 입력값 오류 발생 기대
     with pytest.raises(ValueError, match=reason):
@@ -337,13 +337,13 @@ def test_invalid_summary_contract_is_rejected(recorded_run, change, reason):
             pass
 
 # 저장 파일명 대신 내용 기준 원본 불일치 거부 확인
-def test_mismatched_source_is_rejected_by_content_not_stored_filename(recorded_run):
+def test_source_mismatch(recorded_report):
     # 실행 결과 폴더 준비
-    _, run_dir, _ = recorded_run
+    _, run_dir, _ = recorded_report
     # 다른 원본 영상 준비
     different_source = run_dir.parent / "different.mkv"
     # 디코더 검사용 합성 영상 실행
-    _make_video(different_source, color="blue")
+    _video_file(different_source, color="blue")
 
     # 파일 해시 불일치 발생 기대
     with pytest.raises(ValueError, match="SOURCE_HASH_MISMATCH"):
@@ -355,9 +355,9 @@ def test_mismatched_source_is_rejected_by_content_not_stored_filename(recorded_r
 # 중복 키와 비유한 직렬화 값 거부 확인
 @pytest.mark.parametrize("target", ["summary", "row"])
 @pytest.mark.parametrize("bad_token", ["duplicate", "nan"])
-def test_duplicate_keys_and_nonfinite_json_are_rejected(recorded_run, target, bad_token):
+def test_invalid_json(recorded_report, target, bad_token):
     # 원본 입력과 실행 결과 폴더 준비
-    source, run_dir, _ = recorded_run
+    source, run_dir, _ = recorded_report
     # 파일 경로 준비
     path = run_dir / ("summary.json" if target == "summary" else "frames.jsonl")
     # 파일에 저장한 문자열 생성
@@ -393,9 +393,9 @@ def test_duplicate_keys_and_nonfinite_json_are_rejected(recorded_run, target, ba
             pass
 
 # 전체 재현 전 미사용 요약 메타데이터의 지수 넘침 거부 확인
-def test_overflow_exponent_in_unused_summary_metadata_is_rejected_before_full_replay(recorded_run):
+def test_summary_overflow(recorded_report):
     # 원본 입력과 실행 결과 폴더 준비
-    source, run_dir, _ = recorded_run
+    source, run_dir, _ = recorded_report
     # 파일 경로 준비
     path = run_dir / "summary.json"
     # 지정 필드만 바꾼 시험 관측 생성
@@ -411,9 +411,9 @@ def test_overflow_exponent_in_unused_summary_metadata_is_rejected_before_full_re
             assert len(tuple(recorded)) == 5
 
 # 엄격한 직렬화 검증의 프레임 행 지수 넘침 거부 확인
-def test_overflow_exponent_in_frame_row_is_rejected_by_strict_json(recorded_run):
+def test_row_overflow(recorded_report):
     # 원본 입력과 실행 결과 폴더 준비
-    source, run_dir, _ = recorded_run
+    source, run_dir, _ = recorded_report
     # 파일 경로 준비
     path = run_dir / "frames.jsonl"
     # 지정 필드만 바꾼 시험 관측 생성
@@ -443,15 +443,15 @@ def test_overflow_exponent_in_frame_row_is_rejected_by_strict_json(recorded_run)
         lambda counts: counts["uniqueTrackIdCountByLabel"].update(**{"sports ball": False}),
     ],
 )
-def test_every_summary_counter_requires_an_exact_nonnegative_integer(recorded_run, mutate):
+def test_summary_integers(recorded_report, mutate):
     # 원본 입력과 실행 결과 폴더 준비
-    source, run_dir, _ = recorded_run
+    source, run_dir, _ = recorded_report
     # 저장된 실행 요약 읽음
-    summary = _read_summary(run_dir)
+    summary = _summary_data(run_dir)
     # 검사할 항목을 바꾼 시험 입력 실행
     mutate(summary["counts"])
     # 변경한 시험 실행 요약 실행
-    _write_summary(run_dir, summary)
+    _summary_file(run_dir, summary)
 
     # 입력값 오류 발생 기대
     with pytest.raises(ValueError, match="UPSTREAM_COUNT_MISMATCH"):
@@ -462,11 +462,11 @@ def test_every_summary_counter_requires_an_exact_nonnegative_integer(recorded_ru
 
 # 잘못된 검출과 행 의미 거부 확인
 @pytest.mark.parametrize("mutation", ["bounds", "duplicate_detection", "actor_role", "source"])
-def test_invalid_detection_or_row_semantics_are_rejected(recorded_run, mutation):
+def test_invalid_row(recorded_report, mutation):
     # 원본 입력과 실행 결과 폴더 준비
-    source, run_dir, _ = recorded_run
+    source, run_dir, _ = recorded_report
     # 저장된 프레임 기록 목록 읽음
-    rows = _read_rows(run_dir)
+    rows = _row_list(run_dir)
     # 잘못된 검출과 행 의미 거부 입력의 비교 결과별 분기
     if mutation == "bounds":
         # 검출 상자 좌표의 선택 항목 준비
@@ -483,7 +483,7 @@ def test_invalid_detection_or_row_semantics_are_rejected(recorded_run, mutation)
         # 원본 무결성 해시 준비
         rows[0]["sourceSha256"] = "f" * 64
     # 변경한 시험 프레임 기록 실행
-    _write_rows(run_dir, rows)
+    _row_file(run_dir, rows)
 
     # 입력값 오류 발생 기대
     with pytest.raises(ValueError, match="UPSTREAM_ROW_INVALID"):
@@ -493,17 +493,17 @@ def test_invalid_detection_or_row_semantics_are_rejected(recorded_run, mutation)
             pass
 
 # 저장 행 누락의 빈 행 조작 방지 확인
-def test_missing_saved_row_is_not_fabricated_as_empty(recorded_run):
+def test_absent_row(recorded_report):
     # 원본 입력과 실행 결과 폴더 준비
-    source, run_dir, _ = recorded_run
+    source, run_dir, _ = recorded_report
     # 저장된 프레임 기록 목록 읽음
-    rows = _read_rows(run_dir)
+    rows = _row_list(run_dir)
     # 대기 목록에서 꺼낸 첫 항목 실행
     rows.pop()
     # 변경한 시험 프레임 기록 실행
-    _write_rows(run_dir, rows)
+    _row_file(run_dir, rows)
     # 변경된 기록과 맞춘 요약 통계 실행
-    _adjust_summary_for_rows(run_dir, rows)
+    _summary_counts(run_dir, rows)
 
     # 저장된 검출과 원본 영상을 대조할 읽기 객체의 사용 구간 시작
     with RecordedFrames(source, run_dir) as recorded:
@@ -513,11 +513,11 @@ def test_missing_saved_row_is_not_fabricated_as_empty(recorded_run):
             tuple(recorded)
 
 # 원본 표본 종료 시 초과 저장 행 실패 확인
-def test_extra_saved_row_fails_when_source_samples_end(recorded_run):
+def test_extra_row(recorded_report):
     # 원본 입력과 실행 결과 폴더 준비
-    source, run_dir, _ = recorded_run
+    source, run_dir, _ = recorded_report
     # 저장된 프레임 기록 목록 읽음
-    rows = _read_rows(run_dir)
+    rows = _row_list(run_dir)
     # 직렬화 문자열에서 읽은 자료 읽음
     extra = json.loads(json.dumps(rows[-1]))
     # 디코딩 프레임 순번 갱신
@@ -529,9 +529,9 @@ def test_extra_saved_row_fails_when_source_samples_end(recorded_run):
     # 기록 행 목록에 현재 관측 추가
     rows.append(extra)
     # 변경한 시험 프레임 기록 실행
-    _write_rows(run_dir, rows)
+    _row_file(run_dir, rows)
     # 변경된 기록과 맞춘 요약 통계 실행
-    _adjust_summary_for_rows(run_dir, rows)
+    _summary_counts(run_dir, rows)
 
     # 저장된 검출과 원본 영상을 대조할 읽기 객체의 사용 구간 시작
     with RecordedFrames(source, run_dir) as recorded:
@@ -541,17 +541,17 @@ def test_extra_saved_row_fails_when_source_samples_end(recorded_run):
             tuple(recorded)
 
 # 반올림 밀리초 일치 시에도 원본 시각 차이 거부 확인
-def test_different_pts_is_rejected_even_when_rounded_milliseconds_match(recorded_run):
+def test_pts_mismatch(recorded_report):
     # 원본 입력과 실행 결과 폴더 준비
-    source, run_dir, _ = recorded_run
+    source, run_dir, _ = recorded_report
     # 저장된 프레임 기록 목록 읽음
-    rows = _read_rows(run_dir)
+    rows = _row_list(run_dir)
     # 원본 표시 시각 갱신
     rows[0]["pts"] += 1
     # 변경 전 원본 시각 준비
     original_timestamp = rows[0]["timestampMs"]
     # 변경한 시험 프레임 기록 실행
-    _write_rows(run_dir, rows)
+    _row_file(run_dir, rows)
 
     # 저장된 검출과 원본 영상을 대조할 읽기 객체의 사용 구간 시작
     with RecordedFrames(source, run_dir) as recorded:
@@ -563,9 +563,9 @@ def test_different_pts_is_rejected_even_when_rounded_milliseconds_match(recorded
     assert rows[0]["timestampMs"] == original_timestamp
 
 # 부분 순회와 본문 예외 시 디코더 닫기 확인
-def test_partial_iteration_and_body_exception_close_decoder(recorded_run, monkeypatch):
+def test_decoder_cleanup(recorded_report, monkeypatch):
     # 원본 입력과 실행 결과 폴더 준비
-    source, run_dir, _ = recorded_run
+    source, run_dir, _ = recorded_report
 
     # 변경 전 영상 읽기 객체 준비
     original_reader = VideoReader
@@ -573,7 +573,7 @@ def test_partial_iteration_and_body_exception_close_decoder(recorded_run, monkey
     closes: list[str] = []
 
     # 실제 외부 실행을 대신할 시험 객체 정의
-    class TrackingReader:
+    class ReaderProxy:
 
         # 초기 상태와 입력 계약 구성
         def __init__(self, *args, **kwargs):
@@ -600,12 +600,12 @@ def test_partial_iteration_and_body_exception_close_decoder(recorded_run, monkey
             return self.wrapped.__exit__(*args)
 
         # 기록 형태 반환
-        def as_record(self):
+        def record(self):
             # 저장 계약에 맞춘 직렬화 자료 반환
-            return self.wrapped.as_record()
+            return self.wrapped.record()
 
     # 원본 표시 시각을 보존할 영상 읽기 객체의 시험 대역 주입
-    monkeypatch.setattr("replay_perception.frames.VideoReader", TrackingReader)
+    monkeypatch.setattr("replay_perception.frames.VideoReader", ReaderProxy)
     # 실행 실패 발생 기대
     with pytest.raises(RuntimeError, match="stop downstream"):
         # 저장된 검출과 원본 영상을 대조할 읽기 객체의 사용 구간 시작
@@ -618,9 +618,9 @@ def test_partial_iteration_and_body_exception_close_decoder(recorded_run, monkey
     assert closes == ["closed"]
 
 # 부분 처리 중 원본·상위 입력 변경의 명시적 실패 확인
-def test_source_and_upstream_changes_during_partial_context_fail_explicitly(recorded_run):
+def test_partial_mutation(recorded_report):
     # 원본 입력과 실행 결과 폴더 준비
-    source, run_dir, _ = recorded_run
+    source, run_dir, _ = recorded_report
     # 입력값 오류 발생 기대
     with pytest.raises(ValueError, match="INPUT_CHANGED_DURING_REPLAY"):
         # 저장된 검출과 원본 영상을 대조할 읽기 객체의 사용 구간 시작
@@ -631,9 +631,9 @@ def test_source_and_upstream_changes_during_partial_context_fail_explicitly(reco
             (run_dir / "frames.jsonl").write_bytes((run_dir / "frames.jsonl").read_bytes() + b"\n")
 
 # 바이트 동일 시에도 원본 파일 상태 변경 거부 확인
-def test_source_stat_change_is_rejected_even_when_bytes_are_unchanged(recorded_run):
+def test_stat_mutation(recorded_report):
     # 원본 입력과 실행 결과 폴더 준비
-    source, run_dir, _ = recorded_run
+    source, run_dir, _ = recorded_report
     # 파일의 크기와 상태 생성
     source_stat = source.stat()
     # 입력값 오류 발생 기대
@@ -644,9 +644,9 @@ def test_source_stat_change_is_rejected_even_when_bytes_are_unchanged(recorded_r
             os.utime(source, ns=(source_stat.st_atime_ns, source_stat.st_mtime_ns + 1_000_000))
 
 # 무제한 직렬화 자료 읽기 전 크기 제한 확인
-def test_size_limits_are_checked_before_unbounded_json_reads(recorded_run):
+def test_size_limit(recorded_report):
     # 원본 입력과 실행 결과 폴더 준비
-    source, run_dir, _ = recorded_run
+    source, run_dir, _ = recorded_report
     # 파일 또는 연결 자원의 사용 구간 시작
     with (run_dir / "summary.json").open("ab") as summary:
         # 무제한 직렬화 자료 읽기 전 크기 제한 대상 동작 실행
@@ -659,11 +659,11 @@ def test_size_limits_are_checked_before_unbounded_json_reads(recorded_run):
             pass
 
 # 개행 없는 정확한 8메비바이트 마지막 행 허용 확인
-def test_jsonl_accepts_an_exact_eight_mib_final_line_without_newline(recorded_run):
+def test_max_line(recorded_report):
     # 원본 입력과 실행 결과 폴더 준비
-    source, run_dir, _ = recorded_run
+    source, run_dir, _ = recorded_report
     # 저장된 프레임 기록 목록 읽음
-    rows = _read_rows(run_dir)
+    rows = _row_list(run_dir)
     # 문자열을 인코딩한 바이트 읽음
     prefix = "".join(json.dumps(row, separators=(",", ":")) + "\n" for row in rows[:-1]).encode()
     # 문자열을 인코딩한 바이트 읽음
@@ -681,11 +681,11 @@ def test_jsonl_accepts_an_exact_eight_mib_final_line_without_newline(recorded_ru
         pass
 
 # 기록 프레임의 비유한 검출 값 유입 방지 확인
-def test_nonfinite_detection_values_cannot_enter_a_recorded_frame(recorded_run):
+def test_nonfinite_score(recorded_report):
     # 원본 입력과 실행 결과 폴더 준비
-    source, run_dir, _ = recorded_run
+    source, run_dir, _ = recorded_report
     # 저장된 프레임 기록 목록 읽음
-    rows = _read_rows(run_dir)
+    rows = _row_list(run_dir)
     # 검출 신뢰 점수 준비
     rows[0]["detections"][0]["score"] = math.inf
     # 파일 경로 준비

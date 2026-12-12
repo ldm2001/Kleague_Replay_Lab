@@ -31,7 +31,7 @@ PEOPLE = (
 )
 
 # 대상 자세 관측 생성
-def pose_for(person):
+def person_pose(person):
     # 좌표 이동량 준비
     shift = person.box[0] - 20
     # 시간별 위치 목록의 시험 항목 구성
@@ -70,7 +70,7 @@ class RoleModel:
         # 입력 변경 효과 준비
         self.effect = effect
         # 마지막 입력 좌표 변환의 값 없음 설정
-        self.last_transform = None
+        self.transform = None
 
     # 모의 예측 반환
     def predict(self, rgb):
@@ -85,7 +85,7 @@ class RoleModel:
             # 모의 예측의 예외 상황 재현
             raise ValueError("TEST_ROLE_FAILED")
         # 마지막 입력 좌표 변환의 시험 항목 구성
-        self.last_transform = {
+        self.transform = {
             # 원본 영상 너비의 시험값 지정
             "sourceWidth": rgb.shape[1],
             # 원본 영상 높이의 시험값 지정
@@ -129,7 +129,7 @@ class PoseModel:
             # 모의 예측의 예외 상황 재현
             raise ValueError("TEST_POSE_FAILED")
         # 목록의 비교 자료 생성
-        values = tuple(pose_for(person) for person in detections)
+        values = tuple(person_pose(person) for person in detections)
         # 모의 예측 결과 반환
         return values[:-1] if self.missing else values
 
@@ -186,19 +186,19 @@ def inputs(tmp_path):
             # 영상 읽기 객체의 항목별 순회
             for frame in reader:
                 # 보고서 기록기에 현재 관측 추가
-                writer.append(frame, PEOPLE, 0, .001)
+                writer.entry(frame, PEOPLE, 0, .001)
         # 보고서 기록기의 종료 상태 기록
-        writer.finish("COMPLETE", video=reader.as_record(), timings={})
+        writer.completion("COMPLETE", video=reader.record(), timings={})
     # 원본 입력과 상위 실행 기록 반환
     return source, upstream, tmp_path / "observed"
 
 # 요약 자료 읽음
-def read_summary(output):
+def summary_data(output):
     # 직렬화 문자열에서 읽은 자료 반환
     return json.loads((output / "summary.json").read_text())
 
 # 실제 디코딩 보고의 원시 검출과 별도 심판 후보 보존 확인
-def test_real_decode_to_derivative_report_keeps_raw_detections_and_separate_referee_candidate(
+def test_derivative_report(
     inputs,
 ):
     # 원본 입력과 상위 실행 기록 준비
@@ -212,7 +212,7 @@ def test_real_decode_to_derivative_report_keeps_raw_detections_and_separate_refe
         source, upstream, output, RoleModel(), PoseModel(), max_previews=3
     )
     # 실행 요약의 기대 자료 일치 확인
-    assert summary == read_summary(output)
+    assert summary == summary_data(output)
     # 처리 상태 값이 처리 완료 상태인지 확인
     assert summary["status"] == "COMPLETE"
     # 규정 입력 채택 상태 값이 규정 입력에 채택하지 않은 상태인지 확인
@@ -259,7 +259,7 @@ def test_real_decode_to_derivative_report_keeps_raw_detections_and_separate_refe
     assert candidates[0]["supportFrameCount"] == 4
 
 # 빈 역할의 반칙 없음 해석과 자세 모델 실행 방지 확인
-def test_empty_roles_are_not_no_foul_and_do_not_run_pose_model(inputs):
+def test_empty_roles(inputs):
     # 원본 입력과 상위 실행 기록 준비
     source, upstream, output = inputs
     # 고정 관절 좌표를 반환할 모의 자세 모델 생성
@@ -280,7 +280,7 @@ def test_empty_roles_are_not_no_foul_and_do_not_run_pose_model(inputs):
     assert result["timings"]["poseInferredPersonCount"] == 0
 
 # 추론 전 기존 출력 거부 확인
-def test_existing_output_is_rejected_before_inference(inputs):
+def test_prior_output(inputs):
     # 원본 입력과 상위 실행 기록 준비
     source, upstream, output = inputs
     # 출력 자료 생성
@@ -301,7 +301,7 @@ def test_existing_output_is_rejected_before_inference(inputs):
     assert marker.read_text() == "preserve"
 
 # 끊어진 출력 심볼릭 링크 추적 방지 확인
-def test_dangling_output_symlink_is_not_followed(inputs):
+def test_orphan_symlink(inputs):
     # 원본 입력과 상위 실행 기록 준비
     source, upstream, output = inputs
     # 대상 경로 준비
@@ -319,7 +319,7 @@ def test_dangling_output_symlink_is_not_followed(inputs):
 
 # 모델 실패의 완료 대신 부분 작업 기록 확인
 @pytest.mark.parametrize("failed_stage", ["role", "pose"])
-def test_model_failure_records_partial_work_not_complete(inputs, failed_stage):
+def test_partial_failure(inputs, failed_stage):
     # 원본 입력과 상위 실행 기록 준비
     source, upstream, output = inputs
     # 고정 역할을 반환할 모의 역할 모델 생성
@@ -342,7 +342,7 @@ def test_model_failure_records_partial_work_not_complete(inputs, failed_stage):
     assert result["replay"]["replayedFrameCount"] == 2
 
 # 자세 배치 실패 시 시도 인원과 유효 출력 분리 확인
-def test_failed_pose_batch_keeps_attempted_people_separate_from_valid_outputs(inputs):
+def test_pose_counts(inputs):
     # 원본 입력과 상위 실행 기록 준비
     source, upstream, output = inputs
     # 단일 프레임의 관측 결과 생성
@@ -355,7 +355,7 @@ def test_failed_pose_batch_keeps_attempted_people_separate_from_valid_outputs(in
     assert result["timings"]["poseInferredPersonCount"] == 2
 
 # 자세 출력 누락의 암묵적 인원 제외 대신 실패 확인
-def test_missing_pose_output_fails_instead_of_silently_omitting_person(inputs):
+def test_absent_pose(inputs):
     # 원본 입력과 상위 실행 기록 준비
     source, upstream, output = inputs
     # 단일 프레임의 관측 결과 생성
@@ -368,12 +368,12 @@ def test_missing_pose_output_fails_instead_of_silently_omitting_person(inputs):
     assert result["counts"]["recordedFrameCount"] == 0
 
 # 모델 실행 중 입력 변경의 완료 요약 방지 확인
-def test_input_change_during_model_execution_prevents_complete_summary(inputs):
+def test_input_mutation(inputs):
     # 원본 입력과 상위 실행 기록 준비
     source, upstream, output = inputs
 
     # 원본 수정 시각 변경
-    def touch_source(call):
+    def source_mutation(call):
         # 관측한 호출의 비교 결과별 분기
         if call == 4:
             # 원본 수정 시각 변경 대상 동작 실행
@@ -381,7 +381,7 @@ def test_input_change_during_model_execution_prevents_complete_summary(inputs):
 
     # 단일 프레임의 관측 결과 생성
     result = observer.observation(
-        source, upstream, output, RoleModel(effect=touch_source), PoseModel()
+        source, upstream, output, RoleModel(effect=source_mutation), PoseModel()
     )
     # 처리 상태 값이 처리 실패 상태인지 확인
     assert result["status"] == "FAILED"
@@ -391,7 +391,7 @@ def test_input_change_during_model_execution_prevents_complete_summary(inputs):
     assert result["counts"]["recordedFrameCount"] == 4
 
 # 모델 실행 전 시간 예산 점검 확인
-def test_runtime_budget_is_checked_before_model_execution(inputs, monkeypatch):
+def test_runtime_budget(inputs, monkeypatch):
     # 원본 입력과 상위 실행 기록 준비
     source, upstream, output = inputs
     # 모델 실행 전 시간 예산 점검 의존성의 시험 대역 주입
@@ -408,7 +408,7 @@ def test_runtime_budget_is_checked_before_model_execution(inputs, monkeypatch):
     assert role.calls == 0
 
 # 표본 예산 소진 시 유효한 기록 앞부분 보존 확인
-def test_sample_budget_keeps_valid_written_prefix(inputs, monkeypatch):
+def test_frame_budget(inputs, monkeypatch):
     # 원본 입력과 상위 실행 기록 준비
     source, upstream, output = inputs
     # 표본 예산 소진 시 유효한 기록 앞부분 보존 의존성의 시험 대역 주입
@@ -423,18 +423,18 @@ def test_sample_budget_keeps_valid_written_prefix(inputs, monkeypatch):
     assert result["counts"]["recordedFrameCount"] == 1
 
 # 진행 보고 실패 시 이미 기록한 프레임 수 보존 확인
-def test_progress_failure_keeps_already_recorded_frame_count(inputs):
+def test_progress_failure(inputs):
     # 원본 입력과 상위 실행 기록 준비
     source, upstream, output = inputs
 
     # 진행 보고 실패 모사
-    def fail_progress(_event):
+    def progress_error(_event):
         # 진행 보고 실패 모사의 예외 상황 재현
         raise ValueError("TEST_PROGRESS_FAILED")
 
     # 단일 프레임의 관측 결과 생성
     result = observer.observation(
-        source, upstream, output, RoleModel(), PoseModel(), progress=fail_progress
+        source, upstream, output, RoleModel(), PoseModel(), progress=progress_error
     )
     # 처리 상태 값이 처리 실패 상태인지 확인
     assert result["status"] == "FAILED"
@@ -444,7 +444,7 @@ def test_progress_failure_keeps_already_recorded_frame_count(inputs):
     assert result["counts"]["recordedFrameCount"] == 1
 
 # 내용과 원본 시각 기준 이름 변경 원본 허용 확인
-def test_renamed_original_is_accepted_using_content_and_pts(inputs):
+def test_renamed_source(inputs):
     # 원본 입력과 상위 실행 기록 준비
     source, upstream, output = inputs
     # 파일 이름만 바꾼 시험 경로 생성

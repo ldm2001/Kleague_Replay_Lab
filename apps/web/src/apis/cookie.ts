@@ -2,7 +2,7 @@
 const NAME = "replay_session";
 
 // 퍼센트 인코딩 해석으로 손상된 값은 없음 반환
-const decode = (value: string): string | null => {
+const plain = (value: string): string | null => {
     // 잘못된 인코딩의 예외를 없는 값으로 바꾸는 경계 설정
     try {
         // 해석한 원문 반환
@@ -24,7 +24,7 @@ export const token = (request: Request): string | null => {
         // 쿠키 이름과 값 분리
         const [name, ...parts] = item.trim().split("=");
         // 이름이 같고 인코딩이 온전한 값만 세션 토큰으로 사용
-        const value = name === NAME ? decode(parts.join("=")) : null;
+        const value = name === NAME ? plain(parts.join("=")) : null;
         // 해석한 세션 토큰 반환
         if (value !== null) return value;
     }

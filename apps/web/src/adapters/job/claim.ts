@@ -1,7 +1,15 @@
 // 저장소 질의와 자료 구조 정의 기능 가져옴
 import { sql, type SQL } from "drizzle-orm";
 // 작업 선점 명령과 임대 계약 가져옴
-import type { JobClaimCommand, JobLease, JobType } from "@replay/application";
+import type {
+    AnalysisCandidate,
+    AnalysisEvidence,
+    AnalysisShot,
+    EnrichmentContext,
+    JobClaimCommand,
+    JobLease,
+    JobType
+} from "@replay/application";
 // 조회 시점과 보존 규칙이 정한 행 가시성 조건 가져옴
 import { liveJob } from "../visibility";
 // 저장소 연결 계약 가져옴
@@ -70,7 +78,7 @@ const termination = (
           state_version = analysis.state_version + 1
       from failed
       where analysis.id = failed.analysis_id and failed.job_type = 'ANALYZE_VIDEO'
-        and analysis.status not in ('COMPLETED', 'FAILED')
+        and analysis.status not in ('CANDIDATES_READY', 'COMPLETED', 'FAILED')
       returning analysis.id
     )
     insert into processing_job_events (job_id, job_revision, attempt, event_type, stage, progress_percent, message, created_at)
@@ -78,7 +86,7 @@ const termination = (
 `;
 
 // 회복할 수 없는 작업을 먼저 닫은 뒤 보존 규칙 안의 처리할 작업 선점과 해시로 받은 임대 저장
-export async function claim(
+export async function jobLease(
     client: DatabaseHandle,
     command: JobClaimCommand
 ): Promise<JobLease | null> {
@@ -133,6 +141,7 @@ export async function claim(
             lease_until = ${command.leaseUntil},
             stage = case
               when job.job_type = 'VALIDATE_VIDEO' then 'VALIDATING'::job_stage
+              when job.job_type = 'ENRICH_PERCEPTION' then 'EXTRACTING_FACTS'::job_stage
               else 'SEGMENTING'::job_stage
             end,
             progress_percent = 0,
@@ -188,13 +197,127 @@ export async function claim(
           ${selectedRow.stage}::job_stage, ${selectedRow.progress_percent}, ${command.now}
         )
       `);
-        // 선점 행 반환
-        return selected;
+        // 2단계 보강 작업이면 1단계 샷·후보·증거 문맥을 함께 조회해 재디코딩 생략 지원
+        let enrichmentContext: EnrichmentContext | null = null;
+        if (selectedRow.job_type === "ENRICH_PERCEPTION" && selectedRow.analysis_id) {
+            const phase1Rows = await transaction.execute(sql`
+              select id from processing_jobs
+              where analysis_id = ${selectedRow.analysis_id}
+                and job_type = 'ANALYZE_VIDEO'
+                and status = 'SUCCEEDED'
+              order by updated_at desc, id desc
+              limit 1
+            `);
+            const [phase1Job] = phase1Rows as unknown as Array<{ id: string }>;
+            if (phase1Job) {
+                const shotRows = await transaction.execute(sql`
+                  select shot_index, start_ms, end_ms, playback_speed::text as playback_speed,
+                         is_replay, camera_angle_label
+                  from shots
+                  where analysis_id = ${selectedRow.analysis_id}
+                  order by shot_index
+                `);
+                const candidateRows = await transaction.execute(sql`
+                  select candidate_index, review_scenario::text as category, start_ms, end_ms,
+                         anchor_ms, detection_confidence, camera_sufficiency::text as camera_sufficiency,
+                         reasons, shot_indices, observation, tracking, scene_event, broadcast_cue
+                  from incident_candidates
+                  where analysis_id = ${selectedRow.analysis_id}
+                  order by candidate_index
+                `);
+                const evidenceRows = await transaction.execute(sql`
+                  select candidate.candidate_index, asset.kind::text as kind, asset.object_key,
+                         encode(asset.content_sha256, 'hex') as content_sha256,
+                         asset.start_ms, asset.end_ms, asset.width, asset.height
+                  from evidence_assets as asset
+                  join incident_candidates as candidate on candidate.id = asset.incident_candidate_id
+                  where asset.analysis_id = ${selectedRow.analysis_id}
+                    and asset.object_deleted_at is null
+                  order by candidate.candidate_index, asset.kind, asset.id
+                `);
+                const shots: AnalysisShot[] = (
+                    shotRows as unknown as Array<{
+                        shot_index: number;
+                        start_ms: number;
+                        end_ms: number;
+                        playback_speed: AnalysisShot["playbackSpeed"];
+                        is_replay: boolean | null;
+                        camera_angle_label: string | null;
+                    }>
+                ).map((item) => ({
+                    index: item.shot_index,
+                    startMs: item.start_ms,
+                    endMs: item.end_ms,
+                    playbackSpeed: item.playback_speed,
+                    isReplay: item.is_replay,
+                    cameraAngle: item.camera_angle_label
+                }));
+                const candidates: AnalysisCandidate[] = (
+                    candidateRows as unknown as Array<{
+                        candidate_index: number;
+                        category: AnalysisCandidate["category"];
+                        start_ms: number;
+                        end_ms: number;
+                        anchor_ms: number;
+                        detection_confidence: number;
+                        camera_sufficiency: AnalysisCandidate["cameraSufficiency"];
+                        reasons: string[];
+                        shot_indices: number[];
+                        observation: AnalysisCandidate["observation"];
+                        tracking: AnalysisCandidate["tracking"];
+                        scene_event: AnalysisCandidate["sceneEvent"];
+                        broadcast_cue: AnalysisCandidate["broadcastCue"];
+                    }>
+                ).map((item) => ({
+                    index: item.candidate_index,
+                    category: item.category,
+                    startMs: item.start_ms,
+                    endMs: item.end_ms,
+                    anchorMs: item.anchor_ms,
+                    confidence: Number(item.detection_confidence),
+                    cameraSufficiency: item.camera_sufficiency,
+                    reasons: Array.isArray(item.reasons) ? item.reasons : [],
+                    shotIndices: Array.isArray(item.shot_indices) ? item.shot_indices : [],
+                    observation: item.observation ?? null,
+                    tracking: item.tracking ?? null,
+                    sceneEvent: item.scene_event ?? null,
+                    broadcastCue: item.broadcast_cue ?? null
+                }));
+                const evidence: AnalysisEvidence[] = (
+                    evidenceRows as unknown as Array<{
+                        candidate_index: number;
+                        kind: AnalysisEvidence["kind"];
+                        object_key: string;
+                        content_sha256: string;
+                        start_ms: number;
+                        end_ms: number;
+                        width: number | null;
+                        height: number | null;
+                    }>
+                ).map((item) => ({
+                    candidateIndex: item.candidate_index,
+                    kind: item.kind,
+                    objectKey: item.object_key,
+                    contentSha256: item.content_sha256,
+                    startMs: item.start_ms,
+                    endMs: item.end_ms,
+                    width: item.width,
+                    height: item.height
+                }));
+                enrichmentContext = {
+                    phase1JobId: phase1Job.id,
+                    shots,
+                    candidates,
+                    evidence
+                };
+            }
+        }
+        // 선점 행과 선택 보강 문맥 반환
+        return { row: selectedRow, enrichmentContext };
     });
-    // 선점 행 선택
-    const [row] = rows as unknown as JobRow[];
     // 대기 작업 없음
-    if (!row) return null;
+    if (!rows || !("row" in rows)) return null;
+    const { row, enrichmentContext } = rows;
 
     // 선점 결과 반환
     return {
@@ -219,6 +342,7 @@ export async function claim(
         // 업로드된 원본 영상 기록의 식별자
         videoAssetId: row.video_asset_id,
         // 객체 저장소에서 파일을 찾는 경로
-        objectKey: row.object_key
+        objectKey: row.object_key,
+        ...(enrichmentContext ? { enrichmentContext } : {})
     };
 }

@@ -16,11 +16,11 @@ export type UploadApiDependencies = Readonly<{
     // 새 익명 세션 권한 발급 기능
     issue: () => Promise<SessionGrant>;
     // 접근 토큰에서 세션 기록을 찾는 기능
-    resolve: (token: string) => Promise<SessionRecord | null>;
+    lookup: (token: string) => Promise<SessionRecord | null>;
     // 영상 업로드 허가 처리
     upload: (input: UploadInput) => Promise<UploadResult>;
     // 업로드 완료와 후속 영상 검증 연결
-    complete: (input: CompletionInput) => Promise<CompletionResult>;
+    completion: (input: CompletionInput) => Promise<CompletionResult>;
     // 세션 쿠키 보존 시간을 정하는 익명 세션 정책
     session: SessionPolicy;
 }>;
@@ -133,7 +133,7 @@ export const upload = async (
     }
 
     // 기존 세션 조회
-    let record = await dependencies.resolve(token(request) ?? "");
+    let record = await dependencies.lookup(token(request) ?? "");
     // 새 세션 기본값
     let issued: SessionGrant | null = null;
     // 세션 존재 확인
@@ -162,7 +162,7 @@ export const completion = async (
     dependencies: UploadApiDependencies,
 ): Promise<Response> => {
     // 세션 쿠키 확인
-    const record = await dependencies.resolve(token(request) ?? "");
+    const record = await dependencies.lookup(token(request) ?? "");
     // 세션 권한 확인
     if (!record) {
         // 인증 실패 응답
@@ -171,7 +171,7 @@ export const completion = async (
 
     // 완료 요청에 세션 식별자 연결
     // 완료 유스케이스 호출
-    const result = await dependencies.complete({
+    const result = await dependencies.completion({
         // 업로드 소유자를 구별하는 익명 세션 식별자
         anonymousSessionId: record.sessionId,
         // 업로드 허가 기록의 식별자

@@ -19,7 +19,7 @@ const clock: Clock = { now: () => NOW };
 const policy: SessionPolicy = { ttlMs: 24 * 60 * 60 * 1000 };
 
 // 세션 저장소 모형
-class SessionStoreFake implements SessionStore {
+class SessionFake implements SessionStore {
     readonly issued: Array<Parameters<SessionStore["issue"]>[0]> = [];
     readonly lookups: Array<Parameters<SessionStore["lookup"]>[0]> = [];
     issuedResult = { sessionId: SESSION_ID };
@@ -55,9 +55,9 @@ class HashFake implements Hasher {
 }
 
 describe("session", () => {
-    it("issues a session with a bounded expiry and stores only the token hash", async () => {
+    it("bounded expiry token hash session", async () => {
         // 세션 발급 실행
-        const repository = new SessionStoreFake();
+        const repository = new SessionFake();
         // 해시계산기 시험용 해시 모의 준비
         const hasher = new HashFake();
         // 고정 토큰을 돌려주는 비밀 토큰 모의 준비
@@ -80,9 +80,9 @@ describe("session", () => {
 });
 
 describe("record", () => {
-    it("hashes a non-empty token and resolves its active session", async () => {
+    it("active session token hash lookup", async () => {
         // 세션 토큰 조회 실행
-        const repository = new SessionStoreFake();
+        const repository = new SessionFake();
         // 해시계산기 시험용 해시 모의 준비
         const hasher = new HashFake();
 
@@ -100,9 +100,9 @@ describe("record", () => {
         }]);
     });
 
-    it("does not call external ports for an empty token", async () => {
+    it("empty token early exit", async () => {
         // 빈 토큰 조회 실행
-        const repository = new SessionStoreFake();
+        const repository = new SessionFake();
         // 해시계산기 시험용 해시 모의 준비
         const hasher = new HashFake();
 

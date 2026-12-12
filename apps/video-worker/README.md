@@ -169,18 +169,23 @@ npm run dev:worker:validate
 npm run dev:worker:analyze
 ```
 
+```bash
+npm run dev:worker:enrich
+```
+
 검증 명령은 `VALIDATE_VIDEO`만 선점하고 메타데이터 probe만 실행하며 운영 관측 모델을 적재하지 않는다
-분석 명령은 `ANALYZE_VIDEO`만 선점한다. 단일 영상 분석 자체의 속도를 높이는 변경은 아니다
+분석 명령은 `ANALYZE_VIDEO`를 선점하며 1단계 빠른 시각 단서·추적·증거(`video-cues-fast-v1`)를 먼저 공개하고 2단계 보강 작업(`ENRICH_PERCEPTION`)을 큐에 등록한다
+보강 명령은 `ENRICH_PERCEPTION`을 선점해 1단계 결과를 재사용하면서 승인 모델과 음향 관측(`video-local-observers-av-v1`)을 완료한다
 선점 API의 단일 `jobType`과 기존 Lease·heartbeat·결과 제출 계약은 그대로 사용한다
 
-두 명령은 공통 `WORKER_ID`·`WORKER_TEMP_DIR`·`WORKER_JOB_TYPE`을 상속하지 않는다
-기본 ID는 각각 `video-worker-validate-1`과 `video-worker-analyze-1`이다
-기본 임시 경로는 운영체제 임시 폴더 아래 `replay-lab-worker-validate`와 `replay-lab-worker-analyze`다
-운영자는 `WORKER_VALIDATE_ID`·`WORKER_VALIDATE_TEMP_DIR`와 `WORKER_ANALYZE_ID`·`WORKER_ANALYZE_TEMP_DIR`로 각 역할을 재정의할 수 있다
+세 명령은 공통 `WORKER_ID`·`WORKER_TEMP_DIR`·`WORKER_JOB_TYPE`을 상속하지 않는다
+기본 ID는 각각 `video-worker-validate-1`, `video-worker-analyze-1`, `video-worker-enrich-1`이다
+기본 임시 경로는 운영체제 임시 폴더 아래 `replay-lab-worker-validate`, `replay-lab-worker-analyze`, `replay-lab-worker-enrich`다
+운영자는 `WORKER_VALIDATE_*`, `WORKER_ANALYZE_*`, `WORKER_ENRICH_*`로 각 역할을 재정의할 수 있다
 여러 인스턴스를 실행할 때도 서로 다른 ID와 경로를 지정해야 한다
 
-기존 `dev:worker`는 호환 경로로 유지한다. `WORKER_JOB_TYPE`이 없으면 검증과 분석을 순서대로 선점한다
-직접 지정할 경우 주변 공백을 제외한 `VALIDATE_VIDEO` 또는 `ANALYZE_VIDEO` 한 값만 허용한다
+기존 `dev:worker`는 호환 경로로 유지한다. `WORKER_JOB_TYPE`이 없으면 검증·분석·보강을 순서대로 선점한다
+직접 지정할 경우 주변 공백을 제외한 `VALIDATE_VIDEO`, `ANALYZE_VIDEO`, `ENRICH_PERCEPTION` 중 한 값만 허용한다
 빈 값·삭제 작업·알 수 없는 값·쉼표 목록은 통신과 반복 시작 전에 거부한다
 혼합 Worker를 교체할 때는 활성 작업을 먼저 완료시킨 뒤 종료하고 두 역할을 모두 실행한다
 어느 역할이 빠지면 해당 종류의 대기 작업과 만료 임대 정리도 그 역할의 선점이 재개될 때까지 처리되지 않는다
@@ -191,7 +196,7 @@ npm run dev:worker:analyze
 `WORKER_PERCEPTION_DEVICE=cpu`가 기본이며 Apple Silicon 개발 환경은 `mps`를 사용할 수 있다
 이는 운영자 실행 환경이며 사용자 화면에 모델·임계값·사실 입력을 추가하지 않는다
 
-내부 JSON 요청에는 `x-worker-protocol: video-observations-v6`를 보낸다
+내부 JSON 요청에는 `x-worker-protocol: video-observations-v7`를 보낸다
 웹 서버는 인증 후 선점과 진행 및 결과와 증거 권한 요청과 내부 사건 조회의 버전을 검사한다
 버전이 없거나 다르면 본문 처리와 작업 선점 전에 HTTP 409로 거부한다
 웹과 Worker를 함께 갱신하고 이전 Worker는 활성 작업을 마친 뒤 종료한다
@@ -251,8 +256,11 @@ npm run dev:web
 # 영상 검증 Worker
 npm run dev:worker:validate
 
-# 영상 분석 Worker
+# 영상 분석 Worker (1단계 빠른 단서·증거)
 npm run dev:worker:analyze
+
+# 영상 보강 Worker (2단계 모델·음향 관측)
+npm run dev:worker:enrich
 ```
 
 컨테이너가 없거나 compose를 바꾼 뒤에는 `start` 대신 `npm run dev:infra`로 컨테이너를 다시 만든다

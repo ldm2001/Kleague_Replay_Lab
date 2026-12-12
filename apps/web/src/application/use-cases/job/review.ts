@@ -3,9 +3,9 @@ import { automaticReview } from "../evaluation/automatic";
 // 결과 입력 계약 가져옴
 import type { ResultInput } from "./result";
 // 분석 전송 자료 계약 가져옴
-import type { AnalysisPayload } from "../../ports/repositories/job-store";
+import type { AnalysisPayload } from "../../ports/repositories/job";
 // 실제 파일 검증 문맥과 해시 기능 가져옴
-import { bytesHex, type Context, type objects } from "./objects";
+import { bytesHex, reusableAsset, type Context, type objects } from "./objects";
 
 // 검증을 마친 파일 묶음 계약 정의
 type Verified = Extract<Awaited<ReturnType<typeof objects>>, { kind: "VERIFIED" }>;
@@ -70,6 +70,15 @@ export const review = (
                 const item = evidence[reference.evidenceIndex]!;
                 // 현재 분석과 작업 판본 및 내용 해시를 묶은 증거 경로 생성
                 const prefix = `evidence/${preflight.analysisId}/${input.jobId.toLowerCase()}/${input.jobRevision}/${item.contentSha256}/`;
+                const currentImmutable =
+                    item.objectKey.startsWith(prefix) &&
+                    /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(item.objectKey.slice(prefix.length));
+                // 2단계가 재사용한 1단계 증거도 동일 해시 불변 경로인지 확인
+                const phase1Immutable =
+                    reusableAsset(item, preflight) &&
+                    new RegExp(
+                        `^evidence/${preflight.analysisId}/${preflight.phase1JobId!.toLowerCase()}/[1-9][0-9]*/${item.contentSha256}/[A-Za-z0-9][A-Za-z0-9._-]*$`
+                    ).test(item.objectKey);
                 // 서버 확인 해시와 덮어쓰기 방지 경로 여부를 포함한 증거 반환
                 return {
                     // 제출 목록에서 증거를 찾는 순번
@@ -85,11 +94,7 @@ export const review = (
                     // 파일 내용의 동일성을 대조하는 해시
                     contentSha256: reference.verifiedContentSha256,
                     // 내용 해시 기반 경로로 덮어쓰기를 막았는지 여부
-                    immutable:
-                        item.objectKey.startsWith(prefix) &&
-                        /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(
-                            item.objectKey.slice(prefix.length)
-                        )
+                    immutable: currentImmutable || phase1Immutable
                 };
             })
     });

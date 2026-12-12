@@ -12,7 +12,7 @@ import {
     type PrivateIncidentBatch,
     type PrivateIncidentRow
 } from "@replay/shared-types";
-import type { AnalysisEvidence } from "../../ports/repositories/job-store";
+import type { AnalysisEvidence } from "../../ports/repositories/job";
 import { incidentEvaluation } from "./admission";
 import { observationDigest } from "./batch";
 

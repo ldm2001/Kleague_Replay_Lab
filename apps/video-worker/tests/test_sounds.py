@@ -5,7 +5,7 @@ import pytest
 from replay_video.domain.models import Candidate, Evidence
 from replay_video.infrastructure.audio import AudioCue, AudioScan, AudioScanStatus, audioCues
 from replay_video.infrastructure.sounds import association, observations
-from test_audio import run_ffmpeg
+from test_audio import ffmpegTool
 
 # 탐색 모형
 def scan(status=AudioScanStatus.COMPLETE):
@@ -24,7 +24,7 @@ def scan(status=AudioScanStatus.COMPLETE):
     )
 
 # 원본 결합 음향의 시각 차이 중복 적용 방지 확인
-def test_source_bound_audio_keeps_original_offset_without_applying_it_twice(tmp_path):
+def test_audio_offset(tmp_path):
     # 입력 영상을 시험용 기준 경로에서 구성
     source = tmp_path / "source.mp4"
     # 입력 영상에 시험 내용을 기록
@@ -53,14 +53,14 @@ def test_source_bound_audio_keeps_original_offset_without_applying_it_twice(tmp_
     assert audio["associations"] == []
 
 # 음향 탐색 중 원본 변경 시 시각 연결 차단 확인
-def test_audio_scan_source_mutation_cannot_be_linked_to_visual_scan(tmp_path):
+def test_source_mutation(tmp_path):
     # 입력 영상을 시험용 기준 경로에서 구성
     source = tmp_path / "source.mp4"
     # 입력 영상에 시험 내용을 기록
     source.write_bytes(b"source")
 
     # 원본 변경 모형
-    def changed(*args, **kwargs):
+    def sourceMutation(*args, **kwargs):
         # 입력 영상에 시험 내용을 기록
         source.write_bytes(b"different")
         # 원본 변경 이후의 고정 음향 탐색 결과 반환
@@ -68,10 +68,10 @@ def test_audio_scan_source_mutation_cannot_be_linked_to_visual_scan(tmp_path):
     # 음향 탐색 중 원본 변경 시 시각 연결 차단을 위한 예상 예외 확인
     with pytest.raises(ValueError, match="AUDIO_SOURCE_CHANGED"):
         # 영상 원본 지문과 결합한 음향 관측 정보 생성
-        observations(source, duration_ms=10000, scan=changed)
+        observations(source, duration_ms=10000, scan=sourceMutation)
 
 # 완전 무음과 음향 부재 구분 확인
-def test_complete_silence_and_missing_audio_remain_different(tmp_path):
+def test_silence_absence(tmp_path):
     # 입력 영상을 시험용 기준 경로에서 구성
     source = tmp_path / "source.mp4"
     # 입력 영상에 시험 내용을 기록
@@ -96,7 +96,7 @@ def test_complete_silence_and_missing_audio_remain_different(tmp_path):
     assert missing["timeline"]["scannedEndMs"] is None
 
 # 진단 기록 전 원시 음향 탐색 보존 확인
-def test_audio_raw_scan_is_not_truncated_before_diagnostic_writer(tmp_path):
+def test_raw_scan(tmp_path):
     # 입력 영상을 시험용 기준 경로에서 구성
     source = tmp_path / "source.mp4"
     # 입력 영상에 시험 내용을 기록
@@ -115,7 +115,7 @@ def test_audio_raw_scan_is_not_truncated_before_diagnostic_writer(tmp_path):
     assert result["truncated"] is False
 
 # 동일 후보를 덮는 클립과 시간만으로 연결 확인
-def test_association_is_pure_temporal_and_requires_same_candidate_covering_clip(tmp_path):
+def test_temporal_association(tmp_path):
     # 입력 영상을 시험용 기준 경로에서 구성
     source = tmp_path / "source.mp4"
     # 입력 영상에 시험 내용을 기록
@@ -152,23 +152,23 @@ def test_association_is_pure_temporal_and_requires_same_candidate_covering_clip(
         assert association(audio, candidates, without_audio)["associations"] == []
 
 # 음향 취소의 디코딩 실패 변환 금지 확인
-def test_audio_cancellation_is_not_rewritten_as_decode_failure(tmp_path):
+def test_audio_cancellation(tmp_path):
     # 입력 영상을 시험용 기준 경로에서 구성
     source = tmp_path / "source.mp4"
     # 입력 영상에 시험 내용을 기록
     source.write_bytes(b"source")
 
     # 작업 취소
-    def cancel():
+    def leaseLoss():
         # 작업 취소 경로를 재현하는 예외 발생
         raise RuntimeError("lease-lost")
     # 음향 취소의 디코딩 실패 변환 금지을 위한 예상 예외 확인
     with pytest.raises(RuntimeError, match="lease-lost"):
         # 원본 시간축으로 음향 단서 탐색
-        audioCues(source, duration_ms=1000, check_cancelled=cancel)
+        audioCues(source, duration_ms=1000, check_cancelled=leaseLoss)
 
 # 연결 상한과 입력 불변성 확인
-def test_association_caps_and_input_immutability(tmp_path):
+def test_association_caps(tmp_path):
     # 입력 영상을 시험용 기준 경로에서 구성
     source = tmp_path / "source.mp4"
     # 입력 영상에 시험 내용을 기록
@@ -215,11 +215,11 @@ def test_association_caps_and_input_immutability(tmp_path):
     assert "AUDIO_ASSOCIATION_LIMIT" not in audio["reasons"]
 
 # 원시 음향 디코딩 중 취소 시 디코더 종료 확인
-def test_cancellation_during_pcm_decode_terminates_decoder(tmp_path, monkeypatch):
+def test_pcm_cancellation(tmp_path, monkeypatch):
     # 입력 영상을 시험용 기준 경로에서 구성
     source = tmp_path / "source.mkv"
     # 외부 미디어 도구로 합성 시험 파일 생성
-    run_ffmpeg(
+    ffmpegTool(
         "-f",
         "lavfi",
         "-i",
@@ -240,7 +240,7 @@ def test_cancellation_during_pcm_decode_terminates_decoder(tmp_path, monkeypatch
     processes = []
 
     # 기록 모형
-    def recording(*args, **kwargs):
+    def popenSpy(*args, **kwargs):
         # 실제 디코더 프로세스를 생성하여 종료 여부 추적
         process = spawn(*args, **kwargs)
         # 생성한 디코더 프로세스 목록에 이번 항목 추가
@@ -248,12 +248,12 @@ def test_cancellation_during_pcm_decode_terminates_decoder(tmp_path, monkeypatch
         # 디코더 프로세스를 호출자에게 반환
         return process
     # 디코더 실행을 유지하면서 프로세스 이력만 수집하는 대역 연결
-    monkeypatch.setattr("replay_video.infrastructure.audio.subprocess.Popen", recording)
+    monkeypatch.setattr("replay_video.infrastructure.audio.subprocess.Popen", popenSpy)
     # 취소 확인 횟수를 시험 조건에 맞춰 고정
     checks = 0
 
     # 작업 취소
-    def cancel():
+    def leaseLoss():
         # 바깥 시험의 취소 확인 횟수를 갱신하도록 연결
         nonlocal checks
         # 취소 확인 횟수에 이번 실행분 누적
@@ -265,16 +265,16 @@ def test_cancellation_during_pcm_decode_terminates_decoder(tmp_path, monkeypatch
     # 원시 음향 디코딩 중 취소 시 디코더 종료을 위한 예상 예외 확인
     with pytest.raises(RuntimeError, match="lease-lost-during-read"):
         # 원본 시간축으로 음향 단서 탐색
-        audioCues(source, duration_ms=3000, check_cancelled=cancel)
+        audioCues(source, duration_ms=3000, check_cancelled=leaseLoss)
     # 취소 뒤 생성한 모든 디코더 프로세스가 종료됐는지 확인
     assert processes and all(process.poll() is not None for process in processes)
 
 # 손상 음향 패킷의 탐색 완료 오인 방지 확인
-def test_damaged_audio_packets_cannot_be_reported_as_complete_scan(tmp_path):
+def test_corrupt_packets(tmp_path):
     # 입력 영상 · 손상시킨 시험 영상을 비교에 사용할 고정 시험 자료로 구성
     source, damaged = tmp_path / "source.mkv", tmp_path / "damaged.mkv"
     # 외부 미디어 도구로 합성 시험 파일 생성
-    run_ffmpeg(
+    ffmpegTool(
         "-f",
         "lavfi",
         "-i",
@@ -290,7 +290,7 @@ def test_damaged_audio_packets_cannot_be_reported_as_complete_scan(tmp_path):
         str(source),
     )
     # 외부 미디어 도구로 합성 시험 파일 생성
-    run_ffmpeg(
+    ffmpegTool(
         "-i",
         str(source),
         "-map",

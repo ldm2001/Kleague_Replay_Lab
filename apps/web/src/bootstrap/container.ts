@@ -54,11 +54,11 @@ export const container = (): UploadApiDependencies => {
         // 새 익명 세션 권한 발급 기능
         issue,
         // 접근 토큰에서 세션 기록을 찾는 기능
-        resolve: sessionRecord,
+        lookup: sessionRecord,
         // 영상 업로드 허가 처리
         upload: uploadCase,
         // 업로드 완료와 후속 영상 검증 연결
-        complete: completionCase,
+        completion: completionCase,
         // 세션 발급과 같은 유효 기간을 쿠키 보존 시간으로 쓰는 세션 정책
         session: sessionPolicy,
     };

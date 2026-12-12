@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { hash, secret } from "@replay/adapters";
 
 describe("secret", () => {
-    it("issues distinct url safe tokens from 32 random bytes", () => {
+    it("distinct 32-byte url-safe tokens", () => {
         // 비밀 토큰 어댑터 생성
         const source = secret();
         // 비밀 토큰 100개 발급
@@ -21,7 +21,7 @@ describe("secret", () => {
 });
 
 describe("hash", () => {
-    it("hashes the utf8 bytes of a token with sha256", async () => {
+    it("utf8 token sha256 digest", async () => {
         // 한글을 포함한 시험 토큰 준비
         const token = "세션-token";
 

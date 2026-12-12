@@ -31,7 +31,7 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 # 참조 파일이 허용된 출력 디렉터리 안에 있는지 확인
-def inside(root, path):
+def boundPath(root, path):
     # 상대 참조와 심볼릭 링크를 실제 경로로 해석
     resolved = (root / path).resolve()
     # 실제 파일이 허용된 출력 경계 내부에 있는지 확인
@@ -51,7 +51,7 @@ def enrichment(root, artifact, source_sha256, shots, evidence, check_cancelled=N
     # 모든 근거 참조의 기준 출력 경로 정규화
     root = Path(root).resolve()
     # 확장할 원시 관측 파일의 출력 경계 확인
-    path = inside(root, artifact["path"])
+    path = boundPath(root, artifact["path"])
     # 압축 형식과 실제 크기 및 해시가 산출물 참조와 일치하는지 확인
     if (
         artifact.get("contentType") != "application/gzip"
@@ -69,14 +69,14 @@ def enrichment(root, artifact, source_sha256, shots, evidence, check_cancelled=N
         raise FileExistsError(target)
     # 측정과 연결할 검증된 프레임·클립 목록 생성
     media = []
+    # 디스크 재검증이 필요한 로컬 신규 미디어 목록 생성
+    local_media = []
     # 보고서 증거 번호를 유지하면서 각 파일 검증
     for index, item in enumerate(evidence):
         # 대량 파일 처리 중 취소 검사 함수 존재 여부 확인
         if check_cancelled:
             # 취소된 작업의 근거 확장 처리 중단
             check_cancelled()
-        # 증거 미디어의 실제 파일 위치와 출력 경계 확인
-        media_path = inside(root, item.path)
         # 지원하는 증거 종류와 원본 시간 범위 확인
         if item.kind not in ("FRAME", "CLIP") or not 0 <= item.start_ms <= item.end_ms:
             # 잘못된 종류 또는 시간 범위의 미디어 근거 거부
@@ -86,18 +86,47 @@ def enrichment(root, artifact, source_sha256, shots, evidence, check_cancelled=N
             item.timestamp_ms, item.start_ms, item.end_ms
         ):
             raise ValueError("OBSERVATION_MEDIA_INVALID")
+        # 2단계 보강에서 1단계 불변 저장 자산을 재사용하는 항목 처리
+        reused_key = getattr(item, "object_key", None)
+        reused_sha = getattr(item, "content_sha256", None)
+        if reused_key is not None or reused_sha is not None:
+            if (
+                not isinstance(reused_key, str)
+                or not reused_key
+                or not isinstance(reused_sha, str)
+                or len(reused_sha) != 64
+                or any(char not in "0123456789abcdef" for char in reused_sha)
+            ):
+                raise ValueError("OBSERVATION_MEDIA_INVALID")
+            reused_name = Path(reused_key).name
+            if not reused_name or reused_name in {".", ".."} or "/" in reused_name or "\\" in reused_name:
+                raise ValueError("OBSERVATION_MEDIA_INVALID")
+            media.append(
+                {
+                    "evidenceIndex": index,
+                    "kind": item.kind,
+                    "path": f"evidence/{reused_name}",
+                    "timestampMs": item.timestamp_ms,
+                    "startMs": item.start_ms,
+                    "endMs": item.end_ms,
+                    "contentSha256": reused_sha,
+                }
+            )
+            continue
+        # 증거 미디어의 실제 파일 위치와 출력 경계 확인
+        media_path = boundPath(root, item.path)
         # 증거의 시간 범위와 파일 내용 해시를 검증 목록에 보존
-        media.append(
-            {
-                "evidenceIndex": index,
-                "kind": item.kind,
-                "path": media_path.relative_to(root).as_posix(),
-                "timestampMs": item.timestamp_ms,
-                "startMs": item.start_ms,
-                "endMs": item.end_ms,
-                "contentSha256": digest(media_path),
-            }
-        )
+        record = {
+            "evidenceIndex": index,
+            "kind": item.kind,
+            "path": media_path.relative_to(root).as_posix(),
+            "timestampMs": item.timestamp_ms,
+            "startMs": item.start_ms,
+            "endMs": item.end_ms,
+            "contentSha256": digest(media_path),
+        }
+        media.append(record)
+        local_media.append(record)
     # 원본 해시로 격리된 중립 화면 측정기 생성
     engine = InteractionObservations(source_sha256)
     # 완성 전 결과가 노출되지 않도록 같은 디렉터리에 임시 파일 생성
@@ -112,9 +141,9 @@ def enrichment(root, artifact, source_sha256, shots, evidence, check_cancelled=N
     kept, omitted, full = 0, 0, False
     # 실패 여부와 무관하게 임시 파일을 정리할 보호 구간 시작
     try:
-        # 임시 파일에 재현 가능한 시간 헤더의 압축 쓰기 스트림 열기
+        # 임시 파일에 재현 가능한 시간 헤더의 빠른 압축 쓰기 스트림 열기
         with os.fdopen(fd, "wb") as output, gzip.GzipFile(
-            fileobj=output, mode="wb", mtime=0
+            fileobj=output, mode="wb", compresslevel=1, mtime=0
         ) as packed:
 
             # 행 크기·총 용량 확인 후 확장 산출물에 직렬화된 한 줄 기록
@@ -288,10 +317,10 @@ def enrichment(root, artifact, source_sha256, shots, evidence, check_cancelled=N
             if digest(path) != artifact["contentSha256"]:
                 # 출처가 바뀐 원시 관측의 확장 결과 게시 중단
                 raise ValueError("OBSERVATION_INPUT_CHANGED")
-            # 연결에 사용한 모든 미디어 파일 무결성 재확인
-            for item in media:
+            # 연결에 사용한 모든 로컬 미디어 파일 무결성 재확인
+            for item in local_media:
                 # 처리 도중 근거 파일 위치 또는 내용이 변경되었는지 확인
-                if digest(inside(root, item["path"])) != item["contentSha256"]:
+                if digest(boundPath(root, item["path"])) != item["contentSha256"]:
                     # 변경된 미디어를 참조하는 측정 결과 게시 중단
                     raise ValueError("OBSERVATION_MEDIA_CHANGED")
             # 확장 방법 출처 또는 최종 처리 집계를 별도 기록으로 추가

@@ -1,12 +1,12 @@
 import {
     AUTOMATIC_NOT_ASSESSED,
-    publicAutomaticResult,
+    publicOutcome,
     observation,
     type AutomaticJudgment
 } from "@replay/shared-types";
 import { competitionSet } from "@replay/rule-data";
 import { pushResult } from "@replay/rule-engine";
-import { context } from "./push-context";
+import { context } from "./push";
 
 // 합성 연결 시험용 판정 운영 영상 인식 결과가 아님
 export const automaticJudgment = (candidateIndex = 1): AutomaticJudgment => ({
@@ -26,7 +26,7 @@ export const automaticJudgment = (candidateIndex = 1): AutomaticJudgment => ({
     },
     producer: { methodId: "test-only", version: "1", validationReportSha256: "b".repeat(64) },
     evidenceIds: [`${String(candidateIndex).padStart(8, "0")}-3333-4333-8333-333333333333`],
-    result: publicAutomaticResult(
+    result: publicOutcome(
         pushResult(
             {
                 contactDetected: observation(true, "NORMAL", []),

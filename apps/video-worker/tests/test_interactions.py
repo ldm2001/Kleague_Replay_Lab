@@ -4,14 +4,14 @@ from replay_video.domain.interactions import InteractionObservations, validation
 from fixtures.interaction import frame
 
 # 측정 생성기 반환
-def builder():
+def observer():
     # 관측과 사실 판단을 분리하는 상호작용 관측기 반환
     return InteractionObservations("a" * 64)
 
 # 중립 관측 쌍과 역순 중복 제거 확인
-def test_pair_is_neutral_and_reverse_pair_deduplicated():
+def test_neutral_pair():
     # 화면 좌표 기반 참여자 관측기 생성
-    engine = builder()
+    engine = observer()
     # 동일 화면에 두 사람이 있는 정상 프레임 준비
     value = frame()
     # 상호작용 관측 목록에 이번 항목 추가
@@ -34,9 +34,9 @@ def test_pair_is_neutral_and_reverse_pair_deduplicated():
     assert row["teamRelation"]["state"] == "UNKNOWN"
 
 # 접촉 주장 없는 화면 거리·움직임·자세 측정 확인
-def test_measures_image_distance_motion_and_pose_without_contact_claims():
+def test_image_measurements():
     # 시간에 따른 거리와 속도를 계산할 관측기 생성
-    engine = builder()
+    engine = observer()
     # 첫 시각의 두 사람 위치를 기준 관측으로 입력
     first = engine.update(frame(), "shot-0")[0]
     # 다음 시각에 위치를 옮긴 관측으로 속도 측정
@@ -62,9 +62,9 @@ def test_measures_image_distance_motion_and_pose_without_contact_claims():
 
 # 독립 관측 구간의 병합 방지 확인
 @pytest.mark.parametrize("boundary", ["gap", "shot", "continuity", "absent"])
-def test_separate_episodes_do_not_merge(boundary):
+def test_episode_boundaries(boundary):
     # 연속성 경계 전후를 비교할 새 관측기 생성
-    engine = builder()
+    engine = observer()
     # 경계 이전 관측 식별자를 비교용으로 보관
     old = engine.update(frame(), "s0")[0]
     # 참여자가 사라지는 경계 사례 선택
@@ -86,13 +86,13 @@ def test_separate_episodes_do_not_merge(boundary):
     assert new["measurements"]["participantASpeed"]["state"] == "UNKNOWN"
 
 # 자세 누락 시 가림 추정 없는 상자 측정 보존 확인
-def test_missing_pose_preserves_box_measurements_without_inventing_occlusion():
+def test_absent_pose():
     # 자세 일부가 빠진 상황을 재현할 정상 프레임 준비
     value = frame()
     # 자세 관측 목록을 누적할 빈 자료 구조 준비
     value["poses"] = []
     # 불완전 자세로도 가능한 측정만 관측기로 계산
-    row = builder().update(value, "s0")[0]
+    row = observer().update(value, "s0")[0]
     # 상태가 예상 계약과 일치하는지 확인
     assert row["measurements"]["centerDistance"]["state"] == "MEASURED"
     # 사유 목록이 예상 계약과 일치하는지 확인
@@ -102,7 +102,7 @@ def test_missing_pose_preserves_box_measurements_without_inventing_occlusion():
 
 # 잘못된 입력 거부 확인
 @pytest.mark.parametrize("bad", ["nan", "duplicate", "pts", "source"])
-def test_invalid_inputs_are_rejected(bad):
+def test_invalid_frames(bad):
     # 잘못된 관측 필드를 주입하기 위한 정상 프레임 준비
     value = frame()
     # 비유한 검출 좌표 사례 선택
@@ -122,12 +122,12 @@ def test_invalid_inputs_are_rejected(bad):
         # 다른 원본 지문으로 바꾸어 출처 불일치 재현
         value["sourceSha256"] = "b" * 64
     # 잘못된 입력 거부를 위한 예상 예외 확인
-    with pytest.raises(ValueError): builder().update(value, "s0")
+    with pytest.raises(ValueError): observer().update(value, "s0")
 
 # 생성 기록의 저장 전 구조 검증 확인
-def test_generated_record_has_structure_validation_before_storage():
+def test_record_schema():
     # 검증 가능한 정상 측정 기록 생성
-    row = builder().update(frame(), "s0")[0]
+    row = observer().update(frame(), "s0")[0]
     # 변조 전 정상 측정 기록의 계약 검증
     validation(row)
     # 계산된 거리 값을 비유한 수로 바꾸어 사후 검증 실패 재현

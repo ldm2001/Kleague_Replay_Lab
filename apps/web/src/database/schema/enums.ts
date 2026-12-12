@@ -19,7 +19,13 @@ export const retentionClass = pgEnum("retention_class", values(["TEMPORARY", "CU
 // 작업 유형
 export const jobType = pgEnum(
     "job_type",
-    values(["VALIDATE_VIDEO", "ANALYZE_VIDEO", "DELETE_VIDEO_ASSET", "PURGE_ANALYSIS"]),
+    values([
+        "VALIDATE_VIDEO",
+        "ANALYZE_VIDEO",
+        "ENRICH_PERCEPTION",
+        "DELETE_VIDEO_ASSET",
+        "PURGE_ANALYSIS"
+    ]),
 );
 // 작업 상태
 export const jobStatus = pgEnum(

@@ -5,7 +5,7 @@ import {
     type IncidentRecordV1
 } from "./incident";
 // 사건 구조 검증 기능 가져오기
-import { incidentRecordData } from "./incident-schema";
+import { incidentRecordData } from "./schema";
 
 // 미확인 상태와 사유의 자료 구조 정의
 type Unknown = { state: "UNKNOWN"; value: null; reasons: readonly string[] };
@@ -489,7 +489,7 @@ export function incidentLineage(
             : [observation.participantB, observation.participantA];
 
     // 행위자 추적 정보와 후보 참여자의 일치 확인
-    const matches = (actorId: string | null, p: Participant) =>
+    const trackMatch = (actorId: string | null, p: Participant) =>
         record.actors
             .find((a) => a.id === actorId)
             ?.tracklets.some(
@@ -500,7 +500,7 @@ export function incidentLineage(
                     action.segmentId === p.segmentId
             );
     // 현재 평가할 행위 및 해당 행위의 주체의 조건에 따라 처리 분기
-    if (!matches(action.actorId, actor) || !matches(action.targetActorId, target)) return null;
+    if (!trackMatch(action.actorId, actor) || !trackMatch(action.targetActorId, target)) return null;
     // 호출자가 사용할 결과 항목을 하나의 객체로 반환
     return {
         // 일반 후보 식별자 기록

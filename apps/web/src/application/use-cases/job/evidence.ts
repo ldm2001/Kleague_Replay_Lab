@@ -3,9 +3,9 @@ import type { Clock } from "../../ports/clock/clock";
 // 내용 동일성 확인에 필요한 해시 계약 가져옴
 import type { Hasher } from "../../ports/hashing/hasher";
 // 증거 자산 접근과 저장 계약 가져옴
-import type { EvidenceAccess, EvidenceStore } from "../../ports/repositories/evidence-store";
+import type { EvidenceAccess, EvidenceStore } from "../../ports/repositories/evidence";
 // 증거 자산 접근과 저장 계약 가져옴
-import type { EvidenceStorage } from "../../ports/storage/evidence-storage";
+import type { EvidenceStorage } from "../../ports/storage/evidence";
 
 // 외부 식별자의 고유 식별자 형식 검사 패턴 생성
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;

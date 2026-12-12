@@ -12,7 +12,7 @@ describe("ArchiveView", () => {
         cleanup();
     });
 
-    it("renders official precedents and dual-edition IFAB guides independently of video upload", () => {
+    it("standalone precedents IFAB guides", () => {
         // 독립 아카이브 화면 렌더링
         render(<ArchiveView assist={archiveAssist()} />);
         // 페이지 제목과 분석 이동 링크 확인

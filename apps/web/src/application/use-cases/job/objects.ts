@@ -1,7 +1,7 @@
 // 객체 검증 입력과 사전 검사 계약 가져옴
-import type { AnalysisPayload, JobResultPreflight } from "../../ports/repositories/job-store";
+import type { AnalysisPayload, JobResultPreflight } from "../../ports/repositories/job";
 // 실제 객체 저장소 읽기 계약 가져옴
-import { ObjectLimitError, type CompletionStorage } from "../../ports/storage/upload-storage";
+import { ObjectLimitError, type CompletionStorage } from "../../ports/storage/upload";
 
 // 바이트 배열을 16진 문자열로 변환
 export const bytesHex = (value: Uint8Array): string =>
@@ -31,6 +31,28 @@ const head = async (storage: CompletionStorage, key: string, limit: number) => {
         // 실제 저장소 읽기 실패 반환
         return { kind: "INVALID_RESULT", reason: "STORAGE" } as const;
     }
+};
+
+// 2단계 보강 작업이 1단계 저장 증거를 안전하게 재사용할 수 있는지 대조
+export const reusableAsset = (
+    item: NonNullable<AnalysisPayload["evidence"]>[number],
+    preflight: Context
+): boolean => {
+    // 1단계 완료 작업과 재사용 증거 목록이 있는 보강 문맥에서만 허용
+    if (!preflight.phase1JobId || !preflight.reusableEvidence?.length) return false;
+    // 1단계 분석 작업의 격리 접두사와 일치하는지 확인
+    const phase1Prefix = `evidence/${preflight.analysisId}/${preflight.phase1JobId.toLowerCase()}/`;
+    if (!item.objectKey.startsWith(phase1Prefix)) return false;
+    // 실존하는 1단계 DB 증거 행과 키·해시·후보·종류·시간 구간 완전 일치 확인
+    return preflight.reusableEvidence.some(
+        (existing) =>
+            existing.objectKey === item.objectKey &&
+            existing.contentSha256.toLowerCase() === item.contentSha256.toLowerCase() &&
+            existing.candidateIndex === item.candidateIndex &&
+            existing.kind === item.kind &&
+            existing.startMs === item.startMs &&
+            existing.endMs === item.endMs
+    );
 };
 
 // 관측 원문과 화면 및 음향 참조 파일의 실제 해시 확인
@@ -77,15 +99,21 @@ export const objects = async (
             ...audioIndices
         ])
     ];
+    // 참조한 증거 파일의 검증 메타데이터를 후속 색인 단계에서 재사용할 조회표 구성
+    const verifiedObjects = new Map<string, { sizeBytes: number; contentSha256: Uint8Array }>();
     // 참조한 각 증거 파일의 실제 해시를 병렬 확인한 목록 생성
     const references = await Promise.all(
         indices.map(async (evidenceIndex) => {
             // 참조 순번에 해당하는 제출 증거 항목 읽음
             const item = evidence[evidenceIndex]!;
-            // 다른 작업의 증거를 참조하지 못하도록 허용 경로 생성
+            // 다른 작업의 증거를 참조하지 못하도록 현재 작업 경로 또는 검증된 1단계 재사용 증거만 허용
             const expectedPrefix = `evidence/${preflight.analysisId}/${jobId.toLowerCase()}/`;
-            // 다른 분석이나 작업의 증거 파일 참조 차단
-            if (!item.objectKey.startsWith(expectedPrefix)) return null;
+            if (
+                !item.objectKey.startsWith(expectedPrefix) &&
+                !reusableAsset(item, preflight)
+            ) {
+                return null;
+            }
             // 저장된 증거 파일의 실제 크기와 내용 해시 조회
             const objectRead = await head(
                 storage,
@@ -101,6 +129,11 @@ export const objects = async (
                 // 파일을 확인할 수 없는 증거 참조를 빈 값으로 반환
                 return null;
             }
+            // 중복 저장소 HEAD 조회를 막기 위해 검증 통과 메타데이터 보존
+            verifiedObjects.set(item.objectKey, {
+                sizeBytes: object.sizeBytes,
+                contentSha256: object.contentSha256
+            });
             // 신고 해시와 서버 검증 해시를 분리한 증거 참조 반환
             return {
                 // 제출 목록에서 증거를 찾는 순번
@@ -134,6 +167,7 @@ export const objects = async (
     return {
         kind: "VERIFIED",
         artifact,
+        verifiedObjects,
         references: references.filter(
             (reference): reference is Exclude<typeof reference, null | { kind: "INVALID_RESULT" }> =>
                 reference !== null && !("reason" in reference)

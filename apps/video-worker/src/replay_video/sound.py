@@ -29,7 +29,7 @@ from .infrastructure.audio import (
 )
 
 # 음향 측정값과 제한사항을 독립 진단 보고서로 변환
-def audioReport(scan: AudioScan) -> dict[str, Any]:
+def audioSummary(scan: AudioScan) -> dict[str, Any]:
     # 음향 단서와 분석 한계의 보고서 객체 반환
     return {
         # 음향 스캔 완료 또는 실패 등 상태 기록
@@ -174,7 +174,7 @@ def main() -> None:
     # 최종 보고서 경로 확장과 절대 경로 계산
     report_path = args.report.expanduser().resolve()
     # 음향 보고서를 기존 파일 덮어쓰기 없이 공개
-    publication(report_path, audioReport(scan))
+    publication(report_path, audioSummary(scan))
     # 분석 상태와 단서 수 및 보고서 경로 출력
     print(f"status={scan.status.value} cues={len(scan.cues)} report={report_path}")
 

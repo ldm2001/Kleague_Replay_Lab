@@ -21,7 +21,7 @@ describe("CaseSlider", () => {
         vi.restoreAllMocks();
     });
 
-    it("moves the review range strip with the navigation buttons", () => {
+    it("strip navigation buttons", () => {
         // 스크롤 모형 구성
         Object.defineProperty(HTMLElement.prototype, "scrollBy", {
             configurable: true,

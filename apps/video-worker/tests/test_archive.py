@@ -35,20 +35,20 @@ def setup(tmp_path):
     return artifact, (Evidence(0, "CLIP", clip, 0, 0, 200),), raw
 
 # 관측 확장 모형
-def enrich(tmp_path, artifact, evidence):
+def artifactOutput(tmp_path, artifact, evidence):
     # 원시 관측과 실제 증거를 검증하여 비공개 측정 기록 확장 결과 반환
     return interactions.enrichment(
         tmp_path, artifact, "a" * 64, (Shot(0, 0, 1000),), evidence
     )
 
 # 신규 프레임은 실측 점 시각과 같은 관측에만 연결됨 확인
-def test_measured_frame_time_matches_observation(tmp_path):
+def test_frame_timestamp(tmp_path):
     # 관측 두 시각 중 뒤 시각의 실제 프레임 생성
     artifact, _, _ = setup(tmp_path)
     image = tmp_path / "frame.jpg"
     image.write_bytes(b"measured frame")
-    result = enrich(tmp_path, artifact, (Evidence(0, "FRAME", image, 100, 100, 100),))
-    rows = published(tmp_path, result)
+    result = artifactOutput(tmp_path, artifact, (Evidence(0, "FRAME", image, 100, 100, 100),))
+    rows = archiveRows(tmp_path, result)
     observations = [row for row in rows if row["kind"] == "INTERACTION_OBSERVATION"]
     # 다른 시각에는 연결하지 않고 점 시각만 보존함 확인
     assert observations[0]["evidence"] == []
@@ -67,7 +67,7 @@ def test_measured_frame_time_matches_observation(tmp_path):
     {"start_ms": 100.0},
     {"end_ms": True},
 ])
-def test_invalid_frame_time_is_rejected_before_enrichment(tmp_path, change):
+def test_invalid_frame_time(tmp_path, change):
     # 한 필드만 바꾼 프레임과 정상 원시 관측 준비
     artifact, _, _ = setup(tmp_path)
     image = tmp_path / "frame.jpg"
@@ -75,17 +75,17 @@ def test_invalid_frame_time_is_rejected_before_enrichment(tmp_path, change):
     value = replace(Evidence(0, "FRAME", image, 100, 100, 100), **change)
     # 잘못된 시각으로 확장 산출물을 게시하지 않음 확인
     with pytest.raises(ValueError, match="OBSERVATION_MEDIA_INVALID"):
-        enrich(tmp_path, artifact, (value,))
+        artifactOutput(tmp_path, artifact, (value,))
     assert not (tmp_path / "interaction-observations.jsonl.gz").exists()
 
 # 검증된 실제 증거와 측정값 저장 및 입력 보존 확인
-def test_persists_measurements_with_verified_actual_evidence_and_preserves_input(tmp_path):
+def test_archive_persistence(tmp_path):
     # 원본 지문과 연결된 압축 관측 및 증거 클립 준비
     artifact, evidence, raw = setup(tmp_path)
     # 원시 관측 자료에 저장된 내용 읽음
     before = raw.read_bytes()
     # 원시 관측과 실제 증거를 검증하여 비공개 측정 기록 확장
-    result = enrich(tmp_path, artifact, evidence)
+    result = artifactOutput(tmp_path, artifact, evidence)
     # 원시 관측 자료의 내용이 변경 전 값과 일치하는지 확인
     assert raw.read_bytes() == before
     # 확장 결과가 가리키는 실제 산출물 경로 계산
@@ -116,7 +116,7 @@ def test_persists_measurements_with_verified_actual_evidence_and_preserves_input
 
 # 근거와 결합되지 않은 파일 거부 확인
 @pytest.mark.parametrize("failure", ["hash", "source", "outside", "missing-media"])
-def test_rejects_unbound_files(tmp_path, failure):
+def test_unbound_files(tmp_path, failure):
     # 각 변조 시험에 사용할 정상 관측과 증거 준비
     artifact, evidence, raw = setup(tmp_path)
     # 내용 지문 불일치 사례 선택
@@ -140,14 +140,14 @@ def test_rejects_unbound_files(tmp_path, failure):
         # 파일 경로를 제거하여 누락 상황 재현
         evidence[0].path.unlink()
     # 근거와 결합되지 않은 파일 거부를 위한 예상 예외 확인
-    with pytest.raises(ValueError): enrich(tmp_path, artifact, evidence)
+    with pytest.raises(ValueError): artifactOutput(tmp_path, artifact, evidence)
 
 # 미디어 부재 시 유효 측정값 보존 확인
-def test_absent_media_does_not_erase_valid_measurements(tmp_path):
+def test_absent_media(tmp_path):
     # 증거 미디어 없이 원시 관측만 있는 입력 준비
     artifact, _, _ = setup(tmp_path)
     # 원시 관측과 실제 증거를 검증하여 비공개 측정 기록 확장
-    result = enrich(tmp_path, artifact, ())
+    result = artifactOutput(tmp_path, artifact, ())
     # 확장 산출물의 압축을 풀어 기록 행 읽음
     rows = [
         json.loads(line)
@@ -163,24 +163,24 @@ def test_absent_media_does_not_erase_valid_measurements(tmp_path):
     assert row["evidenceReasons"] == ["MEDIA_EVIDENCE_NOT_LINKED"]
 
 # 기존 출력 덮어쓰기 방지 확인
-def test_output_is_not_overwritten(tmp_path):
+def test_output_immutability(tmp_path):
     # 기존 출력 덮어쓰기 시험에 사용할 정상 자료 준비
     artifact, evidence, _ = setup(tmp_path)
     # 원시 관측과 실제 증거를 검증하여 비공개 측정 기록 확장
-    first = enrich(tmp_path, artifact, evidence)
+    first = artifactOutput(tmp_path, artifact, evidence)
     # 재실행 전 기존 산출물의 바이트 보관
     before = (tmp_path / first["path"]).read_bytes()
     # 기존 출력 덮어쓰기 방지을 위한 예상 예외 확인
-    with pytest.raises(FileExistsError): enrich(tmp_path, artifact, evidence)
+    with pytest.raises(FileExistsError): artifactOutput(tmp_path, artifact, evidence)
     # 재실행 거부 후에도 기존 산출물 내용이 그대로인지 확인
     assert (tmp_path / first["path"]).read_bytes() == before
 
 # 확장 산출물의 기존 비공개 업로드 경로 사용 확인
-def test_extended_artifact_uses_existing_private_upload_path(tmp_path):
+def test_private_path(tmp_path):
     # 기존 업로드 경로와 연결할 관측 및 증거 준비
     artifact, evidence, _ = setup(tmp_path)
     # 원시 관측과 실제 증거를 검증하여 비공개 측정 기록 확장
-    extended = enrich(tmp_path, artifact, evidence)
+    extended = artifactOutput(tmp_path, artifact, evidence)
     # 파일 내용 지문을 후속 비교에 사용할 값으로 보관
     sha = extended["contentSha256"]
     # 업로드 권한과 전송 이력을 기록하는 통신 대역 생성
@@ -223,26 +223,26 @@ def test_extended_artifact_uses_existing_private_upload_path(tmp_path):
     assert api.uploads[0][1] == tmp_path / extended["path"]
 
 # 취소 시 부분 산출물 미게시 확인
-def test_cancel_does_not_publish_partial_artifact(tmp_path):
+def test_cancellation_cleanup(tmp_path):
     # 처리 취소를 주입할 정상 관측 자료 준비
     artifact, _, _ = setup(tmp_path)
 
     # 작업 취소
-    def cancel():
+    def cancellation():
         # 작업 취소 경로를 재현하는 예외 발생
         raise RuntimeError("cancelled")
 
     # 취소 시 부분 산출물 미게시을 위한 예상 예외 확인
     with pytest.raises(RuntimeError, match="cancelled"):
         # 원시 관측과 실제 증거를 검증하여 비공개 측정 기록 확장
-        interactions.enrichment(tmp_path, artifact, "a" * 64, (), (), check_cancelled=cancel)
+        interactions.enrichment(tmp_path, artifact, "a" * 64, (), (), check_cancelled=cancellation)
     # 압축 관측 파일의 존재 여부가 거짓이거나 비어 있는지 확인
     assert not (tmp_path / "interaction-observations.jsonl.gz").exists()
     # 취소 후 게시용 임시 파일도 남지 않는지 확인
     assert list(tmp_path.glob(".interaction-*")) == []
 
 # 게시 전 원시 크기 상한 검사 확인
-def test_raw_size_limit_is_checked_without_publishing(tmp_path, monkeypatch):
+def test_raw_size_limit(tmp_path, monkeypatch):
     # 압축 해제 크기 상한 시험에 사용할 정상 자료 준비
     artifact, _, _ = setup(tmp_path)
     # 작은 관측 파일로도 상한 초과가 발생하도록 원시 크기 제한 축소
@@ -250,12 +250,12 @@ def test_raw_size_limit_is_checked_without_publishing(tmp_path, monkeypatch):
     # 게시 전 원시 크기 상한 검사을 위한 예상 예외 확인
     with pytest.raises(ValueError, match="OBSERVATION_INPUT_LIMIT"):
         # 원시 관측과 실제 증거를 검증하여 비공개 측정 기록 확장
-        enrich(tmp_path, artifact, ())
+        artifactOutput(tmp_path, artifact, ())
     # 압축 관측 파일의 존재 여부가 거짓이거나 비어 있는지 확인
     assert not (tmp_path / "interaction-observations.jsonl.gz").exists()
 
 # 확장 산출물의 압축을 풀어 기록 행 목록 읽음
-def published(tmp_path, result):
+def archiveRows(tmp_path, result):
     # 게시된 확장 산출물의 각 줄을 기록 행으로 해석한 목록 반환
     return [
         json.loads(line)
@@ -263,13 +263,13 @@ def published(tmp_path, result):
     ]
 
 # 관측 예산 초과 시 오류 대신 앞쪽 관측만 기록하고 생략 표시 확인
-def test_budget_keeps_prefix_and_marks_omitted_observations(tmp_path, monkeypatch):
+def test_row_budget(tmp_path, monkeypatch):
     # 관측 예산 시험에 사용할 정상 자료 준비
     artifact, evidence, _ = setup(tmp_path)
     # 두 관측 중 첫 관측만 기록되도록 행 예산 축소
     monkeypatch.setattr(interactions, "BUDGET_ROWS", 1)
     # 예산을 넘은 확장도 실패 없이 게시된 기록 행 읽음
-    rows = published(tmp_path, enrich(tmp_path, artifact, evidence))
+    rows = archiveRows(tmp_path, artifactOutput(tmp_path, artifact, evidence))
     # 기록된 상호작용 관측 선택
     observations = [r for r in rows if r["kind"] == "INTERACTION_OBSERVATION"]
     # 첫 프레임 행에서 생성한 관측 한 건만 남았는지 확인
@@ -280,13 +280,13 @@ def test_budget_keeps_prefix_and_marks_omitted_observations(tmp_path, monkeypatc
     ) == (1, True, 1)
 
 # 서버 색인의 관측 한 행 상한을 넘는 관측은 실패 대신 생략 표시 확인
-def test_oversized_observation_is_omitted_with_marker(tmp_path, monkeypatch):
+def test_oversize_observation(tmp_path, monkeypatch):
     # 거대 관측 행 시험에 사용할 정상 자료 준비
     artifact, evidence, _ = setup(tmp_path)
     # 모든 관측 행이 상한을 넘도록 관측 행 바이트 상한 축소
     monkeypatch.setattr(interactions, "MAX_OBSERVATION_BYTES", 16)
     # 거대 관측 행이 있어도 실패 없이 게시된 기록 행 읽음
-    rows = published(tmp_path, enrich(tmp_path, artifact, evidence))
+    rows = archiveRows(tmp_path, artifactOutput(tmp_path, artifact, evidence))
     # 상호작용 관측이 하나도 기록되지 않았는지 확인
     assert not [r for r in rows if r["kind"] == "INTERACTION_OBSERVATION"]
     # 요약 행이 생략된 두 관측을 표시하는지 확인
@@ -295,7 +295,7 @@ def test_oversized_observation_is_omitted_with_marker(tmp_path, monkeypatch):
     ) == (0, True, 2)
 
 # 기본 관측 예산의 서버 색인 상한 미만 유지와 작은 입력의 무손실 기록 확인
-def test_default_budget_stays_below_server_index_limits(tmp_path):
+def test_budget_bounds(tmp_path):
     # 서버 공유 비공개 색인 행 수 상한 10000보다 행 예산이 낮은지 확인
     assert interactions.BUDGET_ROWS < 10_000
     # 서버 공유 비공개 색인 바이트 상한 32MiB보다 바이트 예산이 낮은지 확인
@@ -303,11 +303,11 @@ def test_default_budget_stays_below_server_index_limits(tmp_path):
     # 서버 수신기의 관측 한 행 상한 65536 이하인지 확인
     assert interactions.MAX_OBSERVATION_BYTES <= 65_536
     # 기본 예산으로 작은 입력을 확장한 기록 행 읽음
-    rows = published(tmp_path, enrich(tmp_path, *setup(tmp_path)[:2]))
+    rows = archiveRows(tmp_path, artifactOutput(tmp_path, *setup(tmp_path)[:2]))
     # 생략 없이 모든 관측을 기록했다는 요약 표시 확인
     assert (rows[-1]["truncated"], rows[-1]["omittedObservationCount"]) == (False, 0)
 
 # 조립기의 비공개 관측 포트 활성화 확인
-def test_factory_enables_private_observation_port():
+def test_operating_port():
     # 비공개 관측 포트가 존재하는지 확인
     assert operating().private_observations is not None

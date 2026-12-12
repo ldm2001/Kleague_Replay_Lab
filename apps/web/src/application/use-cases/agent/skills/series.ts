@@ -98,7 +98,7 @@ export function gap(samples: readonly Sample[]): number | null {
 }
 
 // 조건 충족 표본이 최대 간격 이내로 이어진 연속 구간 목록 반환
-export function runs(
+export function streaks(
     samples: readonly Sample[],
     test: (sample: Sample) => boolean
 ): readonly Run[] {
@@ -222,7 +222,7 @@ export function wrists(keys: SideKeys): readonly string[] {
 }
 
 // 경계 포함 범위 안 표본 반환
-export function within(samples: readonly Sample[], bounds: Bounds): readonly Sample[] {
+export function windowed(samples: readonly Sample[], bounds: Bounds): readonly Sample[] {
     // 프레임 시각의 범위 포함 표본 반환
     return samples.filter(
         (s) => s.frame.timestampMs >= bounds.startMs && s.frame.timestampMs <= bounds.endMs
@@ -276,7 +276,7 @@ export function confirmed(
         reasons: [],
         startMs: bounds.startMs,
         endMs: bounds.endMs,
-        frames: times(within(view.samples, bounds), keys),
+        frames: times(windowed(view.samples, bounds), keys),
         measure,
         direction
     };
@@ -341,7 +341,7 @@ export function proximity(view: AgentView, reach: Reach): AgentSlot {
     }
     // 근접 문턱 미만 측정 표본의 최장 연속 구간 참조
     const best = longest(
-        runs(view.samples, (s) => measured(s, keys) && least(s, keys) < reach.near)
+        streaks(view.samples, (s) => measured(s, keys) && least(s, keys) < reach.near)
     );
     // 최소 길이 이상 근접 구간의 확인 반환
     if (best !== null && span(best) >= reach.minMs) {

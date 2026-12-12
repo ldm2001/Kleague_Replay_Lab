@@ -6,7 +6,7 @@ import pytest
 from replay_perception.continuity import AppearanceContinuity
 
 # 유사 화면의 맥락 유지와 큰 변화의 초기화 확인
-def test_same_appearance_keeps_context_but_a_large_change_resets_it():
+def test_appearance_boundary():
     # 화면 연속성 판단 결과 생성
     value = AppearanceContinuity()
     # 관측 조건을 주입할 영 배열 생성
@@ -27,7 +27,7 @@ def test_same_appearance_keeps_context_but_a_large_change_resets_it():
     assert value.provenance["method"] == "sampled-appearance-delta-v1"
 
 # 작은 밝기 변화의 화면 전환 오인 방지 확인
-def test_small_brightness_change_does_not_claim_a_cut():
+def test_brightness_tolerance():
     # 화면 연속성 판단 결과 생성
     value = AppearanceContinuity()
     # 현재 입력을 반영한 누적 관측 값이 0인지 확인
@@ -36,7 +36,7 @@ def test_small_brightness_change_does_not_claim_a_cut():
     assert value.update(np.full((48, 64, 3), 110, dtype=np.uint8)) == 0
 
 # 색상 일치 시에도 원본 해상도 변경의 추적 초기화 확인
-def test_source_resolution_change_resets_pixel_tracks_even_if_colours_match():
+def test_resolution_boundary():
     # 화면 연속성 판단 결과 생성
     value = AppearanceContinuity()
     # 현재 입력을 반영한 누적 관측 값이 0인지 확인
@@ -55,7 +55,7 @@ def test_source_resolution_change_resets_pixel_tracks_even_if_colours_match():
         None,
     ],
 )
-def test_invalid_frame_does_not_mutate_context(bad):
+def test_invalid_frame(bad):
     # 화면 연속성 판단 결과 생성
     value = AppearanceContinuity()
     # 관측 조건을 주입할 영 배열 생성

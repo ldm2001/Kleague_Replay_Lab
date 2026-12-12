@@ -320,12 +320,15 @@ def pitchContext(rgb: np.ndarray, pose: PoseObservation) -> dict[str, Any]:
         minLineLength=minimum,
         maxLineGap=max(4, int(0.04 * body_height)),
     )
-    # 세로 좌표 격자·가로 좌표 격자에 순번 목록 처리 결과 저장
-    yy, xx = np.indices(grass.shape)
-    # 반경에 직각 성분으로 구한 거리 저장
-    radius = np.hypot(xx - (foot_x - ox), yy - (foot_y - oy))
+    # 브로드캐스트 1차원 격자로 고리 영역 잔디색 비율 계산
+    patch_h, patch_w = grass.shape
+    yy = np.arange(patch_h, dtype=np.float32)[:, None]
+    xx = np.arange(patch_w, dtype=np.float32)[None, :]
+    dx_foot = xx - float(foot_x - ox)
+    dy_foot = yy - float(foot_y - oy)
+    radius_sq = dx_foot * dx_foot + dy_foot * dy_foot
     # 발 중심에 너무 가깝거나 먼 화소를 제외한 고리 영역 선택
-    ring = (radius >= .12 * body_height) & (radius <= .5 * body_height)
+    ring = (radius_sq >= (0.12 * body_height) ** 2) & (radius_sq <= (0.5 * body_height) ** 2)
     # 고리 영역의 잔디색 비율을 구하고 유효 화소가 없으면 영으로 설정
     local_ratio = float(grass[ring].mean()) if ring.any() else 0.
     # 줄 목록이 있는지 확인
@@ -334,9 +337,7 @@ def pitchContext(rgb: np.ndarray, pose: PoseObservation) -> dict[str, Any]:
         for x1, y1, x2, y2 in lines[:64, 0]:
             # 길이에 직각 성분으로 구한 거리 저장
             length = hypot(float(x2 - x1), float(y2 - y1))
-            # 선분 기준으로 화소가 어느 쪽에 있는지 나타내는 부호 있는 거리 계산
-            signed = ((xx - x1) * (y2 - y1) - (yy - y1) * (x2 - x1)) / length
-            # 발 거리에 수치 연산 결과 및 길이의 비율의 절댓값 저장
+            # 발 거리를 2차원 배열 할당보다 먼저 검사해 원거리 선분 즉시 제외
             foot_distance = abs(
                 ((foot_x - ox - x1) * (y2 - y1) - (foot_y - oy - y1) * (x2 - x1)) / length
             )
@@ -344,6 +345,8 @@ def pitchContext(rgb: np.ndarray, pose: PoseObservation) -> dict[str, Any]:
             if foot_distance > .25 * body_height:
                 # 현재 항목의 남은 처리를 생략하고 다음 항목 확인
                 continue
+            # 선분 기준으로 화소가 어느 쪽에 있는지 나타내는 부호 있는 거리 계산
+            signed = ((xx - x1) * (y2 - y1) - (yy - y1) * (x2 - x1)) / length
             # 첫 번째에 부호 있는 거리 및 수치 연산 결과의 초과 조건 및 부호 있는 거리 및 수치 연산 결과의 미만 조건의 공통 영역 저장
             first = (signed > .04 * body_height) & (signed < .25 * body_height)
             # 두 번째에 부호 있는 거리 및 수치 연산 결과의 미만 조건 및 부호 있는 거리 및 수치 연산 결과의 초과 조건의 공통 영역 저장
@@ -410,7 +413,7 @@ class OfficialObserver:
         self._source = None
 
     # 현재 표본을 기존 연속 관측과 연결해 추적 상태를 갱신
-    def update(
+    def officials(
         self,
         frame: RecordedFrame,
         roles: tuple[RoleHypothesis, ...],
@@ -574,7 +577,7 @@ class OfficialObserver:
                     # 지지 관측 프레임 수량 필드 기록
                     "supportFrameCount": support.count if supported else 0,
                     # 확정 사실이 아닌 역할 가설 필드 기록
-                    "roleHypothesis": role.as_record() if role is not None else None,
+                    "roleHypothesis": role.record() if role is not None else None,
                     # 객체 목록 필드 기록
                     "objects": list(objects),
                     # 경기장 맥락 필드 기록
@@ -596,7 +599,7 @@ class OfficialObserver:
                     # 사람 높이 화소 단위 필드 기록
                     "personHeightPx": pose.source_box[3] - pose.source_box[1],
                     # 마지막 프레임 필드 기록
-                    "lastFrame": sample.as_record(),
+                    "lastFrame": sample.record(),
                     # 관측 결과를 규정 판단에 사용할 승인된 사실로 승격하지 않도록 상태 기록
                     "admission": "NOT_ADMITTED",
                     # 방법 필드 기록

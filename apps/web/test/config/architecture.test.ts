@@ -127,7 +127,7 @@ const OUTSIDE: ReadonlyMap<string, readonly string[]> = new Map([
 ]);
 
 // 모듈 대역과 실행 인자를 바꾼 뒤 실행 진입점을 다시 실행하려고 실행 중 가져오기를 쓰는 문서화된 예외
-const DEFERRED: ReadonlySet<string> = new Set(["apps/web/test/config/worker-command.test.ts"]);
+const DEFERRED: ReadonlySet<string> = new Set(["apps/web/test/config/worker.test.ts"]);
 
 // 연결 풀을 만드는 유일한 정의 모듈
 const FACTORY = join(ROOT, "database/client/index.ts");
@@ -200,21 +200,21 @@ const tree = (from: string, text: string) =>
     ts.createSourceFile(from, text, ts.ScriptTarget.Latest, true, kind(from));
 
 // 원본 문자열의 정적 가져오기와 재내보내기 및 형식 가져오기와 동적 가져오기 수집
-const scan = (from: string, text: string): Edge[] => {
+const edgeList = (from: string, text: string): Edge[] => {
     // 구문 트리
     const source = tree(from, text);
     // 수집한 가져오기
     const edges: Edge[] = [];
     // 지정자와 형식 전용 여부를 가져오기로 기록
-    const add = (specifier: string, typeOnly: boolean) => {
+    const entry = (specifier: string, typeOnly: boolean) => {
         // 해석한 대상과 함께 기록
         edges.push({ from, specifier, target: target(from, specifier), typeOnly });
     };
     // 모든 구문 노드 방문
-    const visit = (node: ts.Node): void => {
+    const visitor = (node: ts.Node): void => {
         // 선언 단위 import type만 지워지고 개별 type 표시는 verbatimModuleSyntax로 실행 가져오기로 남음
         if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
-            add(
+            entry(
                 node.moduleSpecifier.text,
                 node.importClause?.phaseModifier === ts.SyntaxKind.TypeKeyword
             );
@@ -225,7 +225,7 @@ const scan = (from: string, text: string): Edge[] => {
             node.moduleSpecifier &&
             ts.isStringLiteral(node.moduleSpecifier)
         ) {
-            add(node.moduleSpecifier.text, node.isTypeOnly);
+            entry(node.moduleSpecifier.text, node.isTypeOnly);
         }
         // 형식 위치의 import 형식은 실행 시 지워짐
         if (
@@ -233,20 +233,20 @@ const scan = (from: string, text: string): Edge[] => {
             ts.isLiteralTypeNode(node.argument) &&
             ts.isStringLiteral(node.argument.literal)
         ) {
-            add(node.argument.literal.text, true);
+            entry(node.argument.literal.text, true);
         }
         // 값 위치의 동적 가져오기는 실행 가져오기이며 문자열이 아니면 해석 불가로 기록
         if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
             // 첫 인자
             const [argument] = node.arguments;
             // 문자열 지정자 또는 해석 불가 기록
-            add(argument && ts.isStringLiteralLike(argument) ? argument.text : "", false);
+            entry(argument && ts.isStringLiteralLike(argument) ? argument.text : "", false);
         }
         // 하위 노드 방문
-        ts.forEachChild(node, visit);
+        ts.forEachChild(node, visitor);
     };
     // 파일 전체 방문
-    visit(source);
+    visitor(source);
     return edges;
 };
 
@@ -356,7 +356,7 @@ const layout = (from: string, text: string): string[] => {
         end = statement.getEnd();
     }
     // 형식 위치의 가져오기와 실행 중 가져오기 방문
-    const visit = (node: ts.Node): void => {
+    const visitor = (node: ts.Node): void => {
         // 형식 위치의 import 형식 거부
         if (ts.isImportTypeNode(node)) found.push(`INLINE:${line(node)}`);
         // 문서화된 예외 밖의 실행 중 가져오기 거부
@@ -371,10 +371,10 @@ const layout = (from: string, text: string): string[] => {
             }
         }
         // 하위 노드 방문
-        ts.forEachChild(node, visit);
+        ts.forEachChild(node, visitor);
     };
     // 파일 전체 방문
-    visit(source);
+    visitor(source);
     return found;
 };
 
@@ -420,9 +420,9 @@ const opener = (roots: readonly string[], virtual: ReadonlyMap<string, string>) 
     // 정의가 옮겨지면 판별 기준이 사라지므로 중단
     if (!factory) throw new Error(`${local(FACTORY)} must export client`);
     // 이름 하나가 연결 생성 기능을 가리키는지 확인
-    const refers = (name: ts.Identifier) => real(checker.getSymbolAtLocation(name)) === factory;
+    const sameFactory = (name: ts.Identifier) => real(checker.getSymbolAtLocation(name)) === factory;
     // 지정자가 가리키는 모듈이 연결 생성 기능을 공개하는지 확인
-    const exposes = (specifier: ts.Expression) => {
+    const factoryExport = (specifier: ts.Expression) => {
         // 지정자가 가리키는 모듈 기호
         const destination = checker.getSymbolAtLocation(specifier);
         // 공개 기호 중 연결 생성 기능 탐색
@@ -446,15 +446,15 @@ const opener = (roots: readonly string[], virtual: ReadonlyMap<string, string>) 
             // 이름 없는 가져오기와 선언 단위 형식 가져오기 제외
             if (!clause || clause.phaseModifier === ts.SyntaxKind.TypeKeyword) return false;
             // 기본 가져오기 이름 확인
-            if (clause.name && refers(clause.name)) return true;
+            if (clause.name && sameFactory(clause.name)) return true;
             // 묶음 가져오기
             const bindings = clause.namedBindings;
             // 묶음 없는 가져오기 제외
             if (!bindings) return false;
             // 네임스페이스는 대상 모듈의 공개 기호 확인
-            if (ts.isNamespaceImport(bindings)) return exposes(statement.moduleSpecifier);
+            if (ts.isNamespaceImport(bindings)) return factoryExport(statement.moduleSpecifier);
             // 형식 표시 없는 이름 가져오기 확인
-            return bindings.elements.some((element) => !element.isTypeOnly && refers(element.name));
+            return bindings.elements.some((element) => !element.isTypeOnly && sameFactory(element.name));
         });
     };
 };
@@ -472,7 +472,7 @@ const cycles = (graph: ReadonlyMap<string, readonly string[]>) => {
     // 발견한 순환 묶음
     const found: string[][] = [];
     // 파일 하나에서 시작하는 깊이 우선 탐색
-    const visit = (file: string): void => {
+    const visitor = (file: string): void => {
         // 방문 번호 부여
         order.set(file, order.size);
         // 가장 이른 방문 번호 초기화
@@ -486,7 +486,7 @@ const cycles = (graph: ReadonlyMap<string, readonly string[]>) => {
             // 처음 만난 대상은 먼저 탐색 후 가장 이른 번호 갱신
             if (!order.has(next)) {
                 // 대상 탐색
-                visit(next);
+                visitor(next);
                 // 대상이 도달한 번호 반영
                 low.set(file, Math.min(low.get(file) ?? 0, low.get(next) ?? 0));
             } else if (open.has(next)) {
@@ -511,7 +511,7 @@ const cycles = (graph: ReadonlyMap<string, readonly string[]>) => {
         if (group.length > 1 || graph.get(file)?.includes(file)) found.push(group.sort());
     };
     // 모든 파일 탐색
-    for (const file of graph.keys()) if (!order.has(file)) visit(file);
+    for (const file of graph.keys()) if (!order.has(file)) visitor(file);
     return found.sort();
 };
 
@@ -529,7 +529,7 @@ const MODULES = [
 const KNOWN: ReadonlySet<string> = new Set(SOURCES);
 
 // 원본 전체 가져오기
-const EDGES = SOURCES.flatMap((file) => scan(file, readFileSync(file, "utf8")));
+const EDGES = SOURCES.flatMap((file) => edgeList(file, readFileSync(file, "utf8")));
 
 // 원본 파일 사이 실행 가져오기 그래프
 const GRAPH: ReadonlyMap<string, readonly string[]> = new Map(
@@ -578,10 +578,10 @@ const PROBES: ReadonlyMap<string, string> = new Map([
 ]);
 
 // 실제 원본과 가상 원본을 한 프로그램으로 해석한 연결 생성 기능 결속 판별
-const opens = opener(SOURCES, PROBES);
+const poolOpener = opener(SOURCES, PROBES);
 
 describe("web architecture", () => {
-    it("keeps server policy and review state with their owning modules", () => {
+    it("owning module policy review state", () => {
         // 서버 정책과 화면 모델의 소유 위치 확인
         expect(existsSync(join(ROOT, "bootstrap/media.ts"))).toBe(true);
         expect(existsSync(join(ROOT, "components/FactPanel/model.ts"))).toBe(true);
@@ -589,14 +589,14 @@ describe("web architecture", () => {
         expect(existsSync(join(ROOT, "constant/review.ts"))).toBe(false);
     });
 
-    it("keeps server tests outside production source directories", () => {
+    it("server tests outside src", () => {
         // 서버 원본 계층에 시험 파일이 남지 않음 확인
         for (const name of ["apis", "application"]) {
             expect(modules(join(ROOT, name)).filter((file) => file.endsWith(".test.ts"))).toEqual([]);
         }
     });
 
-    it("scans every source layer through the real tsconfig aliases", () => {
+    it("source layers tsconfig alias resolution", () => {
         // 계층 밖 원본 파일 없음 확인
         expect(SOURCES.filter((file) => !layer(file)).map(local)).toEqual([]);
         // CSS만 가진 전역 스타일을 뺀 모든 계층에서 원본을 읽음 확인
@@ -612,7 +612,7 @@ describe("web architecture", () => {
         ).toEqual([]);
     });
 
-    it("treats only declaration level type imports as erased under verbatim module syntax", () => {
+    it("declaration-level type import erasure", () => {
         // 가져오기 형태별 원본 문자열
         const text = [
             `import type { A } from "@replay/shared-types";`,
@@ -628,7 +628,7 @@ describe("web architecture", () => {
 
         // 형태별 지정자와 형식 전용 여부 확인
         expect(
-            scan(join(ROOT, "app/probe.tsx"), text).map((edge) => [edge.specifier, edge.typeOnly])
+            edgeList(join(ROOT, "app/probe.tsx"), text).map((edge) => [edge.specifier, edge.typeOnly])
         ).toEqual([
             ["@replay/shared-types", true],
             ["@replay/shared-types", false],
@@ -642,7 +642,7 @@ describe("web architecture", () => {
         ]);
     });
 
-    it("keeps every import inside its layer policy and public entry", () => {
+    it("layer policy public entry compliance", () => {
         // 위반 가져오기와 사유 목록
         const found = EDGES.flatMap((edge) => {
             // 위반 사유
@@ -655,12 +655,12 @@ describe("web architecture", () => {
         expect(found).toEqual([]);
     });
 
-    it("has no runtime import cycles", () => {
+    it("acyclic runtime import graph", () => {
         // 실행 순환 없음 확인
         expect(cycles(GRAPH).map((group) => group.map(local))).toEqual([]);
     });
 
-    it("finds cycles and self imports in a runtime graph", () => {
+    it("cycle self-import detection", () => {
         // 둘이 서로 가져오는 묶음과 자기 가져오기 및 순환 밖 진입 파일을 담은 그래프
         const graph = new Map([
             ["a", ["b"]],
@@ -675,7 +675,7 @@ describe("web architecture", () => {
 
     it.each<[string, string, boolean, string]>([
         ["application/use-cases/probe.ts", "drizzle-orm", true, "PACKAGE"],
-        ["application/use-cases/probe.ts", "../../adapters/job-store", true, "LAYER"],
+        ["application/use-cases/probe.ts", "../../adapters/jobs", true, "LAYER"],
         ["rules/engine/probe.ts", "@replay/application", true, "LAYER"],
         ["rules/engine/probe.ts", "@replay/rule-data", false, "LAYER"],
         ["adapters/probe.ts", "../application/use-cases/incidents/plan", false, "ALIAS"],
@@ -695,7 +695,7 @@ describe("web architecture", () => {
         ["application/probe.ts", "./missing", false, "UNRESOLVED"],
         ["shared/probe.ts", "node:crypto", false, "PACKAGE"],
         ["adapters/probe.ts", "postgres", false, "PACKAGE"]
-    ])("rejects %s importing %s", (from, specifier, typeOnly, reason) => {
+    ])("forbidden import %s %s", (from, specifier, typeOnly, reason) => {
         // 금지된 가져오기의 위반 사유 확인
         expect(violation(link(from, specifier, typeOnly))).toBe(reason);
     });
@@ -711,12 +711,12 @@ describe("web architecture", () => {
             false
         ],
         ["application/use-cases/probe.ts", "./incidents/plan", false]
-    ])("accepts %s importing %s", (from, specifier, typeOnly) => {
+    ])("allowed import %s %s", (from, specifier, typeOnly) => {
         // 허용된 가져오기의 위반 없음 확인
         expect(violation(link(from, specifier, typeOnly))).toBeUndefined();
     });
 
-    it("declares every import once in the leading block of each module", () => {
+    it("single contiguous leading import block", () => {
         // 파일별 가져오기 배치 위반
         const found = MODULES.flatMap((file) =>
             layout(file, readFileSync(file, "utf8")).map((reason) => `${local(file)} ${reason}`)
@@ -734,7 +734,7 @@ describe("web architecture", () => {
         expect(found).toEqual([]);
     });
 
-    it("rejects spaced duplicate late inline and runtime imports after leading directives", () => {
+    it("import layout violation detection", () => {
         // 위반 형태별 원본 문자열
         const text = [
             `"use client";`,
@@ -760,17 +760,17 @@ describe("web architecture", () => {
         ]);
         // 문서화된 예외 파일의 실행 중 가져오기 허용 확인
         expect(
-            layout(resolve("apps/web/test/config/worker-command.test.ts"), `await import("./x");`)
+            layout(resolve("apps/web/test/config/worker.test.ts"), `await import("./x");`)
         ).toEqual([]);
     });
 
-    it("opens the database pool only in the process runtime", () => {
+    it("runtime-only database pool ownership", () => {
         // 데이터베이스 드라이버를 실행 가져오기로 부르는 원본 파일
         const drivers = EDGES.filter(
             (edge) => !edge.typeOnly && pkg(edge.specifier) === "postgres"
         ).map((edge) => local(edge.from));
         // 연결 생성 기능을 실행 이름으로 묶는 원본 파일
-        const owners = SOURCES.filter((file) => opens(file)).map(local);
+        const owners = SOURCES.filter((file) => poolOpener(file)).map(local);
 
         // 드라이버는 연결 생성 기능 정의 모듈 하나만 앎 확인
         expect(drivers).toEqual([local(FACTORY)]);
@@ -780,8 +780,8 @@ describe("web architecture", () => {
 
     it.each(
         BINDINGS.map(([text, expected], index) => ({ text, expected, file: probe(index) }))
-    )("judges pool creation for $text", ({ expected, file }) => {
+    )("pool opener binding $text", ({ expected, file }) => {
         // 별칭 사슬을 끝까지 따라간 연결 생성 기능 결속 판별 확인
-        expect(opens(file)).toBe(expected);
+        expect(poolOpener(file)).toBe(expected);
     });
 });

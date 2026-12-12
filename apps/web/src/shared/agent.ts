@@ -5,7 +5,7 @@ import {
     type IncidentRecordV1
 } from "./incident";
 // 사건 기록과 같은 문자열과 날짜 규칙 가져오기
-import { calendarDate, text } from "./incident-schema";
+import { calendarDate, text } from "./schema";
 // 질문별 평가 자료형 가져오기
 import type { IncidentEvaluationV1 } from "./verdict";
 
@@ -279,7 +279,7 @@ const rule = (skill: AgentSkill, v: unknown) => {
 };
 
 // 먼저 판단할 사실 목록의 중복 없음과 잡기 관측 키 범위 확인
-const needs = (v: unknown) =>
+const deps = (v: unknown) =>
     Array.isArray(v) && new Set(v).size === v.length && v.every((k) => oneOf(k, HOLDING));
 
 // 사실 항목의 기술과 실행 순서와 문턱 확인
@@ -289,7 +289,7 @@ const entry = (name: AgentFact, v: unknown) =>
     typeof v.priority === "number" &&
     Number.isSafeInteger(v.priority) &&
     v.priority > 0 &&
-    needs(v.requires) &&
+    deps(v.requires) &&
     rule(SKILLS[name], v.rule);
 
 // 방법 식별자와 판 번호 확인
@@ -308,7 +308,7 @@ const priorities = (f: AgentCalibration["facts"]) =>
     new Set(HOLDING.map((k) => f[k].priority)).size === HOLDING.length;
 
 // 먼저 판단할 사실의 더 낮은 실행 순서 확인
-const precedes = (f: AgentCalibration["facts"]) =>
+const priorityOrder = (f: AgentCalibration["facts"]) =>
     HOLDING.every((name) => f[name].requires.every((k) => f[k].priority < f[name].priority));
 
 // 기술 사이 문턱 순서 확인
@@ -381,7 +381,7 @@ export function calibrationData(v: unknown): v is AgentCalibration {
     // 형식이 확인된 사실별 규칙 참조
     const f = facts as AgentCalibration["facts"];
     // 실행 순서와 문턱 순서 충족 여부 반환
-    return priorities(f) && precedes(f) && order(f);
+    return priorities(f) && priorityOrder(f) && order(f);
 }
 
 // 설명 한 줄과 연결 식별자의 자료 구조 정의

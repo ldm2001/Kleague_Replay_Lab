@@ -1,11 +1,17 @@
 # 아직 선언하지 않은 자료형도 표기에 사용할 수 있도록 해석 시점 연기
 from __future__ import annotations
+# 병렬 아핀 변환을 실행할 스레드 풀 도구 읽음
+from concurrent.futures import ThreadPoolExecutor
 # 원본과 분리된 사본 생성 도구 읽음
 from copy import deepcopy
 # 설치 라이브러리 버전 조회 도구 읽음
 from importlib.metadata import version
+# CPU 코어 수 조회 도구 읽음
+import os
 # 파일 경로를 운영체제에 맞춰 다룰 도구 읽음
 from pathlib import Path
+# 경량 출력 전달 객체 생성 도구 읽음
+from types import SimpleNamespace
 # 입출력 자료형과 호출 규약 읽음
 from typing import Any
 # 영상과 모델 결과를 배열로 다룰 수치 도구 읽음
@@ -46,19 +52,28 @@ _PREPROCESSING = {
 
 # 추론 시점에만 필요한 대형 실행 환경을 모듈 적재와 분리해 지연 읽음
 def runtimeBundle():
+    # 4차원 일괄 가우시안 필터 도구 읽음
+    from scipy.ndimage import gaussian_filter
     # 검증된 모델의 텐서 추론 도구 읽음
     import torch
     # 고정 검출·자세 모델의 입력 처리와 추론 도구 읽음
     import transformers
     # 고정 검출·자세 모델의 입력 처리와 추론 도구 읽음
     from transformers import VitPoseForPoseEstimation
+    # 전처리 묶음 반환 형식 읽음
+    from transformers.image_processing_utils import BatchFeature
     # 모델 실행 도구 모델 목록 자세 추정 모델 영상 처리 영상 처리기 자세 추정 모델 관련 함수와 자료형 읽음
     from transformers.models.vitpose.image_processing_pil_vitpose import (
-        VitPoseImageProcessorPil, get_warp_matrix, scipy_warp_affine,
+        VitPoseImageProcessorPil,
+        box_to_center_and_scale,
+        get_keypoint_predictions,
+        get_warp_matrix,
+        scipy_warp_affine,
+        transform_preds,
     )
 
     # 삼원색 영상 자세 모델 자세 영상 입력 처리기 영상 처리기의 필드와 동작을 묶을 자료형 선언
-    class RgbVitPoseImageProcessorPil(VitPoseImageProcessorPil):
+    class VitPoseProcessor(VitPoseImageProcessorPil):
 
         # 자세 입력 영상을 지정한 중심·배율·회전에 맞춰 변환
         def affine_transform(self, image, center, scale, rotation, size):
@@ -74,8 +89,133 @@ def runtimeBundle():
             # 모델이 요구하는 채널과 높이 및 너비 순서로 되돌려 반환
             return transformed.transpose(2, 0, 1)
 
+        # 병렬 아핀 변환과 일괄 텐서 정규화로 전처리 병목 축소
+        def _preprocess(
+            self,
+            images,
+            do_resize,
+            size,
+            resample,
+            do_center_crop,
+            crop_size,
+            do_rescale,
+            rescale_factor,
+            do_normalize,
+            image_mean,
+            image_std,
+            do_pad,
+            pad_size,
+            return_tensors,
+            do_affine_transform=True,
+            normalize_factor=200.0,
+            boxes=None,
+            **kwargs,
+        ):
+            # 파이토치 텐서와 상자 변환 경로가 아닌 경우 상위 기본 전처리 사용
+            if boxes is None or not do_affine_transform or return_tensors != "pt":
+                return super()._preprocess(
+                    images=images,
+                    do_resize=do_resize,
+                    size=size,
+                    resample=resample,
+                    do_center_crop=do_center_crop,
+                    crop_size=crop_size,
+                    do_rescale=do_rescale,
+                    rescale_factor=rescale_factor,
+                    do_normalize=do_normalize,
+                    image_mean=image_mean,
+                    image_std=image_std,
+                    do_pad=do_pad,
+                    pad_size=pad_size,
+                    return_tensors=return_tensors,
+                    do_affine_transform=do_affine_transform,
+                    normalize_factor=normalize_factor,
+                    boxes=boxes,
+                    **kwargs,
+                )
+            # 영상과 사람 상자별 아핀 변환 작업 목록 구성
+            tasks = [
+                (image, box)
+                for image, image_boxes in zip(images, boxes)
+                for box in image_boxes
+            ]
+
+            # 단일 사람 상자의 중심·배율 계산과 SciPy 아핀 변환 수행
+            def crop(item):
+                image, box = item
+                center, scale = box_to_center_and_scale(
+                    box,
+                    image_width=size.width,
+                    image_height=size.height,
+                    normalize_factor=normalize_factor,
+                )
+                return self.affine_transform(image, center, scale, rotation=0, size=size)
+
+            # 복수 사람 상자는 GIL을 해제하는 SciPy 아핀 변환을 스레드 풀로 병렬 실행
+            if len(tasks) > 1:
+                pool = getattr(self, "_warp_pool", None)
+                if pool is None:
+                    pool = ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4))
+                    self._warp_pool = pool
+                transformed = list(pool.map(crop, tasks))
+            else:
+                transformed = [crop(item) for item in tasks]
+            # 변환 결과를 단일 단정밀도 텐서로 묶고 스케일과 정규화를 일괄 적용
+            tensor = torch.from_numpy(np.stack(transformed, axis=0)).to(dtype=torch.float32)
+            if do_rescale:
+                tensor.mul_(float(rescale_factor))
+            if do_normalize:
+                mean = torch.tensor(image_mean, dtype=torch.float32).view(1, 3, 1, 1)
+                std = torch.tensor(image_std, dtype=torch.float32).view(1, 3, 1, 1)
+                tensor.sub_(mean).div_(std)
+            return BatchFeature(data={"pixel_values": tensor})
+
+        # 4차원 일괄 가우시안 필터를 사용하는 비트 동일 DARK 후처리
+        def keypoints_from_heatmaps(self, heatmaps, center, scale, kernel=11):
+            batch_size, num_keypoints, height, width = heatmaps.shape
+            coords, scores = get_keypoint_predictions(heatmaps)
+            radius = int((kernel - 1) // 2)
+            # 2차원 반복 호출 대신 4차원 한 번의 필터로 동일한 공간 가우시안 적용
+            filtered = gaussian_filter(
+                heatmaps, sigma=0.8, radius=(radius, radius), axes=(-2, -1)
+            )
+            filtered = np.log(np.clip(filtered, 0.001, 50))
+            padded = np.pad(filtered, ((0, 0), (0, 0), (1, 1), (1, 1)), mode="edge").flatten()
+            num_coords = coords.shape[0]
+            index = coords[..., 0] + 1 + (coords[..., 1] + 1) * (width + 2)
+            index += (width + 2) * (height + 2) * np.arange(0, batch_size * num_keypoints).reshape(
+                -1, num_keypoints
+            )
+            index = index.astype(int).reshape(-1, 1)
+            i_ = padded[index]
+            ix1 = padded[index + 1]
+            iy1 = padded[index + width + 2]
+            ix1y1 = padded[index + width + 3]
+            ix1_y1_ = padded[index - width - 3]
+            ix1_ = padded[index - 1]
+            iy1_ = padded[index - 2 - width]
+            dx = 0.5 * (ix1 - ix1_)
+            dy = 0.5 * (iy1 - iy1_)
+            derivative = np.concatenate([dx, dy], axis=1).reshape(num_coords, num_keypoints, 2, 1)
+            dxx = ix1 - 2 * i_ + ix1_
+            dyy = iy1 - 2 * i_ + iy1_
+            dxy = 0.5 * (ix1y1 - ix1 - iy1 + i_ + i_ - ix1_ - iy1_ + ix1_y1_)
+            hessian = np.concatenate([dxx, dxy, dxy, dyy], axis=1).reshape(
+                num_coords, num_keypoints, 2, 2
+            )
+            hessian = np.linalg.inv(hessian + np.finfo(np.float32).eps * np.eye(2))
+            preds = coords - np.einsum("ijmn,ijnk->ijmk", hessian, derivative).squeeze()
+            for index_item in range(batch_size):
+                preds[index_item] = transform_preds(
+                    preds[index_item],
+                    center=center[index_item],
+                    scale=scale[index_item],
+                    output_size=[height, width],
+                )
+            return preds, scores
+
     # 여러 값을 순서대로 모은 자료 반환
-    return torch, transformers, RgbVitPoseImageProcessorPil, VitPoseForPoseEstimation
+    return torch, transformers, VitPoseProcessor, VitPoseForPoseEstimation
 
 # 모델 설정이 승인된 구조와 로컬 실행 조건을 만족하는지 확인
 def safeConfig(config: Any) -> bool:
@@ -101,7 +241,7 @@ def safeConfig(config: Any) -> bool:
     )
 
 # 원본 상자 좌표를 자세 모델 입력 좌표로 연결하는 변환을 생성
-def inputTransform(
+def cropTransform(
     box: list[float],
 ) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
     # 모델 실행 환경을 모듈 적재와 분리하도록 변환 함수 지연 읽음
@@ -180,6 +320,26 @@ class VitPoseEstimator:
         model.to(device, dtype=torch.float32)
         # 모델의 학습 동작을 끄고 추론용 상태 설정
         model.eval()
+        # 고정 단일 전문가 추론 활성 상태 플래그 초기화
+        self._pin_expert = False
+        # 모든 전문가 분기가 항상 0번으로 고정되므로 미사용 5개 전문가 연산 우회 연결
+        if callable(getattr(model, "modules", None)):
+            for submodule in model.modules():
+                if type(submodule).__name__ == "VitPoseNaiveMoe" and len(submodule) > _EXPERT_INDEX:
+                    original_forward = submodule.forward
+
+                    # 고정 전문가 활성 시 선택된 선형 계층만 직접 호출
+                    def expertForward(
+                        hidden_state,
+                        indices,
+                        _module=submodule,
+                        _original=original_forward,
+                    ):
+                        if self._pin_expert:
+                            return _module[_EXPERT_INDEX](hidden_state)
+                        return _original(hidden_state, indices)
+
+                    submodule.forward = expertForward
 
         # 텐서 추론 도구에 텐서 실행 도구 저장
         self._torch = torch
@@ -308,11 +468,11 @@ class VitPoseEstimator:
                 [x1, y1, x2 - x1, y2 - y1] for x1, y1, x2, y2 in (person.box for person in people)
             ]
             # 각 사람 상자의 실제 입력 변환을 보존해 관절 좌표의 근거 기록
-            matrices = tuple(inputTransform(box) for box in boxes)
-            # 입력 묶음에 지정 장치와 자료형으로 옮긴 값 저장
+            matrices = tuple(cropTransform(box) for box in boxes)
+            # 입력 묶음을 CPU에서 먼저 생성해 장치 동기화 없이 유한성 검사 수행
             inputs = self._processor(
                 images=rgb, boxes=[boxes], input_data_format="channels_last", return_tensors="pt"
-            ).to(self._device)
+            )
             # 화소 수에 화소 값 목록의 키에 해당하는 값 저장
             pixels = inputs.get("pixel_values")
             # 자세 전처리의 자료 형식과 허용 조건 확인
@@ -324,14 +484,21 @@ class VitPoseEstimator:
             ):
                 # 자세 전처리 유효하지 않음 오류 알림
                 raise ValueError("POSE_PREPROCESSING_INVALID")
+            # 검사 통과 후에만 추론 장치로 입력 텐서 이동
+            device_inputs = inputs.to(self._device)
             # 학습 자료 구분 순번에 전체 처리 결과 저장
             dataset_index = self._torch.full(
                 (len(people),), _EXPERT_INDEX, dtype=self._torch.long, device=self._device
             )
             # 처리 종료 시 정리되도록 학습용 기울기 기록을 끈 추론 문맥 사용
             with self._torch.inference_mode():
-                # 출력 목록에 모델 처리 결과 저장
-                outputs = self._model(**inputs, dataset_index=dataset_index)
+                # 고정 0번 전문가 우회 활성화
+                self._pin_expert = True
+                try:
+                    # 출력 목록에 모델 처리 결과 저장
+                    outputs = self._model(**device_inputs, dataset_index=dataset_index)
+                finally:
+                    self._pin_expert = False
                 # 관절점 열지도에 출력 목록의 속성 또는 기본값 저장
                 heatmaps = getattr(outputs, "heatmaps", None)
                 # 자세 출력의 자료 형식과 허용 조건 확인
@@ -339,13 +506,17 @@ class VitPoseEstimator:
                     not isinstance(heatmaps, self._torch.Tensor)
                     or tuple(heatmaps.shape) != (len(people), 17, 64, 48)
                     or heatmaps.dtype != self._torch.float32
-                    or not self._torch.isfinite(heatmaps).all().item()
                 ):
+                    # 자세 출력 유효하지 않음 오류 알림
+                    raise ValueError("POSE_OUTPUT_INVALID")
+                # 열지도를 한 번만 CPU로 옮겨 유한성 검사와 DARK 후처리에 공유
+                cpu_heatmaps = heatmaps.detach().cpu()
+                if not self._torch.isfinite(cpu_heatmaps).all().item():
                     # 자세 출력 유효하지 않음 오류 알림
                     raise ValueError("POSE_OUTPUT_INVALID")
                 # 처리된에 후처리 프로세스 자세 추정 처리 결과 저장
                 processed = self._processor.post_process_pose_estimation(
-                    outputs,
+                    SimpleNamespace(heatmaps=cpu_heatmaps),
                     boxes=[boxes],
                     kernel_size=11,
                     threshold=None,

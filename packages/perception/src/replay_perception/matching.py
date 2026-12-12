@@ -39,7 +39,7 @@ def iou(first: tuple[float, ...], second: tuple[float, ...]) -> float:
     return min(1., intersection / union) if union > 0 else 0.
 
 # 최고 점수와 차순위 점수를 찾아 매칭의 모호성을 비교
-def best(values: list[float]) -> tuple[int, float, float]:
+def topScore(values: list[float]) -> tuple[int, float, float]:
     # 점수가 높은 순서로 정렬하고 동점은 원래 순번으로 안정적으로 구분
     ordered = sorted(enumerate(values), key=lambda pair: (-pair[1], pair[0]))
     # 순번·모델 출력 점수에 정렬 결과의 선택 항목 저장
@@ -88,13 +88,13 @@ def assignments(
     # 모든 사람 상자와 역할 상자의 조합별 겹침 비율 표 생성
     overlaps = [[iou(person.box, role.box) for role in candidates] for person in people]
     # 역방향 최고 후보도 확인해 여러 사람을 한 역할에 잘못 연결하는 경우 방지
-    reverse = [best([row[index] for row in overlaps]) for index in range(len(candidates))]
+    reverse = [topScore([row[index] for row in overlaps]) for index in range(len(candidates))]
     # 결과를 모를 빈 자료 생성
     result = []
     # 순번을 붙인 항목 목록에서 원본 순번·사람을 하나씩 읽음
     for source_index, person in enumerate(people):
         # 역할 순번·겹침·점수 차이에 최고 순번과 점수 및 차순위 차이 저장
-        role_index, overlap, margin = best(overlaps[source_index])
+        role_index, overlap, margin = topScore(overlaps[source_index])
         # 경계의 부동소수점 오차를 완화하면서 최소 겹침 기준 확인
         if overlap + 1e-12 < MIN_IOU:
             # 결과에 역할 가설 처리 결과 추가

@@ -16,9 +16,9 @@ from replay_video.infrastructure.interactions import enrichment
 from replay_video.infrastructure.perception import (
     PerceptionAdapter,
     adaptation,
+    cacheReset,
     candidateWindows,
-    clearModelCache,
-    localObservations,
+    localScan,
 )
 from replay_video.worker import job
 
@@ -40,7 +40,7 @@ def observation(identifier="official-one", start=3000, end=3500):
     }
 
 # 시험용 로컬 보고서 반환
-def local_report(source, root, *, observations=None):
+def localPayload(source, root, *, observations=None):
     # 파일 경로를 시험용 기준 경로에서 구성
     path = root / "perception" / "perception.jsonl.gz"
     # 파일 경로의 상위 디렉터리를 시험용으로 생성
@@ -108,13 +108,13 @@ def setup(tmp_path):
     return source, metadata, shots
 
 # 사실 생성 없는 제한된 기타 관측 후보 확인
-def test_observer_episode_creates_bounded_other_candidate_without_facts(tmp_path):
+def test_observer_candidate(tmp_path):
     # 새 사건 후보 생성 시험용 원본과 시간축 및 샷 준비
     source, metadata, shots = setup(tmp_path)
     # 출력 기준 경로를 시험용 기준 경로에서 구성
     root = tmp_path / "out"
     # 로컬 비공개 산출물과 연결된 인식 보고서 생성
-    raw = local_report(source, root)
+    raw = localPayload(source, root)
     # 모델 관측을 미검증 상태의 규정 입력 계약으로 변환
     result = adaptation(raw, root, metadata, (), shots)
     # 변화 후보 목록의 선택 항목을 후속 비교에 사용할 값으로 보관
@@ -147,7 +147,7 @@ def test_observer_episode_creates_bounded_other_candidate_without_facts(tmp_path
     assert "observations" not in result.perception
 
 # 겹친 기존 후보와 구형 메타데이터 보존 확인
-def test_overlapping_existing_candidate_and_legacy_metadata_are_preserved(tmp_path):
+def test_candidate_overlap(tmp_path):
     # 기존 후보 보강 시험용 원본과 샷 구간 준비
     source, metadata, shots = setup(tmp_path)
     # 출력 기준 경로를 시험용 기준 경로에서 구성
@@ -157,7 +157,7 @@ def test_overlapping_existing_candidate_and_legacy_metadata_are_preserved(tmp_pa
         4, "OTHER", 2000, 4000, 2500, 0.8, "MEDIUM", ("motion",), (0,), tracking={"sampleCount": 5}
     )
     # 모델 관측을 미검증 상태의 규정 입력 계약으로 변환
-    result = adaptation(local_report(source, root), root, metadata, (existing,), shots)
+    result = adaptation(localPayload(source, root), root, metadata, (existing,), shots)
     # 변화 후보 목록의 개수가 1과 일치하는지 확인
     assert len(result.candidates) == 1
     # 변화 후보 목록의 선택 항목을 후속 비교에 사용할 값으로 보관
@@ -170,13 +170,13 @@ def test_overlapping_existing_candidate_and_legacy_metadata_are_preserved(tmp_pa
     assert candidate.start_ms <= 1500 and candidate.end_ms >= 6500
 
 # 후보 한도 초과 요약의 명시적 절단 확인
-def test_summaries_beyond_candidate_budget_are_explicitly_truncated(tmp_path, monkeypatch):
+def test_candidate_budget(tmp_path, monkeypatch):
     # 새 후보 개수 상한을 시험할 원본과 시간축 준비
     source, metadata, shots = setup(tmp_path)
     # 출력 기준 경로를 시험용 기준 경로에서 구성
     root = tmp_path / "out"
     # 새 사건이 여러 개 있는 로컬 인식 보고서 생성
-    raw = local_report(
+    raw = localPayload(
         source, root, observations=[observation("a", 100, 200), observation("b", 8000, 8500)]
     )
     # 소수 관측으로 상한 초과를 재현하도록 신규 후보 한도 축소
@@ -191,13 +191,13 @@ def test_summaries_beyond_candidate_budget_are_explicitly_truncated(tmp_path, mo
     assert "INCIDENT_SUMMARY_LIMIT" in result.perception["summary"]["reasons"]
 
 # 진단 산출물의 작업 경로 외 참조 차단 확인
-def test_diagnostic_artifact_cannot_reference_a_file_outside_job_root(tmp_path):
+def test_artifact_boundary(tmp_path):
     # 잘못된 보고서 검증용 정상 원본과 샷 준비
     source, metadata, shots = setup(tmp_path)
     # 출력 기준 경로를 시험용 기준 경로에서 구성
     root = tmp_path / "out"
     # 변조할 필드 이외는 정상인 로컬 인식 보고서 생성
-    raw = local_report(source, root)
+    raw = localPayload(source, root)
     # 입력 영상을 후속 비교에 사용할 값으로 보관
     raw["artifact"]["path"] = str(source)
     # 진단 산출물의 작업 경로 외 참조 차단을 위한 예상 예외 확인
@@ -206,7 +206,7 @@ def test_diagnostic_artifact_cannot_reference_a_file_outside_job_root(tmp_path):
         adaptation(raw, root, metadata, (), shots)
 
 # 기존 용량 초과에도 관측 후보의 시간 클립 확보 확인
-def test_observation_candidates_always_receive_temporal_clip_even_over_legacy_budget(
+def test_observer_clip_budget(
     tmp_path, monkeypatch
 ):
     # 샷 메타데이터 누락 시험에 사용할 원본과 시간축 준비
@@ -222,18 +222,18 @@ def test_observation_candidates_always_receive_temporal_clip_even_over_legacy_bu
     )
 
     # 저장된 클립 반환
-    def saved_clip(source, path, start, end):
+    def clipStub(source, path, start, end):
         # 파일 경로에 시험 내용을 기록
         path.write_bytes(b"clip")
     # 증거 생성 경로를 통제하도록 프레임·클립 처리 대역 연결
-    monkeypatch.setattr("replay_video.infrastructure.evidence.clip", saved_clip)
+    monkeypatch.setattr("replay_video.infrastructure.evidence.clip", clipStub)
     # 변화 후보의 프레임과 클립 증거 생성
     result = evidence(source, tmp_path / "out", metadata, (candidate,), max_clips=0)
     # 종류 목록이 예상 계약과 일치하는지 확인
     assert [item.kind for item in result] == ["FRAME", "CLIP"]
 
 # 증거 생성 전 관측과 실제 시간 클립만 연결 확인
-def test_pipeline_observes_before_evidence_and_binds_only_actual_temporal_clips(tmp_path):
+def test_pipeline_order(tmp_path):
     # 운영 파이프라인 연결 시험용 원본과 메타데이터 준비
     source, metadata, shots = setup(tmp_path)
     # 출력 기준 경로를 시험용 기준 경로에서 구성
@@ -242,16 +242,16 @@ def test_pipeline_observes_before_evidence_and_binds_only_actual_temporal_clips(
     calls = []
 
     # 관측 모형
-    def observe(source, target, meta, candidates, actual_shots):
+    def perceptionPort(source, target, meta, candidates, actual_shots):
         # 호출 이력에 이번 항목 추가
         calls.append("perception")
         # 모델 관측을 미검증 상태의 규정 입력 계약으로 변환 결과 반환
         return adaptation(
-            local_report(source, target), target, meta, candidates, actual_shots
+            localPayload(source, target), target, meta, candidates, actual_shots
         )
 
     # 증거 포트 모형
-    def evidence_port(source, target, meta, candidates):
+    def evidencePort(source, target, meta, candidates):
         # 호출 이력에 이번 항목 추가
         calls.append("evidence")
         # 변화 후보 목록의 선택 항목을 후속 비교에 사용할 값으로 보관
@@ -284,8 +284,8 @@ def test_pipeline_observes_before_evidence_and_binds_only_actual_temporal_clips(
         probe=lambda value: metadata,
         shots=lambda source, meta: shots,
         candidates=lambda source, meta, shots: (),
-        evidence=evidence_port,
-        perception=observe,
+        evidence=evidencePort,
+        perception=perceptionPort,
         private_observations=enrichment,
     )
     # 시험 입력으로 전체 영상 처리 단계 실행
@@ -310,7 +310,7 @@ def test_pipeline_observes_before_evidence_and_binds_only_actual_temporal_clips(
     assert (root / "perception/perception.jsonl.gz").is_file()
 
 # 관측 포트 없는 새 파이프라인 실행 차단 확인
-def test_new_pipeline_version_cannot_silently_run_without_observer_port(tmp_path):
+def test_required_port(tmp_path):
     # 불완전 인식 범위를 보존할 시험 원본과 샷 준비
     source, metadata, shots = setup(tmp_path)
     # 시험에 필요한 파이프라인 단계별 대역 묶음 생성
@@ -326,7 +326,7 @@ def test_new_pipeline_version_cannot_silently_run_without_observer_port(tmp_path
         pipeline(source, tmp_path / "out", ports=ports, pipeline_version="video-local-observers-v1")
 
 # 기본 분석의 운영 포트 선택과 검증 단계 모델 미사용 확인
-def test_default_analyze_job_selects_operating_ports_but_validation_never_loads_models(
+def test_operating_selection(
     tmp_path, monkeypatch
 ):
     # 작업자 기본 운영 포트 연결 시험용 원본과 시간축 준비
@@ -335,9 +335,9 @@ def test_default_analyze_job_selects_operating_ports_but_validation_never_loads_
     called = []
 
     # 관측 결과 반환
-    def observed(source, target, meta, candidates, shots):
+    def observerPort(source, target, meta, candidates, shots):
         # 관측 배열이 비어 있는 정상 인식 보고서 생성
-        raw = local_report(source, target, observations=[])
+        raw = localPayload(source, target, observations=[])
         # 음향 부재를 정상 탐색 완료와 구별하는 탐색 대역 생성
         absent = AudioScan(
             AudioScanStatus.ABSENT, "AUDIO_STREAM_ABSENT", (), None, None, None, None, None, None, 0
@@ -354,7 +354,7 @@ def test_default_analyze_job_selects_operating_ports_but_validation_never_loads_
         return adaptation(raw, target, meta, candidates, shots)
 
     # 운영 포트 모형
-    def operating(**kwargs):
+    def operatingPorts(**kwargs):
         # 해시 계산 호출 여부에 이번 항목 추가
         called.append(kwargs)
         # 시험에 필요한 파이프라인 단계별 대역 묶음 결과 반환
@@ -363,12 +363,12 @@ def test_default_analyze_job_selects_operating_ports_but_validation_never_loads_
             shots=lambda source, meta: shots,
             candidates=lambda source, meta, shots: (),
             evidence=lambda *args: (),
-            perception=observed,
+            perception=observerPort,
         )
     # 실제 모델 로드 대신 시험용 운영 포트 구성 함수 연결
-    monkeypatch.setattr("replay_video.worker.operating", operating)
+    monkeypatch.setattr("replay_video.worker.operating", operatingPorts)
     # 실제 영상 조회 대신 준비한 메타데이터 공급
-    monkeypatch.setattr("replay_video.worker.probe", lambda source: metadata)
+    monkeypatch.setattr("replay_video.worker.videoMeta", lambda source: metadata)
     # 시험 값을 비교에 사용할 고정 시험 자료로 구성
     value = {"job_id": "one", "job_type": "VALIDATE_VIDEO", "source_path": str(source)}
     # 종류가 예상 계약과 일치하는지 확인
@@ -386,7 +386,7 @@ def test_default_analyze_job_selects_operating_ports_but_validation_never_loads_
     )
 
 # 운영 포트 상실 후 기본 경로 대체 금지 확인
-def test_default_operating_factory_cannot_fall_back_to_baseline_after_losing_its_port(
+def test_operating_requirement(
     tmp_path, monkeypatch
 ):
     # 모델 호출 전 계약 검증용 원본과 샷 준비
@@ -414,13 +414,13 @@ def test_default_operating_factory_cannot_fall_back_to_baseline_after_losing_its
         )
 
 # 확장 후보의 원본 전체 탐색 기반 추적 재집계 확인
-def test_expanded_candidate_tracking_is_recounted_from_original_full_scan(tmp_path):
+def test_tracking_recount(tmp_path):
     # 상호작용 관측 보강용 원본과 시간축 및 샷 준비
     source, metadata, shots = setup(tmp_path)
     # 출력 기준 경로를 시험용 기준 경로에서 구성
     root = tmp_path / "out"
     # 상호작용 기록을 넣을 로컬 인식 보고서 생성
-    raw = local_report(source, root)
+    raw = localPayload(source, root)
     # 변화 구간과 대표 시각을 가진 시험 후보 생성
     previous = Candidate(
         4,
@@ -475,13 +475,13 @@ def test_expanded_candidate_tracking_is_recounted_from_original_full_scan(tmp_pa
     assert previous.tracking["sampleCount"] == 1
 
 # 추적 갱신의 다른 원본 탐색 거부 확인
-def test_tracking_refresh_rejects_another_source_scan(tmp_path):
+def test_tracking_source_mismatch(tmp_path):
     # 관측 취소 경로를 시험할 원본과 샷 준비
     source, metadata, shots = setup(tmp_path)
     # 출력 기준 경로를 시험용 기준 경로에서 구성
     root = tmp_path / "out"
     # 취소 직전 사용할 정상 인식 보고서 생성
-    raw = local_report(source, root)
+    raw = localPayload(source, root)
     # 추적 정보를 시험용 기준 경로에서 구성
     tracking = root / "tracking"
     # 추적 정보를 시험용으로 생성
@@ -500,7 +500,7 @@ def test_tracking_refresh_rejects_another_source_scan(tmp_path):
         adapter(source, root, metadata, (), shots)
 
 # 후보 구간의 여유 확장과 인접 병합 및 범위 제한 확인
-def test_candidate_windows_pad_and_merge_adjacent_candidates():
+def test_window_spans():
     # 인접한 두 후보와 떨어진 후보 및 끝 경계 후보 구성
     items = (
         Candidate(1, "OTHER", 1000, 2000, 1500, 0.5, "MEDIUM", ("motion",), (0,)),
@@ -515,7 +515,7 @@ def test_candidate_windows_pad_and_merge_adjacent_candidates():
     assert candidateWindows((), 10000) is None
 
 # 득점·코너 후보 핵심 구간 축소와 누적 시간 예산 우선 선별 확인
-def test_candidate_windows_prioritizes_events_and_respects_budget():
+def test_window_priority():
     # 세트피스·득점 단서·다수 일반 변화 후보 구성
     corner = Candidate(
         1,
@@ -551,7 +551,7 @@ def test_candidate_windows_prioritizes_events_and_respects_budget():
     assert sum(end - start for start, end in windows) <= 20000
 
 # 후보 구간 한정 전달과 진행 보고 묶기 및 전체 범위 전환 확인
-def test_adapter_passes_candidate_windows_and_throttles_progress_reports(tmp_path, monkeypatch):
+def test_window_progress(tmp_path, monkeypatch):
     # 시험용 원본과 메타데이터 및 샷 준비
     source, metadata, shots = setup(tmp_path)
     # 출력 기준 경로 구성
@@ -563,20 +563,20 @@ def test_adapter_passes_candidate_windows_and_throttles_progress_reports(tmp_pat
     reported = []
 
     # 관측 호출 인자 기록과 대량 표본 진행률 모사
-    def fake_observe(src, output, **kwargs):
+    def scanStub(src, output, **kwargs):
         captured.update(kwargs)
         for index in range(1, 201):
             kwargs["progress"](
                 {"processedSamples": index, "expectedSamples": 200, "timestampMs": index * 10}
             )
-        return local_report(src, root)
+        return localPayload(src, root)
 
     # 단조 시계가 빠르게 진행되지 않는 환경 고정
     monkeypatch.setattr("replay_video.infrastructure.perception.time.monotonic", lambda: 100.0)
     # 기본 후보 한정 범위의 어댑터 실행
     adapter = PerceptionAdapter(
         progress=lambda stage, percent, msg: reported.append((stage, percent, msg)),
-        observe=fake_observe,
+        observe=scanStub,
     )
     adapter(source, root, metadata, (candidate,), shots)
     # 후보 구간에 전후 여유를 더한 구간이 관측기로 전달되는지 확인
@@ -588,57 +588,57 @@ def test_adapter_passes_candidate_windows_and_throttles_progress_reports(tmp_pat
     # 전체 스캔 범위 지정 시 후보 한정 구간을 전달하지 않는지 확인
     captured.clear()
     monkeypatch.setenv("WORKER_PERCEPTION_SCOPE", "full")
-    PerceptionAdapter(observe=fake_observe)(source, root, metadata, (candidate,), shots)
+    PerceptionAdapter(observe=scanStub)(source, root, metadata, (candidate,), shots)
     assert "windows" not in captured
 
 # 동일 장치와 경로에서 승인 모델 캐시 재사용과 초기화 확인
-def test_local_observations_reuses_cached_models_and_clears_cache(tmp_path, monkeypatch):
+def test_model_cache(tmp_path, monkeypatch):
     # 각 모델 적재 횟수 기록 공간 준비
     loads = {"detector": 0, "role": 0, "pose": 0, "runs": 0}
 
     # 검출기 모형 선언
-    class FakeDetector:
+    class StubDetector:
         def __init__(self, path, device="cpu"):
             loads["detector"] += 1
             self.path, self.device = path, device
 
     # 역할 모델 모형 선언
-    class FakeRole:
+    class StubRole:
         def __init__(self, path, device="cpu"):
             loads["role"] += 1
             self.path, self.device = path, device
 
     # 자세 모델 모형 선언
-    class FakePose:
+    class StubPose:
         def __init__(self, path, device="cpu"):
             loads["pose"] += 1
             self.path, self.device = path, device
 
     # 모델 묶음 모형 선언
-    class FakeBundle:
+    class StubBundle:
         def __init__(self, detector, role, pose):
             self.detector, self.role, self.pose = detector, role, pose
 
     # 관측 실행 모형 정의
-    def fake_observations(source, output, models, **kwargs):
+    def stubObservations(source, output, models, **kwargs):
         loads["runs"] += 1
         return {"models": models, "windows": kwargs.get("windows")}
 
     # 모듈 계층 대역 생성
     pkg = ModuleType("replay_perception")
     mod_detector = ModuleType("replay_perception.detector")
-    mod_detector.RtdetrDetector = FakeDetector
+    mod_detector.RtdetrDetector = StubDetector
     mod_assets = ModuleType("replay_perception.assets")
     mod_assets.directory = lambda: tmp_path / "detector"
     mod_weights = ModuleType("replay_perception.weights")
     mod_weights.directory = lambda kind: tmp_path / kind
     mod_operational = ModuleType("replay_perception.operational")
-    mod_operational.ObserverModels = FakeBundle
-    mod_operational.observations = fake_observations
+    mod_operational.ObserverModels = StubBundle
+    mod_operational.observations = stubObservations
     mod_pose = ModuleType("replay_perception.pose")
-    mod_pose.VitPoseEstimator = FakePose
+    mod_pose.VitPoseEstimator = StubPose
     mod_roles = ModuleType("replay_perception.roles")
-    mod_roles.YoloRoleDetector = FakeRole
+    mod_roles.YoloRoleDetector = StubRole
 
     for name, module in (
         ("replay_perception", pkg),
@@ -651,16 +651,16 @@ def test_local_observations_reuses_cached_models_and_clears_cache(tmp_path, monk
     ):
         monkeypatch.setitem(sys.modules, name, module)
 
-    clearModelCache()
+    cacheReset()
     try:
-        first = localObservations(tmp_path / "a.mp4", tmp_path / "o1", duration_ms=1000, windows=((0, 500),))
-        second = localObservations(tmp_path / "b.mp4", tmp_path / "o2", duration_ms=1000)
+        first = localScan(tmp_path / "a.mp4", tmp_path / "o1", duration_ms=1000, windows=((0, 500),))
+        second = localScan(tmp_path / "b.mp4", tmp_path / "o2", duration_ms=1000)
         assert first["models"] is second["models"]
         assert first["windows"] == ((0, 500),)
         assert loads == {"detector": 1, "role": 1, "pose": 1, "runs": 2}
-        clearModelCache()
-        third = localObservations(tmp_path / "c.mp4", tmp_path / "o3", duration_ms=1000)
+        cacheReset()
+        third = localScan(tmp_path / "c.mp4", tmp_path / "o3", duration_ms=1000)
         assert third["models"] is not first["models"]
         assert loads == {"detector": 2, "role": 2, "pose": 2, "runs": 3}
     finally:
-        clearModelCache()
+        cacheReset()

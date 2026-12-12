@@ -1,6 +1,6 @@
 // 분석 처리 유스케이스와 저장소 계약 및 구간 불충족 오류 가져옴
 import {
-    RangeNotSatisfiableError,
+    ByteRangeError,
     type AssetInput,
     type AssetResult,
     type EvidenceBody,
@@ -12,7 +12,7 @@ import { token } from "./cookie";
 // 증거 요청 처리 의존 기능 계약 정의
 export type EvidenceApiDependencies = Readonly<{
     // 접근 토큰에서 세션 기록을 찾는 기능
-    resolve: (token: string) => Promise<SessionRecord | null>;
+    lookup: (token: string) => Promise<SessionRecord | null>;
     // 소유권에 맞는 증거 자산 조회 기능
     asset: (input: AssetInput) => Promise<AssetResult>;
     // 요청 바이트 구간이 있으면 해당 구간만 읽는 자료 본문
@@ -85,7 +85,7 @@ export const evidence = async (
     dependencies: EvidenceApiDependencies,
 ): Promise<Response> => {
     // 세션 쿠키로 익명 세션 조회
-    const record = await dependencies.resolve(token(request) ?? "");
+    const record = await dependencies.lookup(token(request) ?? "");
     // 세션이 없으면 증거 조회 차단
     if (!record) return error("UNAUTHORIZED", 401);
     // 증거 접근 권한 조회
@@ -110,7 +110,7 @@ export const evidence = async (
         object = await dependencies.body(asset.objectKey, requested);
     } catch (failure) {
         // 객체 크기 밖 구간 요청 응답
-        if (failure instanceof RangeNotSatisfiableError) return error("RANGE_NOT_SATISFIABLE", 416);
+        if (failure instanceof ByteRangeError) return error("RANGE_NOT_SATISFIABLE", 416);
         // 저장소 오류 전달
         throw failure;
     }

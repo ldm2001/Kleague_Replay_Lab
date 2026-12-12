@@ -6,7 +6,7 @@ describe("holding rule sources", () => {
         ["ifab-2025-26", "178", "110", "70", "125", "129", "115"],
         ["ifab-2026-27", "200", "116", "74", "131", "135", "121"]
     ])(
-        "pins holding and restart references to the %s edition",
+        "holding restart references %s",
         (id, definition, offence, advantage, beneficiary, penalty, continued) => {
             // 규정목록 시험용 규정집 결과 준비
             const rules = ruleSet(id)!;
@@ -20,7 +20,7 @@ describe("holding rule sources", () => {
                 ["LAW_12_CONTINUING_HOLDING", continued]
             ] as const) {
                 // 인용목록 시험용 규정목록 결과 준비
-                const citations = rules.cite(concept);
+                const citations = rules.citations(concept);
                 // 인용목록 길이의 0 초과 확인
                 expect(citations.length).toBeGreaterThan(0);
                 // 인용목록 중 선택 항목의 원본 페이지 및 판본 자료의 필드 일치 확인

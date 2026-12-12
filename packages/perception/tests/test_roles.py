@@ -45,7 +45,7 @@ from replay_perception import pose, roles
 
 
 # 실제 외부 실행을 대신할 시험 객체 정의
-class HarmlessUnapproved:
+class CustomType:
     # 추가 동작 없는 모의 구현 유지
     pass
 
@@ -141,7 +141,7 @@ def predictions(rows):
     return torch.tensor(rows, dtype=torch.float32).T.unsqueeze(0)
 
 # 역할 검출기 인터페이스 제공 확인
-def test_role_detector_api_is_available():
+def test_detector_api():
     # 호출 가능한 인터페이스 여부의 조건 충족 확인
     assert callable(roles.YoloRoleDetector)
 
@@ -149,7 +149,7 @@ def test_role_detector_api_is_available():
 @pytest.mark.parametrize(
     "device", ["cuda", "cuda:0", "auto", "", None, 0, np.array(["cpu", "mps"])]
 )
-def test_rejects_unsupported_device_before_assets(monkeypatch, tmp_path, device):
+def test_device_error(monkeypatch, tmp_path, device):
     # 고정 해시와 대조한 자산 정보의 금지된 호출 감시
     monkeypatch.setattr(roles, 'verification', lambda *_: pytest.fail("read invalid-device assets"))
     # 추론 장치 오류 발생 기대
@@ -158,7 +158,7 @@ def test_rejects_unsupported_device_before_assets(monkeypatch, tmp_path, device)
         roles.YoloRoleDetector(tmp_path, device=device)
 
 # 가속 장치 미지원 시 대체 방지 확인
-def test_unavailable_mps_does_not_fall_back(monkeypatch, tmp_path):
+def test_mps_error(monkeypatch, tmp_path):
     # 시험용 모델과 검증 기록을 갖춘 실행 환경 생성
     _, directory, _ = runtime(monkeypatch, tmp_path)
     # 추론 장치 사용 가능 여부의 시험 대역 주입
@@ -173,16 +173,16 @@ def test_unavailable_mps_does_not_fall_back(monkeypatch, tmp_path):
         roles.YoloRoleDetector(directory, device="mps")
 
 # 실행 환경·가중치 로드 전 해시 실패 확인
-def test_hash_failure_precedes_runtime_and_checkpoint_load(monkeypatch, tmp_path):
+def test_hash_order(monkeypatch, tmp_path):
     # 시험용 모델과 검증 기록을 갖춘 실행 환경 생성
     _, directory, _ = runtime(monkeypatch, tmp_path)
 
     # 손상된 입력 모사
-    def corrupt(*args):
+    def hash_error(*args):
         # 손상된 입력 모사의 예외 상황 재현
         raise ValueError("MODEL_HASH_MISMATCH")
     # 고정 해시와 대조한 자산 정보의 시험 대역 주입
-    monkeypatch.setattr(roles, 'verification', corrupt)
+    monkeypatch.setattr(roles, 'verification', hash_error)
     # 모델 실행 의존성 묶음의 금지된 호출 감시
     monkeypatch.setattr(
         roles, 'runtimeBundle', lambda: pytest.fail("runtime before verified assets")
@@ -193,7 +193,7 @@ def test_hash_failure_precedes_runtime_and_checkpoint_load(monkeypatch, tmp_path
         roles.YoloRoleDetector(directory)
 
 # 가중치 링크 해석 전 문자열 경로 검증 확인
-def test_verifies_lexical_path_before_resolving_symlink_for_checkpoint(monkeypatch, tmp_path):
+def test_symlink_order(monkeypatch, tmp_path):
     # 시험용 모델과 검증 기록을 갖춘 실행 환경 생성
     model, directory, metadata = runtime(monkeypatch, tmp_path)
     # 호출 순서 기록의 빈 누적 공간 생성
@@ -225,11 +225,11 @@ def test_verifies_lexical_path_before_resolving_symlink_for_checkpoint(monkeypat
     ]
 
 # 미승인 직렬화 객체의 로드 없는 안전 거부 확인
-def test_safe_loader_rejects_real_unapproved_pickle_without_loading(monkeypatch, tmp_path):
+def test_pickle_global(monkeypatch, tmp_path):
     # 시험 가중치 파일 준비
     checkpoint = tmp_path / "untrusted.pt"
     # 텐서 연산 의존성의 모의 가중치 기록
-    torch.save({"harmless": HarmlessUnapproved()}, checkpoint)
+    torch.save({"harmless": CustomType()}, checkpoint)
     # 모델 로드 인자의 금지된 호출 감시
     monkeypatch.setattr(
         torch, "load", lambda *args, **kwargs: pytest.fail("load before unsafe-global rejection")
@@ -240,7 +240,7 @@ def test_safe_loader_rejects_real_unapproved_pickle_without_loading(monkeypatch,
         roles.checkpointData(checkpoint, SimpleNamespace(torch=torch, trusted_classes=()))
 
 # 가중치 전용 안전 로드와 허용 목록 복원 확인
-def test_safe_loader_passes_weights_only_true_and_restores_allowlist(monkeypatch, tmp_path):
+def test_weights_only(monkeypatch, tmp_path):
     # 시험 가중치 파일 준비
     checkpoint = tmp_path / "tensor.pt"
     # 텐서 연산 의존성의 모의 가중치 기록
@@ -253,13 +253,13 @@ def test_safe_loader_passes_weights_only_true_and_restores_allowlist(monkeypatch
     before = torch.serialization.get_safe_globals().copy()
 
     # 호출 추적
-    def tracked(*args, **kwargs):
+    def loader_spy(*args, **kwargs):
         # 호출 이력에 현재 관측 추가
         calls.append(kwargs.copy())
         # 교체 전 원래 동작의 결과 반환
         return original(*args, **kwargs)
     # 모델 로드 인자의 시험 대역 주입
-    monkeypatch.setattr(torch, "load", tracked)
+    monkeypatch.setattr(torch, "load", loader_spy)
     # 허용 목록 검사를 거친 가중치 자료 생성
     result, globals_used = roles.checkpointData(
         checkpoint, SimpleNamespace(torch=torch, trusted_classes=())
@@ -276,20 +276,20 @@ def test_safe_loader_passes_weights_only_true_and_restores_allowlist(monkeypatch
     assert torch.serialization.get_safe_globals() == before
 
 # 기존 허용 목록의 미확인 전역 객체도 거부 확인
-def test_safe_loader_rejects_even_previously_allowlisted_unknown_global(tmp_path):
+def test_ambient_global(tmp_path):
     # 시험 가중치 파일 준비
     checkpoint = tmp_path / "globally-allowed.pt"
     # 텐서 연산 의존성의 모의 가중치 기록
-    torch.save({"unknown": HarmlessUnapproved()}, checkpoint)
+    torch.save({"unknown": CustomType()}, checkpoint)
     # 직렬화 객체 허용 목록 범위의 사용 구간 시작
-    with torch.serialization.safe_globals([HarmlessUnapproved]):
+    with torch.serialization.safe_globals([CustomType]):
         # 역할 관측 오류 발생 기대
         with pytest.raises(ValueError, match="ROLE_CHECKPOINT_AMBIENT_ALLOWLIST"):
             # 허용 목록 검사를 거친 가중치 자료 실행
             roles.checkpointData(checkpoint, SimpleNamespace(torch=torch, trusted_classes=()))
 
 # 역직렬화 전 불변 내용 해시 검사 확인
-def test_safe_loader_checks_immutable_payload_digest_before_deserialization(monkeypatch, tmp_path):
+def test_payload_digest(monkeypatch, tmp_path):
     # 파일 경로 준비
     path = tmp_path / "changed.pt"
     # 텐서 연산 의존성의 모의 가중치 기록
@@ -308,7 +308,7 @@ def test_safe_loader_checks_immutable_payload_digest_before_deserialization(monk
         )
 
 # 감사 중 경로 변경 시 해시 검증 내용 보존 확인
-def test_safe_loader_retains_hashed_payload_if_path_changes_during_audit(monkeypatch, tmp_path):
+def test_audit_snapshot(monkeypatch, tmp_path):
     # 파일 경로 준비
     path = tmp_path / "changed.pt"
     # 텐서 연산 의존성의 모의 가중치 기록
@@ -319,13 +319,13 @@ def test_safe_loader_retains_hashed_payload_if_path_changes_during_audit(monkeyp
     audit = torch.serialization.get_unsafe_globals_in_checkpoint
 
     # 파일 교체 후 감사
-    def replace_then_audit(stream):
+    def audit_hook(stream):
         # 텐서 연산 의존성의 모의 가중치 기록
         torch.save({"model": torch.tensor([2.0])}, path)
         # 호출 검사용 기록 반환
         return audit(stream)
     # 감사 중 경로 변경 시 해시 검증 내용 보존 의존성의 시험 대역 주입
-    monkeypatch.setattr(torch.serialization, "get_unsafe_globals_in_checkpoint", replace_then_audit)
+    monkeypatch.setattr(torch.serialization, "get_unsafe_globals_in_checkpoint", audit_hook)
     # 허용 목록 검사를 거친 가중치 자료 생성
     value, _ = roles.checkpointData(
         path, SimpleNamespace(torch=torch, trusted_classes=()), expected_sha256=original_digest
@@ -334,33 +334,33 @@ def test_safe_loader_retains_hashed_payload_if_path_changes_during_audit(monkeyp
     assert value["model"].tolist() == [1.0]
 
 # 생성자의 실제 로더 명세 해시 전달 확인
-def test_constructor_passes_manifest_hash_to_the_actual_loader(monkeypatch, tmp_path):
+def test_manifest_hash(monkeypatch, tmp_path):
     # 시험용 모델과 검증 기록을 갖춘 실행 환경 생성
     model, directory, metadata = runtime(monkeypatch, tmp_path)
     # 관측한 호출 기록의 빈 누적 공간 생성
     seen = []
 
     # 호출 내용 기록
-    def capture(path, runtime, *, expected_sha256=None):
+    def checkpoint_spy(path, runtime, *, expected_sha256=None):
         # 관측한 호출 기록에 현재 관측 추가
         seen.append(expected_sha256)
         # 빈 목록 반환
         return {"model": model}, []
     # 허용 목록 검사를 거친 가중치 자료의 시험 대역 주입
-    monkeypatch.setattr(roles, 'checkpointData', capture)
+    monkeypatch.setattr(roles, 'checkpointData', checkpoint_spy)
     # 검증된 가중치를 읽는 역할 검출기 실행
     roles.YoloRoleDetector(directory)
     # 관측한 호출 기록의 기대 자료 일치 확인
     assert seen == [metadata["files"]["yolo-football-player-detection.pt"]]
 
 # 신뢰된 이름을 사칭한 주변 객체 거부 확인
-def test_ambient_impostor_with_a_trusted_name_is_rejected(monkeypatch, tmp_path):
+def test_global_impostor(monkeypatch, tmp_path):
     # 검사 대상의 자료형 생성
-    impostor = type("HarmlessUnapproved", (), {})
+    impostor = type("CustomType", (), {})
     # 객체가 속한 모듈 준비
-    impostor.__module__ = HarmlessUnapproved.__module__
+    impostor.__module__ = CustomType.__module__
     # 객체의 전체 이름 준비
-    impostor.__qualname__ = HarmlessUnapproved.__qualname__
+    impostor.__qualname__ = CustomType.__qualname__
     # 모델 로드 인자의 금지된 호출 감시
     monkeypatch.setattr(torch, "load", lambda *args, **kwargs: pytest.fail("loaded with impostor"))
     # 직렬화 객체 허용 목록 범위의 사용 구간 시작
@@ -370,15 +370,15 @@ def test_ambient_impostor_with_a_trusted_name_is_rejected(monkeypatch, tmp_path)
             # 허용 목록 검사를 거친 가중치 자료 실행
             roles.checkpointData(
                 tmp_path / "not-read.pt",
-                SimpleNamespace(torch=torch, trusted_classes=(HarmlessUnapproved,)),
+                SimpleNamespace(torch=torch, trusted_classes=(CustomType,)),
             )
 
 # 병렬 안전 로드의 프로세스 전역 허용 목록 중첩 방지 확인
-def test_parallel_safe_loads_cannot_overlap_process_global_allowlists(monkeypatch, tmp_path):
+def test_parallel_loader(monkeypatch, tmp_path):
     # 파일 경로 준비
     path = tmp_path / "parallel.pt"
     # 텐서 연산 의존성의 모의 가중치 기록
-    torch.save({"model": HarmlessUnapproved()}, path)
+    torch.save({"model": CustomType()}, path)
     # 실제 가중치 읽기 함수 준비
     real_load = torch.load
     # 첫 작업 진입 신호과 두 번째 작업 진입 신호의 시험 항목 구성
@@ -393,7 +393,7 @@ def test_parallel_safe_loads_cannot_overlap_process_global_allowlists(monkeypatc
     calls = []
 
     # 호출 추적
-    def tracked(*args, **kwargs):
+    def loader_spy(*args, **kwargs):
         # 공유 횟수 보호 잠금의 사용 구간 시작
         with counter_lock:
             # 호출 이력에 현재 관측 추가
@@ -412,9 +412,9 @@ def test_parallel_safe_loads_cannot_overlap_process_global_allowlists(monkeypatc
         # 실제 가중치 읽기 함수 반환
         return real_load(*args, **kwargs)
     # 모델 로드 인자의 시험 대역 주입
-    monkeypatch.setattr(torch, "load", tracked)
+    monkeypatch.setattr(torch, "load", loader_spy)
     # 필요한 속성만 갖춘 모의 객체 생성
-    local_runtime = SimpleNamespace(torch=torch, trusted_classes=(HarmlessUnapproved,))
+    local_runtime = SimpleNamespace(torch=torch, trusted_classes=(CustomType,))
     # 병렬 호출을 재현할 실행기의 사용 구간 시작
     with ThreadPoolExecutor(max_workers=2) as pool:
         # 병렬로 시작한 시험 작업 생성
@@ -435,7 +435,7 @@ def test_parallel_safe_loads_cannot_overlap_process_global_allowlists(monkeypatc
     assert overlapped is False
 
 # 병렬 실행 환경 로드의 원본 설정 경로 복원 확인
-def test_parallel_runtime_import_restores_original_settings_path(monkeypatch, tmp_path):
+def test_parallel_runtime(monkeypatch, tmp_path):
     # 문자열로 변환한 값 생성
     original = str(tmp_path / "original-settings-parent")
     # 병렬 실행 환경 로드의 원본 설정 경로 복원의 시험 환경변수 설정
@@ -452,7 +452,7 @@ def test_parallel_runtime_import_restores_original_settings_path(monkeypatch, tm
     counter_lock = threading.Lock()
 
     # 제어된 모듈 로드
-    def controlled_import(name, *args, **kwargs):
+    def module_hook(name, *args, **kwargs):
         # 항목 이름의 비교 결과별 분기
         if name == "ultralytics":
             # 공유 횟수 보호 잠금의 사용 구간 시작
@@ -481,7 +481,7 @@ def test_parallel_runtime_import_restores_original_settings_path(monkeypatch, tm
         # 실제 의존성 읽기 함수 반환
         return real_import(name, *args, **kwargs)
     # 병렬 실행 환경 로드의 원본 설정 경로 복원 의존성의 시험 대역 주입
-    monkeypatch.setattr(builtins, "__import__", controlled_import)
+    monkeypatch.setattr(builtins, "__import__", module_hook)
     # 병렬 호출을 재현할 실행기의 사용 구간 시작
     with ThreadPoolExecutor(max_workers=2) as pool:
         # 병렬로 시작한 시험 작업 생성
@@ -508,7 +508,7 @@ def test_parallel_runtime_import_restores_original_settings_path(monkeypatch, tm
     assert overlapped is False
 
 # 주변 전역 변경 없는 자세 실행 환경 등록 공존 확인
-def test_pose_runtime_registration_coexists_without_mutating_ambient_globals(tmp_path):
+def test_pose_coexistence(tmp_path):
     # 모델 실행 의존성 묶음 실행
     pose.runtimeBundle()
     # 변경 전 자료의 조건별 항목 수집
@@ -540,7 +540,7 @@ def test_pose_runtime_registration_coexists_without_mutating_ambient_globals(tmp
         "_DimRange",
     ],
 )
-def test_pose_runtime_global_is_still_forbidden_inside_role_checkpoint(
+def test_pose_globals(
     monkeypatch, tmp_path, type_name
 ):
     # 모델 실행 의존성 묶음 실행
@@ -580,28 +580,28 @@ def test_pose_runtime_global_is_still_forbidden_inside_role_checkpoint(
     assert {id(value) for value in torch.serialization.get_safe_globals()} == before
 
 # 등록 해제 없는 기존 신뢰 전역 객체 감사 확인
-def test_preexisting_trusted_global_is_audited_without_removing_registration(tmp_path):
+def test_allowlist_global(tmp_path):
     # 파일 경로 준비
     path = tmp_path / "preexisting-trusted.pt"
     # 텐서 연산 의존성의 모의 가중치 기록
-    torch.save({"model": HarmlessUnapproved()}, path)
+    torch.save({"model": CustomType()}, path)
     # 직렬화 객체 허용 목록 범위의 사용 구간 시작
-    with torch.serialization.safe_globals([HarmlessUnapproved]):
+    with torch.serialization.safe_globals([CustomType]):
         # 변경 전 자료의 조건별 항목 수집
         before = {id(value) for value in torch.serialization.get_safe_globals()}
         # 허용 목록 검사를 거친 가중치 자료 생성
         result, audited = roles.checkpointData(
-            path, SimpleNamespace(torch=torch, trusted_classes=(HarmlessUnapproved,))
+            path, SimpleNamespace(torch=torch, trusted_classes=(CustomType,))
         )
         # 검사 대상의 자료형의 기대 자료 일치 확인
-        assert type(result["model"]) is HarmlessUnapproved
+        assert type(result["model"]) is CustomType
         # 검사한 호출 이력의 기대 자료 일치 확인
-        assert audited == [f"{HarmlessUnapproved.__module__}.{HarmlessUnapproved.__qualname__}"]
+        assert audited == [f"{CustomType.__module__}.{CustomType.__qualname__}"]
         # 객체의 고유 식별값 목록의 기대 자료 일치 확인
         assert {id(value) for value in torch.serialization.get_safe_globals()} == before
 
 # 공개 감사 전 압축된 과대 직렬화 객체 거부 확인
-def test_compressed_oversized_pickle_is_rejected_before_public_audit(monkeypatch, tmp_path):
+def test_pickle_limit(monkeypatch, tmp_path):
     # 파일 경로 준비
     path = tmp_path / "compressed-oversized.pt"
     # 공개 감사 전 압축된 과대 직렬화 객체 거부 처리 자원의 사용 구간 시작
@@ -624,7 +624,7 @@ def test_compressed_oversized_pickle_is_rejected_before_public_audit(monkeypatch
         roles.checkpointData(path, SimpleNamespace(torch=torch, trusted_classes=()))
 
 # 네트워크·사용자 설정 접근 없는 오프라인 실행 환경 로드 확인
-def test_offline_runtime_import_does_not_touch_network_or_user_settings(tmp_path):
+def test_offline_runtime(tmp_path):
     # 하위 프로세스 시험 코드 준비
     script = "\nimport os\nimport socket\nimport torch\nfrom replay_perception.roles import runtimeBundle\nattempts = []\ndef forbidden(*args, **kwargs):\n    attempts.append(args)\n    raise AssertionError('NETWORK_FORBIDDEN')\nsocket.getaddrinfo = forbidden\nsocket.socket.connect = forbidden\nsocket.socket.connect_ex = forbidden\nruntime = runtimeBundle()\nfrom ultralytics import utils\nassert attempts == []\nassert utils.ONLINE is False and utils.AUTOINSTALL is False\nassert utils.SETTINGS['sync'] is False\nassert os.environ['YOLO_OFFLINE'] == '1'\nassert os.environ['YOLO_AUTOINSTALL'] == '0'\nprint('OFFLINE_IMPORT_OK')\n"
     # 시험 명령 실행 결과 생성
@@ -646,7 +646,7 @@ def test_offline_runtime_import_does_not_touch_network_or_user_settings(tmp_path
     assert list(tmp_path.iterdir()) == []
 
 # 대체 활성화 가속 장치의 명시적 거부 확인
-def test_mps_with_fallback_enabled_is_explicitly_rejected(monkeypatch, tmp_path):
+def test_mps_fallback(monkeypatch, tmp_path):
     # 시험용 모델과 검증 기록을 갖춘 실행 환경 생성
     _, directory, _ = runtime(monkeypatch, tmp_path)
     # 추론 장치 사용 가능 여부의 시험 대역 주입
@@ -663,7 +663,7 @@ def test_mps_with_fallback_enabled_is_explicitly_rejected(monkeypatch, tmp_path)
                                    {"0": "ball", "1": "goalkeeper", "2": "player", "3": "referee"},
                                    {0: "ball", 1: "goalkeeper", 2: "player"},
                                    ["ball", "goalkeeper", "player", "referee"]])
-def test_actual_model_label_mapping_must_be_exact(monkeypatch, tmp_path, names):
+def test_label_map(monkeypatch, tmp_path, names):
     # 시험용 모델과 검증 기록을 갖춘 실행 환경 생성
     model, directory, _ = runtime(monkeypatch, tmp_path)
     # 모델 분류명 목록 준비
@@ -674,7 +674,7 @@ def test_actual_model_label_mapping_must_be_exact(monkeypatch, tmp_path, names):
         roles.YoloRoleDetector(directory)
 
 # 모델 가중치 누락 거부 확인
-def test_missing_model_checkpoint_is_rejected(monkeypatch, tmp_path):
+def test_empty_checkpoint(monkeypatch, tmp_path):
     # 시험용 모델과 검증 기록을 갖춘 실행 환경 생성
     _, directory, _ = runtime(monkeypatch, tmp_path)
     # 허용 목록 검사를 거친 가중치 자료의 시험 대역 주입
@@ -696,7 +696,7 @@ def test_missing_model_checkpoint_is_rejected(monkeypatch, tmp_path):
         np.zeros((0, 4, 3), dtype=np.uint8),
     ],
 )
-def test_invalid_rgb_is_rejected_without_inference(monkeypatch, tmp_path, rgb):
+def test_rgb_error(monkeypatch, tmp_path, rgb):
     # 시험용 모델과 검증 기록을 갖춘 실행 환경 생성
     model, directory, _ = runtime(monkeypatch, tmp_path)
     # 검증된 가중치를 읽는 역할 검출기 생성
@@ -709,7 +709,7 @@ def test_invalid_rgb_is_rejected_without_inference(monkeypatch, tmp_path, rgb):
     assert model.input is None
 
 # 빈 예측의 튜플 반환과 32비트 실수 평가 추론 확인
-def test_empty_prediction_returns_tuple_and_runs_fp32_eval_inference(monkeypatch, tmp_path):
+def test_empty_output(monkeypatch, tmp_path):
     # 시험용 모델과 검증 기록을 갖춘 실행 환경 생성
     model, directory, metadata = runtime(monkeypatch, tmp_path)
     # 검증된 가중치를 읽는 역할 검출기 생성
@@ -736,7 +736,7 @@ def test_empty_prediction_returns_tuple_and_runs_fp32_eval_inference(monkeypatch
     assert detector.provenance["library_versions"]["torch"] == torch.__version__
 
 # 주변 자동 형변환 중 모델 순전파의 32비트 실수 유지 확인
-def test_model_forward_stays_fp32_inside_ambient_cpu_autocast(monkeypatch, tmp_path):
+def test_cpu_autocast(monkeypatch, tmp_path):
     # 시험용 모델과 검증 기록을 갖춘 실행 환경 생성
     model, directory, _ = runtime(monkeypatch, tmp_path)
     # 첫 합성곱 계층 준비
@@ -745,7 +745,7 @@ def test_model_forward_stays_fp32_inside_ambient_cpu_autocast(monkeypatch, tmp_p
     observed = []
 
     # 모의 순전파 결과 반환
-    def forward(tensor):
+    def conv_hook(tensor):
         # 첫 합성곱 계층 생성
         output = model.first_conv(tensor)
         # 관측 결과에 현재 관측 추가
@@ -755,7 +755,7 @@ def test_model_forward_stays_fp32_inside_ambient_cpu_autocast(monkeypatch, tmp_p
         # 32비트 실수 디코딩 출력만으로 이전 계층의 동일 정밀도 입증 불가
         return model.predictions, []
     # 주변 자동 형변환 중 모델 순전파의 32비트 실수 유지 의존성의 시험 대역 주입
-    monkeypatch.setattr(model, "forward", forward)
+    monkeypatch.setattr(model, "forward", conv_hook)
     # 검증된 가중치를 읽는 역할 검출기 생성
     detector = roles.YoloRoleDetector(directory)
     # 출처 기록에 자동 정밀도 변환 비활성 상태가 남았는지 확인
@@ -780,7 +780,7 @@ def test_model_forward_stays_fp32_inside_ambient_cpu_autocast(monkeypatch, tmp_p
     assert torch.get_autocast_dtype("cpu") == previous_dtype
 
 # 네 역할과 원본 좌표 역변환 확인
-def test_four_roles_and_source_coordinate_backtransform(monkeypatch, tmp_path):
+def test_role_boxes(monkeypatch, tmp_path):
     # 중심 좌표와 분류 점수의 모의 예측 생성
     output = predictions(
         [
@@ -809,7 +809,7 @@ def test_four_roles_and_source_coordinate_backtransform(monkeypatch, tmp_path):
     # 배열을 순서대로 변환한 목록의 기대 자료 일치 확인
     assert model.input[0, :, 200, 20].tolist() == pytest.approx([1, 64 / 255, 0])
     # 좌표 변환 준비
-    transform = detector.last_transform
+    transform = detector.transform
     # 좌표 변환 기록의 원본 크기가 너비 200과 높이 100인지 확인
     assert transform["sourceWidth"] == 200 and transform["sourceHeight"] == 100
     # 좌표 변환 기록의 변경 크기가 너비 640과 높이 320인지 확인
@@ -820,7 +820,7 @@ def test_four_roles_and_source_coordinate_backtransform(monkeypatch, tmp_path):
     assert transform["sourceToInput"] == [[3.2, 0, 0], [0, 3.2, 160]]
 
 # 성공 프레임별 변환 읽기 전용과 실패 시 초기화 확인
-def test_transform_is_read_only_per_successful_frame_and_cleared_on_failure(monkeypatch, tmp_path):
+def test_transform_state(monkeypatch, tmp_path):
     # 시험용 모델과 검증 기록을 갖춘 실행 환경 생성
     _, directory, _ = runtime(monkeypatch, tmp_path)
     # 검증된 가중치를 읽는 역할 검출기 생성
@@ -828,21 +828,21 @@ def test_transform_is_read_only_per_successful_frame_and_cleared_on_failure(monk
     # 중첩 자료까지 분리한 복사본 생성
     provenance_before = deepcopy(detector.provenance)
     # 마지막 입력 좌표 변환 부재 확인
-    assert detector.last_transform is None
+    assert detector.transform is None
     # 시험 영상에 대한 모델 관측 결과 실행
     detector.predict(np.zeros((100, 200, 3), dtype=np.uint8))
     # 변경 전 자료 준비
-    original = detector.last_transform
+    original = detector.transform
     # 상하좌우 여백의 첫 항목의 999 설정
     original["paddingLTRB"][0] = 999
     # 상하좌우 여백의 첫 항목 값이 0인지 확인
-    assert detector.last_transform["paddingLTRB"][0] == 0
+    assert detector.transform["paddingLTRB"][0] == 0
     # 시험 영상에 대한 모델 관측 결과 실행
     detector.predict(np.zeros((200, 100, 3), dtype=np.uint8))
     # 원본 영상 너비 값이 100인지 확인
-    assert detector.last_transform["sourceWidth"] == 100
+    assert detector.transform["sourceWidth"] == 100
     # 상하좌우 여백 값이 160 · 0 · 160 · 0인지 확인
-    assert detector.last_transform["paddingLTRB"] == [160, 0, 160, 0]
+    assert detector.transform["paddingLTRB"] == [160, 0, 160, 0]
     # 원본과 모델 출처의 기대 자료 일치 확인
     assert detector.provenance == provenance_before
     # 역할 관측 오류 발생 기대
@@ -850,10 +850,10 @@ def test_transform_is_read_only_per_successful_frame_and_cleared_on_failure(monk
         # 시험 영상에 대한 모델 관측 결과 실행
         detector.predict(None)
     # 마지막 입력 좌표 변환 부재 확인
-    assert detector.last_transform is None
+    assert detector.transform is None
 
 # 순전파 실패 시 이전 변환 초기화와 자동 형변환 복원 확인
-def test_forward_failure_clears_previous_transform_and_restores_autocast(monkeypatch, tmp_path):
+def test_forward_error(monkeypatch, tmp_path):
     # 시험용 모델과 검증 기록을 갖춘 실행 환경 생성
     model, directory, _ = runtime(monkeypatch, tmp_path)
     # 검증된 가중치를 읽는 역할 검출기 생성
@@ -863,14 +863,14 @@ def test_forward_failure_clears_previous_transform_and_restores_autocast(monkeyp
     # 시험 영상에 대한 모델 관측 결과 실행
     detector.predict(image)
     # 마지막 입력 좌표 변환 존재 확인
-    assert detector.last_transform is not None
+    assert detector.transform is not None
 
     # 실패 모사
-    def fail(_tensor):
+    def fault_hook(_tensor):
         # 실패 모사의 예외 상황 재현
         raise RuntimeError("SYNTHETIC_FORWARD_FAILURE")
     # 순전파 실패 시 이전 변환 초기화와 자동 형변환 복원 의존성의 시험 대역 주입
-    monkeypatch.setattr(model, "forward", fail)
+    monkeypatch.setattr(model, "forward", fault_hook)
     # 자동 정밀도 변환 범위의 사용 구간 시작
     with torch.autocast(device_type="cpu", dtype=torch.bfloat16):
         # 실행 실패 발생 기대
@@ -882,10 +882,10 @@ def test_forward_failure_clears_previous_transform_and_restores_autocast(monkeyp
         # 자동 정밀도 변환 숫자 형식의 기대 자료 일치 확인
         assert torch.get_autocast_dtype("cpu") == torch.bfloat16
     # 마지막 입력 좌표 변환 부재 확인
-    assert detector.last_transform is None
+    assert detector.transform is None
 
 # 홀수 레터박스 여백의 가역성 확인
-def test_odd_letterbox_padding_is_reversible(monkeypatch, tmp_path):
+def test_letterbox_padding(monkeypatch, tmp_path):
     # 331×100을 640×193으로 조정 후 위 223화소 아래 224화소 여백 적용
     output = predictions([[320, 319.5, 320, 96.5, 0, 0, 0, .9]])
     # 시험용 모델과 검증 기록을 갖춘 실행 환경 생성
@@ -897,12 +897,12 @@ def test_odd_letterbox_padding_is_reversible(monkeypatch, tmp_path):
     # 검출 상자 좌표의 기대 자료 일치 확인
     assert result[0].box == pytest.approx((82.75, 25, 248.25, 75))
     # 상하좌우 여백 값이 0 · 223 · 0 · 224인지 확인
-    assert detector.last_transform["paddingLTRB"] == [0, 223, 0, 224]
+    assert detector.transform["paddingLTRB"] == [0, 223, 0, 224]
     # 변환된 영상 높이 값이 193인지 확인
-    assert detector.last_transform["resizedHeight"] == 193
+    assert detector.transform["resizedHeight"] == 193
 
 # 실제 클래스별 중복 억제와 신뢰도 필터 확인
-def test_class_aware_nms_and_confidence_filter_are_real(monkeypatch, tmp_path):
+def test_class_nms(monkeypatch, tmp_path):
     # 중심 좌표와 분류 점수의 모의 예측 생성
     output = predictions(
         [
@@ -922,7 +922,7 @@ def test_class_aware_nms_and_confidence_filter_are_real(monkeypatch, tmp_path):
     assert [item.score for item in result] == pytest.approx([.9, .7])
 
 # 올림 없는 신뢰도 경계 포함 확인
-def test_confidence_boundary_is_inclusive_without_rounding_up(monkeypatch, tmp_path):
+def test_score_boundary(monkeypatch, tmp_path):
     # 경계에 인접한 표현 가능한 실수 생성
     below = np.nextafter(np.float32(.50), np.float32(0))
     # 중심 좌표와 분류 점수의 모의 예측 생성
@@ -940,7 +940,7 @@ def test_confidence_boundary_is_inclusive_without_rounding_up(monkeypatch, tmp_p
     (np.nextafter(np.float32(11.5), np.float32(0)), 1),
     (np.nextafter(np.float32(11.5), np.float32(20)), 2),
 ])
-def test_nms_suppresses_only_above_exact_iou_boundary(
+def test_iou_boundary(
     monkeypatch, tmp_path, center_x, expected_count
 ):
     # 가로 중심 11과 2분의 1에서 교집합 140 대 합집합 200의 겹침 비율 70퍼센트
@@ -953,7 +953,7 @@ def test_nms_suppresses_only_above_exact_iou_boundary(
     assert len(result) == expected_count
 
 # 검출 수 제한 확인
-def test_detection_count_is_bounded(monkeypatch, tmp_path):
+def test_detection_cap(monkeypatch, tmp_path):
     # 기록 행 목록의 조건별 항목 수집
     rows = [[10 + i % 30 * 20, 10 + i // 30 * 20, 2, 2, .9, 0, 0, 0] for i in range(400)]
     # 시험용 모델과 검증 기록을 갖춘 실행 환경 생성
@@ -964,7 +964,7 @@ def test_detection_count_is_bounded(monkeypatch, tmp_path):
     assert len(result) == 300
 
 # 원본 프레임 상자 자르기와 여백 전용 상자 거부 확인
-def test_boxes_clip_to_original_frame_and_padding_only_boxes_are_rejected(monkeypatch, tmp_path):
+def test_frame_bounds(monkeypatch, tmp_path):
     # 시험용 모델과 검증 기록을 갖춘 실행 환경 생성
     _, directory, _ = runtime(
         monkeypatch, tmp_path, predictions([[20, 170, 80, 80, 0.9, 0, 0, 0]])
@@ -981,7 +981,7 @@ def test_boxes_clip_to_original_frame_and_padding_only_boxes_are_rejected(monkey
     assert roles.YoloRoleDetector(directory).predict(np.zeros((100, 200, 3), dtype=np.uint8)) == ()
 
 # 여백 전용 상자의 원본 근거 상자 억제 방지 확인
-def test_padding_only_box_cannot_suppress_a_box_with_source_support(monkeypatch, tmp_path):
+def test_padding_nms(monkeypatch, tmp_path):
     # 중심 좌표와 분류 점수의 모의 예측 생성
     output = predictions([[100, 80, 40, 160, .9, 0, 0, 0], [100, 90, 40, 160, .8, 0, 0, 0]])
     # 시험용 모델과 검증 기록을 갖춘 실행 환경 생성
@@ -994,7 +994,7 @@ def test_padding_only_box_cannot_suppress_a_box_with_source_support(monkeypatch,
     assert result[0].box == pytest.approx((25, 0, 37.5, 3.125))
 
 # 여백 전용 상자의 원본 검출 상한 소진 방지 확인
-def test_padding_only_boxes_do_not_exhaust_the_source_detection_cap(monkeypatch, tmp_path):
+def test_padding_cap(monkeypatch, tmp_path):
     # 기록 행 목록의 조건별 항목 수집
     rows = [[5 + i % 60 * 10, 5 + i // 60 * 20, 2, 2, .9, 0, 0, 0] for i in range(300)]
     # 기록 행 목록에 현재 관측 추가
@@ -1008,7 +1008,7 @@ def test_padding_only_boxes_do_not_exhaust_the_source_detection_cap(monkeypatch,
 
 # 네트워크 없는 승인 가중치 로컬 실행 확인
 @pytest.mark.parametrize("device", ["cpu", "mps"])
-def test_approved_checkpoint_runs_locally_without_network(monkeypatch, device):
+def test_local_checkpoint(monkeypatch, device):
     # 선택한 항목의 값 생성
     model_dir = os.environ.get("REPLAY_ROLE_MODEL_DIR")
     # 모델 저장 폴더의 조건에 따른 분기
@@ -1021,17 +1021,17 @@ def test_approved_checkpoint_runs_locally_without_network(monkeypatch, device):
     calls = []
 
     # 금지된 호출 검출
-    def forbidden(*args, **kwargs):
+    def socket_guard(*args, **kwargs):
         # 호출 이력에 현재 관측 추가
         calls.append(args)
         # 금지된 호출 검출의 예외 상황 재현
         raise AssertionError("NETWORK_FORBIDDEN")
     # 네트워크 없는 승인 가중치 로컬 실행 의존성의 시험 대역 주입
-    monkeypatch.setattr(socket, "getaddrinfo", forbidden)
+    monkeypatch.setattr(socket, "getaddrinfo", socket_guard)
     # 네트워크 없는 승인 가중치 로컬 실행 의존성의 시험 대역 주입
-    monkeypatch.setattr(socket.socket, "connect", forbidden)
+    monkeypatch.setattr(socket.socket, "connect", socket_guard)
     # 네트워크 없는 승인 가중치 로컬 실행 의존성의 시험 대역 주입
-    monkeypatch.setattr(socket.socket, "connect_ex", forbidden)
+    monkeypatch.setattr(socket.socket, "connect_ex", socket_guard)
     # 모델 실행 의존성 묶음 실행
     pose.runtimeBundle()
     # 처리 전 전역 정밀도 상태의 조건별 항목 수집
@@ -1051,7 +1051,7 @@ def test_approved_checkpoint_runs_locally_without_network(monkeypatch, device):
     # 요구 자료형 충족 여부의 조건 충족 확인
     assert isinstance(result, tuple)
     # 상하좌우 여백 값이 0 · 140 · 0 · 140인지 확인
-    assert detector.last_transform["paddingLTRB"] == [0, 140, 0, 140]
+    assert detector.transform["paddingLTRB"] == [0, 140, 0, 140]
     # 실제 모델 구조의 매개변수 개수가 20056092인지 확인
     assert detector.provenance["actual_architecture"]["parameter_count"] == 20056092
     # 실제 모델의 네 분류가 공과 골키퍼와 선수와 심판인지 확인
@@ -1128,7 +1128,7 @@ def test_approved_checkpoint_runs_locally_without_network(monkeypatch, device):
         torch.empty((1, 8, 8401)),
     ],
 )
-def test_malformed_raw_outputs_fail_closed(monkeypatch, tmp_path, output):
+def test_output_error(monkeypatch, tmp_path, output):
     # 시험용 모델과 검증 기록을 갖춘 실행 환경 생성
     _, directory, _ = runtime(monkeypatch, tmp_path, output)
     # 검증된 가중치를 읽는 역할 검출기 생성
@@ -1139,7 +1139,7 @@ def test_malformed_raw_outputs_fail_closed(monkeypatch, tmp_path, output):
         detector.predict(np.zeros((100, 200, 3), dtype=np.uint8))
 
 # 잘못된 규모·비검출 모델 구조 거부 확인
-def test_architecture_rejects_wrong_scale_or_non_detection_model(monkeypatch, tmp_path):
+def test_architecture_error(monkeypatch, tmp_path):
     # 자료형 거부 시험용 일반 객체과 필요한 속성만 갖춘 모의 객체의 항목별 순회
     for candidate in (
         object(),

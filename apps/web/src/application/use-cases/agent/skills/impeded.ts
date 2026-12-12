@@ -14,7 +14,7 @@ import {
     side,
     undecided,
     values,
-    within
+    windowed
 } from "./series";
 
 // 접촉 전 기준 대비 접촉 구간 대상 속도 감소율의 이동 방해 판단 반환
@@ -45,7 +45,7 @@ export function impeded(
     // 느린 기준 속도 반환
     if (baseline < rule.minBaseline) return undecided("BASELINE_TOO_SLOW");
     // 접촉 구간 대상 속도 중앙값 계산
-    const during = median(values(within(view.samples, touch.range), key));
+    const during = median(values(windowed(view.samples, touch.range), key));
     // 접촉 구간 측정 없음의 측정 부족 반환
     if (during === null) return undecided("MEASUREMENT_COVERAGE_LOW");
     // 기준 대비 감소율 계산

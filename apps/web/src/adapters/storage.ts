@@ -13,7 +13,7 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 // 저장소 계약과 검증 상한 초과 및 요청 구간 불충족을 저장소 장애와 구별하는 오류 가져옴
 import {
     ObjectLimitError,
-    RangeNotSatisfiableError,
+    ByteRangeError,
     type CompletionStorage,
     type UploadStorage,
     type EvidenceBody,
@@ -292,7 +292,7 @@ export class S3Storage
     }
 
     // 저장된 파일 스트림 조회
-    public async read(objectKey: string): Promise<string> {
+    public async sourceUrl(objectKey: string): Promise<string> {
         // 작업자가 읽을 원본 객체 주소 생성
         return this.sign(
             this.options.client,
@@ -412,7 +412,7 @@ export class S3Storage
                     (error as Error & { $metadata?: { httpStatusCode?: number } }).$metadata
                         ?.httpStatusCode === 416)
             ) {
-                throw new RangeNotSatisfiableError();
+                throw new ByteRangeError();
             }
             // 저장소 오류 전달
             throw error;

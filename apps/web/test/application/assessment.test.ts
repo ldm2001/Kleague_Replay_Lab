@@ -4,7 +4,7 @@ import type { CompetitionOptions, ObservedDecision, PushFacts, VarFacts } from "
 import { competitionSet, ruleSet } from "@replay/rule-data";
 import { pushResult, varResult } from "@replay/rule-engine";
 import { assessment } from "../../src/application/use-cases/evaluation/assessment.js";
-import { context } from "../fixtures/push-context";
+import { context } from "../fixtures/push";
 
 // 추가 시험 입력으로 접촉감지여부 및 강도 및 상대이동 및 페널티구역내부여부 자료 생성
 const push: PushFacts = {
@@ -35,7 +35,7 @@ const observed = {
 
 // 규정 평가 유스케이스 테스트
 describe("assessment", () => {
-    it("combines pushing rules and VAR gates with citations", async () => {
+    it("pushing rules VAR gates citations", async () => {
         // 밀기와 비디오 판독 판정 의존성 구성
         const result = await assessment({
             rule: (id) => ruleSet(id),
@@ -62,7 +62,7 @@ describe("assessment", () => {
         expect(result.value.factSignature).toMatch(/^[0-9a-f]{64}$/);
     });
 
-    it("rejects an unknown rule version", async () => {
+    it("unknown rule version rejection", async () => {
         // 규정 버전 미확인 조건을 포함한 기대 결과 일치 확인
         await expect(
             assessment({
@@ -81,7 +81,7 @@ describe("assessment", () => {
         ["K리그2", "2025", "kleague2-2025"],
         ["K리그1", "2026", "kleague1-2026"],
         ["K리그2", "2026", "kleague2-2026"]
-    ])("evaluates with the selected %s %s rule book", async (competition, season, versionId) => {
+    ])("selected %s %s rule book", async (competition, season, versionId) => {
         // 평가 결과를 결과에 저장
         const result = await assessment({
             rule: ruleSet,
@@ -126,7 +126,7 @@ describe("assessment", () => {
         ["unknown", "2026"],
         ["K리그1", "2024"],
         ["K리그2", "2027"]
-    ])("rejects unavailable competition data for %s %s", async (competition, season) => {
+    ])("unavailable competition %s %s", async (competition, season) => {
         // 평가 결과를 결과에 저장
         const result = await assessment({
             rule: ruleSet,
@@ -147,7 +147,7 @@ describe("assessment", () => {
         expect(result).toEqual({ kind: "RULE_VERSION_UNKNOWN" });
     });
 
-    it("does not silently ignore competition when its resolver is unavailable", async () => {
+    it("missing competition resolver rejection", async () => {
         // 평가 결과를 결과에 저장
         const result = await assessment({
             rule: ruleSet,
@@ -167,7 +167,7 @@ describe("assessment", () => {
         expect(result).toEqual({ kind: "RULE_VERSION_UNKNOWN" });
     });
 
-    it("applies the K League scope before evaluating the IFAB corner option", async () => {
+    it("K League scope before IFAB corner", async () => {
         // 평가 결과를 결과에 저장
         const result = await assessment({
             rule: ruleSet,

@@ -8,13 +8,13 @@ from replay_video.application.pipeline import pipeline
 from replay_video.application.ports import PipelinePorts
 from replay_video.domain.models import Candidate, Evidence, Shot, VideoMetadata
 from replay_video.infrastructure.ports import media
-from replay_video.infrastructure.probe import MediaError, probe
+from replay_video.infrastructure.probe import MediaError, videoMeta
 from replay_video.infrastructure.shots import shots
 from replay_video.infrastructure.candidates import candidates
 from replay_video.infrastructure.evidence import evidence
 from replay_video.infrastructure.signals import Signal
-from replay_video.runner import PulseStopped
-from fixtures.cancel import Cancel
+from replay_video.runner import PulseFault
+from fixtures.cancel import Cancellation
 
 # 테스트 영상 생성
 def fixture(path: Path) -> None:
@@ -50,14 +50,14 @@ def fixture(path: Path) -> None:
         writer.release()
 
 # 영상 메타데이터 확인
-def test_probe(tmp_path: Path) -> None:
+def test_video_meta(tmp_path: Path) -> None:
     # 테스트 영상 경로 준비
     source = tmp_path / "sample.mp4"
     # 테스트 영상 생성
     fixture(source)
 
     # 영상 메타데이터 조회
-    metadata = probe(source)
+    metadata = videoMeta(source)
 
     # 기본 영상 크기 확인
     assert metadata.width == 320
@@ -80,7 +80,7 @@ def test_shots(tmp_path: Path) -> None:
     fixture(source)
 
     # 샷 경계 계산
-    result = shots(source, probe(source))
+    result = shots(source, videoMeta(source))
 
     # 실행 결과의 개수가 2과 일치하는지 확인
     assert len(result) == 2
@@ -139,11 +139,11 @@ def test_assets(tmp_path: Path) -> None:
         assert item.path.stat().st_size > 0
 
 # 없는 영상 오류 확인
-def test_missing(tmp_path: Path) -> None:
+def test_absent_source(tmp_path: Path) -> None:
     # 존재하지 않는 입력 검증
     with pytest.raises(MediaError, match="media-not-found"):
         # 입력 영상의 길이와 크기 및 코덱 조회
-        probe(tmp_path / "missing.mp4")
+        videoMeta(tmp_path / "missing.mp4")
 
 # 포트 조립 확인
 def test_ports(tmp_path: Path) -> None:
@@ -186,7 +186,7 @@ def test_ports(tmp_path: Path) -> None:
     )
 
 # 파이프라인의 모델 미사용 확인
-def test_pipeline_never_loads_a_model(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_baseline_isolation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     # 실행 환경 변수를 고정하여 주변 환경 영향 차단
     monkeypatch.setenv("VISION_MODEL", "gemma3:12b")
     # 운영 인식과 분리된 기존 미디어 포트 묶음 생성
@@ -306,7 +306,7 @@ def test_evidence(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     assert sum(item.kind == "CLIP" for item in result) == 8
 
 # 같은 작업의 샷·후보 변화 신호 단일 디코딩과 작업 간 비공유 확인
-def test_media_ports_decode_signals_once_per_job(
+def test_single_scan(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     # 입력 영상을 시험용 기준 경로에서 구성
@@ -314,21 +314,21 @@ def test_media_ports_decode_signals_once_per_job(
     # 샷 전환과 움직임을 포함한 시험 영상 생성
     fixture(source)
     # 영상 메타데이터 조회
-    metadata = probe(source)
+    metadata = videoMeta(source)
     # 원본 디코더 생성 경로 기록 목록 준비
     opened: list[str] = []
     # 실제 디코더 생성 함수 보존
     real = cv2.VideoCapture
 
     # 원본 디코더 생성 경로를 기록하는 대역
-    def capture(path: str):
+    def captureSpy(path: str):
         # 디코더 생성 경로 기록
         opened.append(path)
         # 실제 디코더 반환
         return real(path)
 
     # 변화 수집의 디코더 생성 횟수를 관측하도록 대역 연결
-    monkeypatch.setattr(cv2, "VideoCapture", capture)
+    monkeypatch.setattr(cv2, "VideoCapture", captureSpy)
     # 첫 작업의 기본 미디어 포트 묶음 생성
     first = media()
     # 첫 작업의 샷 경계와 변화 후보 생성
@@ -341,19 +341,19 @@ def test_media_ports_decode_signals_once_per_job(
     assert opened == [str(source)] * 2
 
 # 표본 경계 취소 시 변화 디코딩 중단과 미완료 결과 미보관 확인
-def test_media_ports_stop_signals_at_sample_boundary(tmp_path: Path) -> None:
+def test_signal_cancellation(tmp_path: Path) -> None:
     # 입력 영상을 시험용 기준 경로에서 구성
     source = tmp_path / "sample.mp4"
     # 10fps 40프레임으로 2fps 표본 여덟 개를 가진 시험 영상 생성
     fixture(source)
     # 영상 메타데이터 조회
-    metadata = probe(source)
+    metadata = videoMeta(source)
     # 세 번째 표본에서만 임대 상실을 알리는 작업 취소 대역 생성
-    cancel = Cancel(3)
+    cancel = Cancellation(3)
     # 작업 취소를 공유하는 미디어 포트 묶음 생성
     ports = media(check_cancelled=cancel)
     # 중단 신호가 샷 경계 생성 밖으로 전달되는지 확인
-    with pytest.raises(PulseStopped):
+    with pytest.raises(PulseFault):
         # 세 번째 표본에서 멈출 샷 경계 생성
         ports.shots(source, metadata)
     # 남은 표본을 더 디코딩하지 않았는지 확인
@@ -364,19 +364,19 @@ def test_media_ports_stop_signals_at_sample_boundary(tmp_path: Path) -> None:
     assert cancel.count == 3 + 8
 
 # 표본 경계 취소 시 추적 진단 중단과 요약 미생성 확인
-def test_media_ports_stop_tracking_at_sample_boundary(tmp_path: Path) -> None:
+def test_tracking_cancellation(tmp_path: Path) -> None:
     # 입력 영상을 시험용 기준 경로에서 구성
     source = tmp_path / "sample.mp4"
     # 샷 전환과 움직임을 포함한 시험 영상 생성
     fixture(source)
     # 영상 메타데이터 조회
-    metadata = probe(source)
+    metadata = videoMeta(source)
     # 추적 진단 출력 경로 구성
     output = tmp_path / "result"
     # 두 번째 표본에서 임대 상실을 알리는 작업 취소 대역 생성
-    cancel = Cancel(2)
+    cancel = Cancellation(2)
     # 중단 신호가 추적 단계 밖으로 전달되는지 확인
-    with pytest.raises(PulseStopped):
+    with pytest.raises(PulseFault):
         # 작업 취소를 공유하는 포트의 추적 단계 실행
         media(check_cancelled=cancel).tracking(source, output, metadata, ())
     # 남은 표본을 더 디코딩하지 않았는지 확인
@@ -385,7 +385,7 @@ def test_media_ports_stop_tracking_at_sample_boundary(tmp_path: Path) -> None:
     assert not (output / "tracking" / "context-summary.json").exists()
 
 # 후보 경계 취소 시 남은 증거 외부 추출 중단 확인
-def test_media_ports_stop_evidence_between_candidates(
+def test_evidence_cancellation(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     # 증거 생성용 입력 준비
@@ -422,9 +422,9 @@ def test_media_ports_stop_evidence_between_candidates(
         lambda *_args: calls.append("CLIP"),
     )
     # 첫 후보의 프레임과 클립 뒤 두 번째 후보 직전에 임대 상실을 알리는 작업 취소 대역 생성
-    cancel = Cancel(3)
+    cancel = Cancellation(3)
     # 중단 신호가 증거 단계 밖으로 전달되는지 확인
-    with pytest.raises(PulseStopped):
+    with pytest.raises(PulseFault):
         # 작업 취소를 공유하는 포트의 증거 단계 실행
         media(check_cancelled=cancel).evidence(source, tmp_path / "result", metadata, items)
     # 첫 후보의 프레임과 클립만 추출하고 두 번째 후보 추출 전에 멈췄는지 확인

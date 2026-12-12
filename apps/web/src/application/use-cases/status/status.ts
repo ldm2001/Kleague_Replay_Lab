@@ -1,7 +1,7 @@
 // 유효 기한 계산에 필요한 시계 계약 가져옴
 import type { Clock } from "../../ports/clock/clock";
 // 영상과 분석 진행 상태 조회 계약 가져옴
-import type { MediaStatusStore, MediaView } from "../../ports/repositories/status-store";
+import type { MediaStatusStore, MediaView } from "../../ports/repositories/status";
 // 현재 모듈에서 사용하는 외부 기능과 자료 계약 가져옴
 import { publicAnalysis } from "./report";
 // 조회 원자료의 내부 화면 모델 구성 기능 가져옴

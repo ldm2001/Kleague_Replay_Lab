@@ -9,7 +9,7 @@ from pathlib import Path
 # 입출력 자료형과 호출 규약 읽음
 from typing import Sequence
 # 모델 자산 관련 함수와 자료형 읽음
-from .assets import directory, download
+from .assets import assetCache, directory
 
 # 명령행 인자 검증과 진단·영상 작업 실행
 def main(argv: Sequence[str] | None = None) -> int:
@@ -27,7 +27,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # 인자 목록에 해석 인자 처리 결과 저장
     arguments = parser.parse_args(argv)
     # 메타데이터에 내려받기 처리 결과 저장
-    metadata = download(arguments.target_dir)
+    metadata = assetCache(arguments.target_dir)
     # 진행 또는 진단 결과를 지정 출력에 표시
     print(json.dumps(metadata, ensure_ascii=False, sort_keys=True))
     # 0 반환

@@ -18,7 +18,7 @@ from replay_perception.models import Detection
 from replay_perception.report import ReportWriter
 
 # 표본 생성
-def sample(index: int, *, width: int = 80, height: int = 60) -> VideoSample:
+def video_frame(index: int, *, width: int = 80, height: int = 60) -> VideoSample:
     # 원본 표시 시각과 픽셀을 가진 표본 반환
     return VideoSample(
         decoded_index=index * 3,
@@ -51,12 +51,12 @@ def metadata(source_path):
     }
 
 # 직렬화 자료 읽음
-def read_json(path):
+def json_data(path):
     # 직렬화 문자열에서 읽은 자료 반환
     return json.loads(path.read_text(encoding="utf-8"))
 
 # 원본·대상 변경 없는 기존 출력 거부 확인
-def test_existing_output_is_refused_without_changing_source_or_target(tmp_path):
+def test_prior_output(tmp_path):
     # 원본 입력 준비
     source = tmp_path / "source.mp4"
     # 원본 입력에 시험 바이트 기록
@@ -83,7 +83,7 @@ def test_existing_output_is_refused_without_changing_source_or_target(tmp_path):
     assert marker.read_text(encoding="utf-8") == "existing"
 
 # 출력 입출력 전 미리보기 절대 상한 초과 거부 확인
-def test_preview_limit_above_hard_cap_is_rejected_before_output_io(tmp_path):
+def test_preview_cap(tmp_path):
     # 원본 입력 준비
     source = tmp_path / "source.mp4"
     # 원본 입력에 시험 바이트 기록
@@ -100,7 +100,7 @@ def test_preview_limit_above_hard_cap_is_rejected_before_output_io(tmp_path):
     assert not output.exists()
 
 # 작업 트리 내부 출력 거부 확인
-def test_output_inside_git_worktree_is_refused(tmp_path):
+def test_worktree_output(tmp_path):
     # 원본 입력 준비
     source = tmp_path / "source.mp4"
     # 원본 입력에 시험 바이트 기록
@@ -120,7 +120,7 @@ def test_output_inside_git_worktree_is_refused(tmp_path):
             pass
 
 # 완료 보고의 관측 스트리밍과 범위 분리 확인
-def test_complete_report_streams_observations_and_separates_scope(tmp_path):
+def test_complete_report(tmp_path):
     # 원본 입력 준비
     source = tmp_path / "source.mp4"
     # 원본 입력에 시험 바이트 기록
@@ -135,17 +135,17 @@ def test_complete_report_streams_observations_and_separates_scope(tmp_path):
     # 원본 검출을 보존할 보고서 기록기의 사용 구간 시작
     with ReportWriter(output, **metadata(source), max_previews=2) as writer:
         # 보고서 기록기에 현재 관측 추가
-        writer.append(sample(0), (person, ball), continuity_id=0, inference_seconds=0.125)
+        writer.entry(video_frame(0), (person, ball), continuity_id=0, inference_seconds=0.125)
         # 보고서 기록기에 현재 관측 추가
-        writer.append(
-            sample(1),
+        writer.entry(
+            video_frame(1),
             (Detection(0, "person", (2, 2, 21, 40), 0.8, "0:person:7"),),
             # 화면 연속성 식별자의 호출 조건 지정
             continuity_id=0,
             inference_seconds=0.1,
         )
         # 종료 시점까지 정리한 관측 결과 생성
-        result = writer.finish(
+        result = writer.completion(
             "COMPLETE",
             # 시험 영상의 호출 조건 지정
             video={"decodedFrameCount": 8, "sampleCount": 2},
@@ -162,20 +162,20 @@ def test_complete_report_streams_observations_and_separates_scope(tmp_path):
     assert rows[0] == {
         # 원본 무결성 해시의 시험값 지정
         "sourceSha256": "a" * 64,
-        **sample(0).as_record(),
+        **video_frame(0).record(),
         # 화면 연속성 식별자의 0 시험값 지정
         "continuityId": 0,
         # 재생 상태의 알 수 없는 상태 시험값 지정
         "replayState": "UNKNOWN",
         # 검출 목록의 시험값 지정
-        "detections": [person.as_record(), ball.as_record()],
+        "detections": [person.record(), ball.record()],
         # 모델 추론 시간의 기대값 지정
         "inferenceSeconds": 0.125,
     }
     # 검출 상자 좌표 값이 2점0 · 2점0 · 21점0 · 40점0인지 확인
     assert rows[1]["detections"][0]["box"] == [2.0, 2.0, 21.0, 40.0]
     # 처리 결과의 기대 자료 일치 확인
-    assert result == read_json(output / "summary.json")
+    assert result == json_data(output / "summary.json")
     # 기록 형식 판본 값이 1인지 확인
     assert result["schemaVersion"] == 1
     # 처리 상태 값이 처리 완료 상태인지 확인
@@ -215,7 +215,7 @@ def test_complete_report_streams_observations_and_separates_scope(tmp_path):
     assert source.read_bytes() == b"original-video"
 
 # 빈 검출의 반칙 부정 판단 승격 방지 확인
-def test_empty_detections_are_not_promoted_to_negative_foul_judgments(tmp_path):
+def test_empty_detections(tmp_path):
     # 원본 입력 준비
     source = tmp_path / "source.mp4"
     # 원본 입력에 시험 바이트 기록
@@ -226,9 +226,9 @@ def test_empty_detections_are_not_promoted_to_negative_foul_judgments(tmp_path):
     # 원본 검출을 보존할 보고서 기록기의 사용 구간 시작
     with ReportWriter(output, **metadata(source)) as writer:
         # 보고서 기록기에 현재 관측 추가
-        writer.append(sample(0), (), continuity_id=0, inference_seconds=0.01)
+        writer.entry(video_frame(0), (), continuity_id=0, inference_seconds=0.01)
         # 종료 시점까지 정리한 관측 결과 생성
-        summary = writer.finish(
+        summary = writer.completion(
             # 원본 표본 수의 1 시험값 지정
             "COMPLETE", video={"sampleCount": 1}, timings={"totalSeconds": 0.02}
         )
@@ -245,7 +245,7 @@ def test_empty_detections_are_not_promoted_to_negative_foul_judgments(tmp_path):
     assert not any(key in summary for key in ("foul", "hasFoul", "noFoul", "contact", "isReplay"))
 
 # 예외 시 오류를 가리지 않는 부분 기록 실패 저장 확인
-def test_exception_persists_partial_trace_as_failed_without_masking_error(tmp_path):
+def test_partial_failure(tmp_path):
     # 원본 입력 준비
     source = tmp_path / "source.mp4"
     # 원본 입력에 시험 바이트 기록
@@ -258,12 +258,12 @@ def test_exception_persists_partial_trace_as_failed_without_masking_error(tmp_pa
         # 원본 검출을 보존할 보고서 기록기의 사용 구간 시작
         with ReportWriter(output, **metadata(source)) as writer:
             # 보고서 기록기에 현재 관측 추가
-            writer.append(sample(0), (), continuity_id=4, inference_seconds=0.01)
+            writer.entry(video_frame(0), (), continuity_id=4, inference_seconds=0.01)
             # 예외 시 오류를 가리지 않는 부분 기록 실패 저장의 예외 상황 재현
             raise RuntimeError("detector stopped")
 
     # 파일에서 읽은 직렬화 자료 읽음
-    summary = read_json(output / "summary.json")
+    summary = json_data(output / "summary.json")
     # 처리 상태 값이 처리 실패 상태인지 확인
     assert summary["status"] == "FAILED"
     # 처리 실패 이유의 기대 자료 일치 확인
@@ -276,7 +276,7 @@ def test_exception_persists_partial_trace_as_failed_without_masking_error(tmp_pa
     assert summary["timings"] == {}
 
 # 완료의 실패 사유 금지와 실패의 사유 필수 확인
-def test_complete_forbids_failure_reason_and_failed_requires_one(tmp_path):
+def test_status_reason(tmp_path):
     # 원본 입력 준비
     source = tmp_path / "source.mp4"
     # 원본 입력에 시험 바이트 기록
@@ -287,21 +287,21 @@ def test_complete_forbids_failure_reason_and_failed_requires_one(tmp_path):
         # 원본 검출을 보존할 보고서 기록기의 사용 구간 시작
         with ReportWriter(tmp_path / "complete", **metadata(source)) as writer:
             # 보고서 기록기의 종료 상태 기록
-            writer.finish("COMPLETE", video={}, timings={}, failure_reason="not really complete")
+            writer.completion("COMPLETE", video={}, timings={}, failure_reason="not really complete")
     # 처리 상태 값이 처리 실패 상태인지 확인
-    assert read_json(tmp_path / "complete" / "summary.json")["status"] == "FAILED"
+    assert json_data(tmp_path / "complete" / "summary.json")["status"] == "FAILED"
 
     # 입력값 오류 발생 기대
     with pytest.raises(ValueError, match="FAILED_REQUIRES_FAILURE_REASON"):
         # 원본 검출을 보존할 보고서 기록기의 사용 구간 시작
         with ReportWriter(tmp_path / "failed", **metadata(source)) as writer:
             # 보고서 기록기의 종료 상태 기록
-            writer.finish("FAILED", video={}, timings={}, failure_reason="  ")
+            writer.completion("FAILED", video={}, timings={}, failure_reason="  ")
     # 처리 상태 값이 처리 실패 상태인지 확인
-    assert read_json(tmp_path / "failed" / "summary.json")["status"] == "FAILED"
+    assert json_data(tmp_path / "failed" / "summary.json")["status"] == "FAILED"
 
 # 비유한 프레임 값의 기록·집계 제외 확인
-def test_nonfinite_frame_value_is_not_written_or_counted(tmp_path):
+def test_nonfinite_frame(tmp_path):
     # 원본 입력 준비
     source = tmp_path / "source.mp4"
     # 원본 입력에 시험 바이트 기록
@@ -314,19 +314,19 @@ def test_nonfinite_frame_value_is_not_written_or_counted(tmp_path):
         # 원본 검출을 보존할 보고서 기록기의 사용 구간 시작
         with ReportWriter(output, **metadata(source)) as writer:
             # 보고서 기록기에 현재 관측 추가
-            writer.append(sample(0), (), continuity_id=0, inference_seconds=math.nan)
+            writer.entry(video_frame(0), (), continuity_id=0, inference_seconds=math.nan)
 
     # 파일의 원래 바이트 자료의 기대 자료 일치 확인
     assert (output / "frames.jsonl").read_bytes() == b""
     # 파일에서 읽은 직렬화 자료 읽음
-    summary = read_json(output / "summary.json")
+    summary = json_data(output / "summary.json")
     # 저장된 프레임 수 값이 0인지 확인
     assert summary["counts"]["recordedFrameCount"] == 0
     # 처리 상태 값이 처리 실패 상태인지 확인
     assert summary["status"] == "FAILED"
 
 # 비유한 요약 값의 비수치 직렬화 방지 확인
-def test_nonfinite_summary_value_cannot_be_serialized_as_json_nan(tmp_path):
+def test_nonfinite_summary(tmp_path):
     # 원본 입력 준비
     source = tmp_path / "source.mp4"
     # 원본 입력에 시험 바이트 기록
@@ -339,7 +339,7 @@ def test_nonfinite_summary_value_cannot_be_serialized_as_json_nan(tmp_path):
         # 원본 검출을 보존할 보고서 기록기의 사용 구간 시작
         with ReportWriter(output, **metadata(source)) as writer:
             # 보고서 기록기의 종료 상태 기록
-            writer.finish("COMPLETE", video={}, timings={"totalSeconds": math.inf})
+            writer.completion("COMPLETE", video={}, timings={"totalSeconds": math.inf})
 
     # 파일에 저장한 문자열 생성
     text = (output / "summary.json").read_text(encoding="utf-8")
@@ -351,7 +351,7 @@ def test_nonfinite_summary_value_cannot_be_serialized_as_json_nan(tmp_path):
     assert json.loads(text)["status"] == "FAILED"
 
 # 미리보기 마감 실패 시 검증된 영상·시간 기록 보존 확인
-def test_preview_finalization_failure_preserves_validated_video_and_timings(tmp_path, monkeypatch):
+def test_preview_failure(tmp_path, monkeypatch):
     # 원본 입력 준비
     source = tmp_path / "source.mp4"
     # 원본 입력에 시험 바이트 기록
@@ -368,12 +368,12 @@ def test_preview_finalization_failure_preserves_validated_video_and_timings(tmp_
         # 원본 검출을 보존할 보고서 기록기의 사용 구간 시작
         with ReportWriter(output, **metadata(source)) as writer:
             # 보고서 기록기에 현재 관측 추가
-            writer.append(sample(0), (), continuity_id=0, inference_seconds=0.01)
+            writer.entry(video_frame(0), (), continuity_id=0, inference_seconds=0.01)
             # 구체화한 결과 자료 준비
             materialize = writer.previewFiles
 
             # 완료 미리보기 기록 실패 모사
-            def fail_complete_preview_write(*, strict):
+            def strict_preview_error(*, strict):
                 # 완료 미리보기 기록 실패 모사 입력의 조건에 따른 분기
                 if strict:
                     # 완료 미리보기 기록 실패 모사의 예외 상황 재현
@@ -382,12 +382,12 @@ def test_preview_finalization_failure_preserves_validated_video_and_timings(tmp_
                 return materialize(strict=False)
 
             # 미리보기 마감 실패 시 검증된 영상·시간 기록 보존 의존성의 시험 대역 주입
-            monkeypatch.setattr(writer, 'previewFiles', fail_complete_preview_write)
+            monkeypatch.setattr(writer, 'previewFiles', strict_preview_error)
             # 보고서 기록기의 종료 상태 기록
-            writer.finish("COMPLETE", video=video, timings=timings)
+            writer.completion("COMPLETE", video=video, timings=timings)
 
     # 파일에서 읽은 직렬화 자료 읽음
-    summary = read_json(output / "summary.json")
+    summary = json_data(output / "summary.json")
     # 처리 상태 값이 처리 실패 상태인지 확인
     assert summary["status"] == "FAILED"
     # 처리 실패 이유의 기대 자료 일치 확인
@@ -400,7 +400,7 @@ def test_preview_finalization_failure_preserves_validated_video_and_timings(tmp_
     assert summary["counts"]["recordedFrameCount"] == 1
 
 # 동시 생성 요약의 덮어쓰기 방지 확인
-def test_concurrently_created_summary_is_never_overwritten(tmp_path):
+def test_summary_collision(tmp_path):
     # 원본 입력 준비
     source = tmp_path / "source.mp4"
     # 원본 입력에 시험 바이트 기록
@@ -417,13 +417,13 @@ def test_concurrently_created_summary_is_never_overwritten(tmp_path):
             # 시험 식별 값에 시험 문자열 기록
             marker.write_text("somebody else's file", encoding="utf-8")
             # 보고서 기록기의 종료 상태 기록
-            writer.finish("COMPLETE", video={}, timings={})
+            writer.completion("COMPLETE", video={}, timings={})
 
     # 파일에 저장한 문자열의 기대 자료 일치 확인
     assert (output / "summary.json").read_text(encoding="utf-8") == "somebody else's file"
 
 # 단 한 번의 마감 허용 확인
-def test_finish_is_allowed_only_once(tmp_path):
+def test_single_completion(tmp_path):
     # 원본 입력 준비
     source = tmp_path / "source.mp4"
     # 원본 입력에 시험 바이트 기록
@@ -434,8 +434,8 @@ def test_finish_is_allowed_only_once(tmp_path):
     # 원본 검출을 보존할 보고서 기록기의 사용 구간 시작
     with ReportWriter(output, **metadata(source)) as writer:
         # 보고서 기록기의 종료 상태 기록
-        writer.finish("COMPLETE", video={}, timings={})
+        writer.completion("COMPLETE", video={}, timings={})
         # 실행 실패 발생 기대
         with pytest.raises(RuntimeError, match="REPORT_ALREADY_FINISHED"):
             # 보고서 기록기의 종료 상태 기록
-            writer.finish("COMPLETE", video={}, timings={})
+            writer.completion("COMPLETE", video={}, timings={})

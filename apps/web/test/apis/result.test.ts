@@ -6,7 +6,7 @@ const ANALYSIS = "22222222-2222-4222-8222-222222222222";
 
 // 결과 요청 경로 의존성 모형
 const dependencies = (): ResultApiDependencies => ({
-    resolve: async () => ({ sessionId: "11111111-1111-4111-8111-111111111111" }),
+    lookup: async () => ({ sessionId: "11111111-1111-4111-8111-111111111111" }),
     report: async () => ({
         analysisId: ANALYSIS,
         mode: "VISUAL_CHANGE_BASELINE",
@@ -22,7 +22,7 @@ const dependencies = (): ResultApiDependencies => ({
 
 // 분석 결과 요청 경로 테스트
 describe("result API", () => {
-    it("returns an analysis scoped by the anonymous session", async () => {
+    it("session-scoped analysis response", async () => {
         // 세션 있는 결과 요청 구성
         const response = await analysis(
             new Request("http://localhost", {
@@ -37,12 +37,12 @@ describe("result API", () => {
         expect(await response.json()).toMatchObject({ analysisId: ANALYSIS });
     });
 
-    it("rejects a request without an active session", async () => {
+    it("inactive session rejection", async () => {
         // 세션 없는 결과 요청 구성
         const response = await analysis(
             new Request("http://localhost"),
             { analysisId: ANALYSIS },
-            { ...dependencies(), resolve: async () => null }
+            { ...dependencies(), lookup: async () => null }
         );
         // 응답 상태의 기대값 401 일치 확인
         expect(response.status).toBe(401);

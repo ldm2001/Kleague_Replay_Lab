@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { migrations } from "../../../../scripts/database/catalog.mjs";
 
 describe("migration discovery", () => {
-    it("loads every SQL migration in filename order with a checksum", async () => {
+    it("ordered SQL migrations checksums", async () => {
         // 시험자료 결과를 목록에 저장
         const list = await migrations();
 
@@ -31,7 +31,9 @@ describe("migration discovery", () => {
             "0019_judgment_contract",
             "0020_automatic_reviews",
             "0021_private_incidents",
-            "0022_job_requeue"
+            "0022_job_requeue",
+            "0023_enrich_perception_enum",
+            "0024_enrich_perception_target"
         ]);
         // 목록 중 선택 항목 체크섬의 지정 패턴 일치 확인
         expect(list[0]?.checksum).toMatch(/^[a-f0-9]{64}$/);
@@ -111,5 +113,17 @@ describe("migration discovery", () => {
         );
         // 재대기 질의가 기존 이력 변경과 삭제 없이 값만 추가함 확인
         expect(requeue?.sql).not.toMatch(/\b(?:UPDATE|DELETE|TRUNCATE|DROP)\b/i);
+        // 2단계 보강 열거형과 대상 제약의 트랜잭션 분리 확인
+        const enrichEnum = list.find(
+            (migration) => migration.name === "0023_enrich_perception_enum"
+        );
+        const enrichTarget = list.find(
+            (migration) => migration.name === "0024_enrich_perception_target"
+        );
+        expect(enrichEnum?.sql).toContain(
+            "ALTER TYPE job_type ADD VALUE IF NOT EXISTS 'ENRICH_PERCEPTION'"
+        );
+        expect(enrichTarget?.sql).toContain("processing_jobs_target_check");
+        expect(enrichTarget?.sql).toContain("'ENRICH_PERCEPTION'");
     });
 });

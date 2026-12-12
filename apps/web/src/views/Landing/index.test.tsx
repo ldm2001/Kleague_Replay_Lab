@@ -13,7 +13,7 @@ describe("LandingView", () => {
         cleanup();
     });
 
-    it("presents the adopted cloud-style landing structure with product-specific copy", () => {
+    it("landing structure product copy", () => {
         // 랜딩 화면 렌더링
         render(<LandingView />);
 

@@ -11,11 +11,11 @@ import {
     longest,
     prior,
     refuted,
-    runs,
+    streaks,
     side,
     span,
     undecided,
-    within,
+    windowed,
     wrists
 } from "./series";
 
@@ -32,7 +32,7 @@ export function grip(
     // 행위자 쪽 측정 키 대응 참조
     const keys = side(view.actorSide);
     // 접촉 구간 안 행위자 손목 근접 최장 연속 구간 참조
-    const best = longest(runs(within(view.samples, touch.range), (s) => closer(s, keys)));
+    const best = longest(streaks(windowed(view.samples, touch.range), (s) => closer(s, keys)));
     // 최장 구간 길이와 구간 없음의 0 계산
     const length = best === null ? 0 : span(best);
     // 확인 길이 이상의 확인 반환

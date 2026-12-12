@@ -17,7 +17,7 @@ export async function access(
       select analysis_id, ${liveJob(command.now)} as live
       from processing_jobs as job
       where id = ${command.jobId}
-        and job_type = 'ANALYZE_VIDEO'
+        and job_type in ('ANALYZE_VIDEO', 'ENRICH_PERCEPTION')
         and analysis_id is not null
         and status = 'PROCESSING'
         and job_revision = ${command.jobRevision}

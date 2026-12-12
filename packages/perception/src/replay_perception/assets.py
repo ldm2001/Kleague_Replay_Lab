@@ -9,7 +9,7 @@ from typing import Any
 # 승인 검출 모델의 고정 판본과 명세 조회 함수 읽음
 from .catalog import DETECTOR_KEY, DETECTOR_REVISION, DETECTOR_SLUG, detectorManifest
 # 공통 내려받기와 항목 검증과 경로 보호 함수 읽음
-from .weights import cacheDownload, entryValidation, externalDirectory
+from .weights import cachedDirectory, entryValidation, externalDirectory
 
 
 # 승인 모델의 기본 로컬 캐시 경로를 반환
@@ -41,11 +41,11 @@ def assetVerification(model_dir: Path | str) -> dict[str, Any]:
     return metadata(manifest, verified)
 
 # 관측 모델 자산 내려받음
-def download(model_dir: Path | str) -> dict[str, Any]:
+def assetCache(model_dir: Path | str) -> dict[str, Any]:
     # 자산 명세에 자산 자산 명세 처리 결과 저장
     manifest = detectorManifest()
     # 폴더에 명세의 모든 파일을 내려받은 폴더 저장
-    directory = cacheDownload(DETECTOR_KEY, model_dir, manifest["files"])
+    directory = cachedDirectory(DETECTOR_KEY, model_dir, manifest["files"])
     # 고정 자산 무결성 확인 결과 반환
     return assetVerification(directory)
 

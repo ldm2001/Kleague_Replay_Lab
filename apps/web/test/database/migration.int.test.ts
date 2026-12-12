@@ -21,7 +21,7 @@ describeDatabase("initial PostgreSQL migration", () => {
         await sql.end({ timeout: 5 });
     });
 
-    it("creates all MVP tables and the fact-shot relationship", async () => {
+    it("MVP tables fact-shot relation", async () => {
         // 데이터베이스 테이블 목록 조회
         const rows = await sql<{ tablename: string }[]>`
       select tablename
@@ -116,7 +116,7 @@ describeDatabase("initial PostgreSQL migration", () => {
         });
     });
 
-    it("installs the relational constraints required by the DBML", async () => {
+    it("DBML relational constraints", async () => {
         // 데이터베이스 제약조건 조회
         const constraints = await sql<{ conname: string }[]>`
       select conname
@@ -173,7 +173,7 @@ describeDatabase("initial PostgreSQL migration", () => {
         ]);
     });
 
-    it("blocks updates to append-only fact and decision records", async () => {
+    it("append-only fact decision immutability", async () => {
         // 데이터베이스 트리거 조회
         const triggers = await sql<{ tgname: string }[]>`
       select tgname

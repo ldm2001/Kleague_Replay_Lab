@@ -7,12 +7,12 @@ import type {
     AnalysisResultStore,
     AnalysisView,
     CandidateView
-} from "../../ports/repositories/status-store";
+} from "../../ports/repositories/status";
 // 공유 자료 계약과 검증 기능 가져옴
 import {
     AUTOMATIC_NOT_ASSESSED,
     AUTOMATIC_REVIEW_VERSION,
-    publicAutomaticResult,
+    publicOutcome,
     broadcastCueData,
     VAR_SCOPE_NOT_ASSESSED,
     type ReviewAssistView,
@@ -293,7 +293,7 @@ export const publicAnalysis = (result: AnalysisView): AnalysisView => {
                           automaticJudgment: {
                               ...candidate.automaticJudgment!,
                               // 해당 단계의 처리 결과
-                              result: publicAutomaticResult(candidate.automaticJudgment!.result)
+                              result: publicOutcome(candidate.automaticJudgment!.result)
                           }
                       }
                     : {}),

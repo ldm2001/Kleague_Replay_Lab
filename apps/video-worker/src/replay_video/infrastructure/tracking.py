@@ -58,38 +58,48 @@ def summaries(
         replace(candidate, tracking=summary) for candidate, summary in zip(candidates, summaries)
     )
 
-# 원본 프레임을 추적하고 후보별 추적 요약을 생성
-def tracking(
-    source: Path | str,
-    output: Path | str,
-    metadata: VideoMetadata,
+# 메모리 추적 표본 튜플에서 후보별 추적 요약을 빠르게 집계
+def pointSummaries(
+    points: Iterable[tuple[int, bool, bool, int | None]],
     candidates: tuple[Candidate, ...],
-    *,
-    check_cancelled: Callable[[], None] | None = None,
-    progress: Callable[[str, int, str], None] | None = None,
+    complete: bool,
 ) -> tuple[Candidate, ...]:
-    # 추적 단계 진행률을 20에서 27 구간으로 사상할 보고기 구성
-    last_percent: int | None = None
-
-    def report(done: int, total: int) -> None:
-        nonlocal last_percent
-        if progress is None:
-            return
-        percent = 20 + min(7, int(7 * done / max(1, total)))
-        if percent != last_percent:
-            last_percent = percent
-            progress("EXTRACTING_FACTS", percent, "candidate-metadata")
-
-    # 표본 경계마다 작업 취소를 확인하는 원본 전체의 비모델 추적 진단과 화면 단서 추출 실행
-    summary_path = (
-        inspection(
-            source, Path(output) / "tracking", check_cancelled=check_cancelled, progress=report
-        )
-        if progress is not None
-        else inspection(source, Path(output) / "tracking", check_cancelled=check_cancelled)
+    # 원본 후보 구간 내 관측만 요약
+    result = [
+        {
+            "version": "ball-path-v1",
+            "coverage": "COMPLETE" if complete else "PARTIAL",
+            "sampleCount": 0,
+            "selectedCount": 0,
+            "cameraCount": 0,
+            "motionOnsetsMs": [],
+        }
+        for _ in candidates
+    ]
+    # 메모리 튜플 표본을 한 번 순회하며 모든 후보 구간 집계
+    for timestamp, selected, has_camera, onset in points:
+        for candidate, summary in zip(candidates, result):
+            if not candidate.start_ms <= timestamp <= candidate.end_ms:
+                continue
+            summary["sampleCount"] += 1
+            if selected:
+                summary["selectedCount"] += 1
+            if has_camera:
+                summary["cameraCount"] += 1
+            if (
+                onset is not None
+                and candidate.start_ms <= onset <= candidate.end_ms
+                and onset not in summary["motionOnsetsMs"]
+            ):
+                summary["motionOnsetsMs"].append(onset)
+    return tuple(
+        replace(candidate, tracking=summary) for candidate, summary in zip(candidates, result)
     )
-    # 추적 진단 요약과 관측된 화면 패턴 읽음
-    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+
+# 관측된 코너·득점 화면 단서를 후보 목록에 병합
+def observations(
+    candidates: tuple[Candidate, ...], metadata: VideoMetadata, summary: dict
+) -> tuple[Candidate, ...]:
     # 상위 정점 개수와 무관한 관측 사건 전후 구간 확보
     combined = list(candidates)
     # 관측된 코너 재개 화면 패턴에 증거 후보 연결
@@ -184,8 +194,49 @@ def tracking(
                     broadcast_cue=cue,
                 )
             )
+    # 화면 관측 단서가 연결된 최종 후보 묶음 반환
+    return tuple(combined)
+
+# 원본 프레임을 추적하고 후보별 추적 요약을 생성
+def tracking(
+    source: Path | str,
+    output: Path | str,
+    metadata: VideoMetadata,
+    candidates: tuple[Candidate, ...],
+    *,
+    check_cancelled: Callable[[], None] | None = None,
+    progress: Callable[[str, int, str], None] | None = None,
+    fast: bool = False,
+) -> tuple[Candidate, ...]:
+    # 추적 단계 진행률을 20에서 27 구간으로 사상할 보고기 구성
+    last_percent: int | None = None
+
+    def status(done: int, total: int) -> None:
+        nonlocal last_percent
+        if progress is None:
+            return
+        percent = 20 + min(7, int(7 * done / max(1, total)))
+        if percent != last_percent:
+            last_percent = percent
+            progress("EXTRACTING_FACTS", percent, "candidate-metadata")
+
+    # 표본 경계마다 작업 취소를 확인하는 원본 전체의 비모델 추적 진단과 화면 단서 추출 실행
+    if progress is not None or fast:
+        summary_path = inspection(
+            source,
+            Path(output) / "tracking",
+            check_cancelled=check_cancelled,
+            progress=status if progress is not None else None,
+            fast=fast,
+        )
+    else:
+        summary_path = inspection(
+            source, Path(output) / "tracking", check_cancelled=check_cancelled
+        )
+    # 추적 진단 요약과 관측된 화면 패턴 읽음
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
     # 화면 관측 단서가 연결된 최종 후보 묶음 생성
-    candidates = tuple(combined)
+    candidates = observations(candidates, metadata, summary)
     # 원시 추적 표본을 한 줄씩 읽어 확장된 후보 범위로 재집계
     with (summary_path.parent / "context.jsonl").open(encoding="utf-8") as stream:
         # 전체 원본 표본 범위의 완결 여부를 포함한 후보 추적 요약 반환

@@ -4,7 +4,7 @@ import type { Clock } from "../../ports/clock/clock";
 import type {
     EvaluationStore,
     DecisionSaveResult
-} from "../../ports/repositories/evaluation-store";
+} from "../../ports/repositories/evaluation";
 // 공유 자료 계약과 검증 기능 가져옴
 import type { EvaluationResult } from "@replay/shared-types";
 // 사실과 규정을 대조하는 평가 기능 가져옴
@@ -101,7 +101,7 @@ export const decision =
                 : { kind: "EVALUATION_FAILED", message: result.message };
         }
         // 판정 결과 저장
-        return repository.save({
+        return repository.record({
             // 업로드 소유자를 구별하는 익명 세션 식별자
             anonymousSessionId: input.anonymousSessionId.toLowerCase(),
             // 분석 기록의 식별자

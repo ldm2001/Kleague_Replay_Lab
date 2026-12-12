@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { automaticJudgments, validAutomaticBatch } from "../../src/application/use-cases/evaluation/binding";
+import { automaticJudgments, validBatch } from "../../src/application/use-cases/evaluation/binding";
 import type { AutomaticReviewBatch } from "../../src/shared/review";
 import { judgment } from "../fixtures/result";
 
@@ -42,9 +42,9 @@ const context = {
     rule: null
 };
 describe("automatic batch binding", () => {
-    it("stores blocked work without inventing verified context", () =>
-        expect(validAutomaticBatch(batch, context)).toBe(true));
-    it("rejects crossed job/revision/source/pipeline/candidate bindings", () => {
+    it("blocked batch without verified context", () =>
+        expect(validBatch(batch, context)).toBe(true));
+    it("crossed binding mismatch rejection", () => {
         // 5개 항목 목록의 각 사례 순회
         for (const patch of [
             { jobId: "other" },
@@ -54,15 +54,15 @@ describe("automatic batch binding", () => {
             { candidateIndices: [1] }
         ]) {
             // 유효 자동평가 결과의 기대값 거짓 일치 확인
-            expect(validAutomaticBatch(batch, { ...context, ...patch })).toBe(false);
+            expect(validBatch(batch, { ...context, ...patch })).toBe(false);
         }
     });
-    it("rejects fabricated completed rows and inconsistent counts", () => {
+    it("fabricated rows count mismatch", () => {
         // 유효 자동평가 결과의 기대값 거짓 일치 확인
-        expect(validAutomaticBatch({ ...batch, evaluatedCount: 1 }, context)).toBe(false);
+        expect(validBatch({ ...batch, evaluatedCount: 1 }, context)).toBe(false);
         // 유효 자동평가 결과의 기대값 거짓 일치 확인
         expect(
-            validAutomaticBatch(
+            validBatch(
                 {
                     ...batch,
                     evaluatedCount: 1,
@@ -73,12 +73,12 @@ describe("automatic batch binding", () => {
             )
         ).toBe(false);
     });
-    it("fails closed for partial coverage even with completed row data", () => {
+    it("partial coverage fail-closed", () => {
         // 완료 규정 연결 시험용 시험자료 결과 준비
         const { completed, rule, binding } = fixture();
         // 유효 자동평가 결과의 기대값 거짓 일치 확인
         expect(
-            validAutomaticBatch(
+            validBatch(
                 { ...completed, videoCoverage: "PARTIAL" },
                 { ...context, rule, evidence: [binding] }
             )
@@ -89,7 +89,7 @@ describe("automatic batch binding", () => {
                 .size
         ).toBe(0);
     });
-    it("exposes only live immutable matching evidence and current rule pins", () => {
+    it("live immutable evidence rule pins", () => {
         // 완료 규정 연결 시험용 시험자료 결과 준비
         const { completed, rule, binding } = fixture();
         // 자동평가 결과 조회 결과 근거 식별자목록의 1개 항목 목록 기준 구조 일치 확인
@@ -125,7 +125,7 @@ describe("automatic batch binding", () => {
             JSON.stringify(automaticJudgments(completed, [binding], [binding], rule).get(0))
         ).not.toContain("factSignatureInput");
     });
-    it("requires a conclusive complete rules result and a clip", () => {
+    it("conclusive result clip requirement", () => {
         // 완료 규정 연결 시험용 시험자료 결과 준비
         const { completed, rule, binding } = fixture();
         // 4개 항목 목록의 각 사례 순회

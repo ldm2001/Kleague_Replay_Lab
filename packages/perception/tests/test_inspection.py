@@ -12,7 +12,7 @@ from replay_perception.inspection import inspection
 from replay_perception.models import Detection
 
 # 시험 영상 생성
-def make_video(path):
+def video_file(path):
     # 시험 명령 실행 결과 생성
     result = subprocess.run(
         [
@@ -76,11 +76,11 @@ class Detector:
         )
 
 # 실제 디코딩의 검출·추적과 영속 진단 확인
-def test_real_decode_runs_detection_tracking_and_durable_diagnostics(tmp_path):
+def test_diagnostic_report(tmp_path):
     # 원본 입력과 출력 자료의 시험 항목 구성
     source, output = tmp_path / "source.mkv", tmp_path / "result"
     # 디코더 검사용 합성 영상 실행
-    make_video(source)
+    video_file(source)
     # 모의 검출기 생성
     model = Detector()
     # 저장된 원본 검출의 재관측 실행 결과 읽음
@@ -123,11 +123,11 @@ def test_real_decode_runs_detection_tracking_and_durable_diagnostics(tmp_path):
     assert all((output / preview["path"]).is_file() for preview in summary["previews"])
 
 # 추론 실패 시 부분 기록과 실패 요약 보존 확인
-def test_inference_failure_preserves_partial_trace_and_failed_summary(tmp_path):
+def test_partial_trace(tmp_path):
     # 원본 입력과 출력 자료의 시험 항목 구성
     source, output = tmp_path / "source.mkv", tmp_path / "partial"
     # 디코더 검사용 합성 영상 실행
-    make_video(source)
+    video_file(source)
     # 저장된 원본 검출의 재관측 실행 결과 읽음
     summary = inspection(source, output, Detector(fail_after=1))
     # 처리 상태 값이 처리 실패 상태인지 확인
@@ -144,11 +144,11 @@ def test_inference_failure_preserves_partial_trace_and_failed_summary(tmp_path):
     assert len((output / "frames.jsonl").read_text().splitlines()) == 1
 
 # 빈 모델 출력의 반칙 없음 판단 방지 확인
-def test_empty_model_output_is_not_a_no_foul_judgment(tmp_path):
+def test_empty_output(tmp_path):
     # 원본 입력과 출력 자료의 시험 항목 구성
     source, output = tmp_path / "source.mkv", tmp_path / "empty"
     # 디코더 검사용 합성 영상 실행
-    make_video(source)
+    video_file(source)
     # 저장된 원본 검출의 재관측 실행 결과 읽음
     summary = inspection(source, output, Detector(empty=True))
     # 처리 상태 값이 처리 완료 상태인지 확인
@@ -163,11 +163,11 @@ def test_empty_model_output_is_not_a_no_foul_judgment(tmp_path):
     assert "NO_FOUL" not in json.dumps(summary)
 
 # 기존 출력 보존과 모델 실행 방지 확인
-def test_existing_output_is_not_modified_and_does_not_run_model(tmp_path):
+def test_prior_output(tmp_path):
     # 원본 입력과 출력 자료의 시험 항목 구성
     source, output = tmp_path / "source.mkv", tmp_path / "existing"
     # 디코더 검사용 합성 영상 실행
-    make_video(source)
+    video_file(source)
     # 출력 자료 생성
     output.mkdir()
     # 시험 파일 경로에 시험 문자열 기록
@@ -186,7 +186,7 @@ def test_existing_output_is_not_modified_and_does_not_run_model(tmp_path):
     assert not (output / "summary.json").exists()
 
 # 손상 영상의 빈 성공 대신 실패 보고 확인
-def test_corrupt_media_creates_failed_report_not_empty_success(tmp_path):
+def test_corrupt_media(tmp_path):
     # 원본 입력과 출력 자료의 시험 항목 구성
     source, output = tmp_path / "bad.mp4", tmp_path / "bad-result"
     # 원본 입력에 시험 바이트 기록
@@ -203,11 +203,11 @@ def test_corrupt_media_creates_failed_report_not_empty_success(tmp_path):
     assert source.read_bytes() == b"not a video"
 
 # 부작용 전 끊어진 기존 출력 링크 거부 확인
-def test_existing_dangling_output_link_is_rejected_before_side_effects(tmp_path):
+def test_orphan_link(tmp_path):
     # 원본 입력 준비
     source = tmp_path / "source.mkv"
     # 디코더 검사용 합성 영상 실행
-    make_video(source)
+    video_file(source)
     # 대상 경로과 후보 연결 기록의 시험 항목 구성
     target, link = tmp_path / "absent-target", tmp_path / "existing-link"
     # 후보 연결 기록의 링크 경로 생성

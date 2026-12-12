@@ -39,7 +39,7 @@ ONSET_TOLERANCE_MS = 50
 CUE_TOLERANCE_MS = 100
 
 # 미디어 명령을 제한 시간 안에 실행하고 실패 출력을 진단 오류로 변환
-def process(command: list[str], *, timeout: int = 30) -> subprocess.CompletedProcess[bytes]:
+def mediaTool(command: list[str], *, timeout: int = 30) -> subprocess.CompletedProcess[bytes]:
     # 외부 미디어 명령의 제한 시간 실행 시도
     try:
         # 표준 출력과 오류를 모아 명령 실행
@@ -60,7 +60,7 @@ def process(command: list[str], *, timeout: int = 30) -> subprocess.CompletedPro
 # 영상·음향 스트림 메타데이터 읽음
 def mediaStreams(path: Path) -> list[dict[str, Any]]:
     # 미디어 스트림 메타데이터 조회 명령 실행
-    result = process(["ffprobe", "-v", "error", "-show_streams", "-of", "json", str(path)])
+    result = mediaTool(["ffprobe", "-v", "error", "-show_streams", "-of", "json", str(path)])
     # 조회 결과의 직렬화 본문 해석 시도
     try:
         # 응답의 스트림 목록 읽음
@@ -128,7 +128,7 @@ def decodability(path: Path, video: dict[str, Any]) -> bool:
     # 첫 영상 프레임의 디코딩 시도
     try:
         # 첫 프레임을 가로 세로 두 픽셀의 원시 색상 자료로 디코딩
-        decoded = process(
+        decoded = mediaTool(
             [
                 "ffmpeg",
                 "-nostdin",
@@ -168,7 +168,7 @@ def decoding(path: Path, video: dict[str, Any], duration_ms: float) -> tuple[int
     # 전체 영상 디코딩과 종료 범위 확인 시도
     try:
         # 모든 영상 프레임을 디코딩하고 진행 기록 읽음
-        result = process(
+        result = mediaTool(
             [
                 "ffmpeg",
                 "-nostdin",
@@ -230,7 +230,7 @@ def onset(path: Path, video: dict[str, Any], audio: dict[str, Any] | None) -> in
         raise ValueError("evaluation-channel-count-unsupported")
     # 운영 재표본화·시각 필터와 독립된 디코더 사용
     # 제한된 합성 입력만 디코딩하고 채널별 에너지 유지
-    decoded = process(
+    decoded = mediaTool(
         [
             "ffmpeg",
             "-nostdin",
@@ -311,7 +311,7 @@ def fixture(
     # 음향 없는 시험 사례 여부 확인
     if kind == "no_audio":
         # 음향 스트림 없이 무손실 합성 영상 생성
-        process(
+        mediaTool(
             [
                 "ffmpeg",
                 "-nostdin",
@@ -365,7 +365,7 @@ def fixture(
             # 같은 신호와 부호 반대 신호의 두 채널 구성
             expression = f"{expression}|-({expression})"
     # 시간차를 가진 합성 영상과 음향을 파일로 생성
-    process(
+    mediaTool(
         [
             "ffmpeg",
             "-nostdin",
@@ -404,7 +404,7 @@ def baselineClip(source: Path, destination: Path, start_ms: int, end_ms: int) ->
         # 기존 기준 클립 덮어쓰기 오류 전달
         raise FileExistsError(destination)
     # 변경 전 방식의 음향 제거 비교 기준 클립 생성
-    process(
+    mediaTool(
         [
             "ffmpeg",
             "-nostdin",
@@ -689,7 +689,7 @@ def visualComparison(
     """음향·경로·버전 필드만 제외한 시각 자료의 정확한 일치 확인"""
 
     # 시각 비교에 필요한 보고서 구조가 갖춰졌는지 확인
-    def validReport(report: Any) -> bool:
+    def validSchema(report: Any) -> bool:
         # 비교 보고서가 객체인지 확인
         if not isinstance(report, dict):
             # 객체가 아닌 보고서의 검증 실패 반환
@@ -809,7 +809,7 @@ def visualComparison(
         # 지원하는 최상위 또는 중첩 원본 해시 반환
         return report.get("sourceSha256") or report.get("source_sha256") or nested
     # 기준과 음향 결합 보고서의 구조 각각 검증
-    baseline_valid, av_valid = validReport(baseline), validReport(av)
+    baseline_valid, av_valid = validSchema(baseline), validSchema(av)
     # 검증을 통과한 양쪽 보고서의 원본 해시 추출
     hashes = (
         sourceHash(baseline) if baseline_valid else None,

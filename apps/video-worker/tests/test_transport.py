@@ -77,7 +77,7 @@ class TransportApi:
         self.uploads.append(args)
 
 # 증거 항목 반환
-def evidence_entry(path: str, candidate: int, kind: str) -> dict[str, object]:
+def evidenceItem(path: str, candidate: int, kind: str) -> dict[str, object]:
     # 후보 번호와 증거 유형 및 경로가 연결된 보고서 항목 반환
     return {
         "path": path,
@@ -89,11 +89,11 @@ def evidence_entry(path: str, candidate: int, kind: str) -> dict[str, object]:
     }
 
 # 실측 프레임 시각이 업로드와 전송 구간에 동일하게 보존됨 확인
-def test_measured_frame_time_is_preserved_in_payload(tmp_path: Path) -> None:
+def test_frame_time(tmp_path: Path) -> None:
     # 실측 점 시각을 가진 미디어 항목 생성
     image = tmp_path / "measured.jpg"
     image.write_bytes(b"frame")
-    entry = {**evidence_entry(image.name, 0, "FRAME"), "start_ms": 100, "end_ms": 100}
+    entry = {**evidenceItem(image.name, 0, "FRAME"), "start_ms": 100, "end_ms": 100}
     api = TransportApi()
     # 실제 시각과 같은 전송 구간 확인
     result = artifacts(api, CLAIM, tmp_path, [entry])
@@ -111,12 +111,12 @@ def test_measured_frame_time_is_preserved_in_payload(tmp_path: Path) -> None:
     {"start_ms": 100.0},
     {"end_ms": True},
 ])
-def test_invalid_frame_time_is_rejected_before_upload(tmp_path: Path, change) -> None:
+def test_invalid_frame_time(tmp_path: Path, change) -> None:
     # 정상 점 근거에서 지정한 시각만 변조
     image = tmp_path / "invalid.jpg"
     image.write_bytes(b"frame")
     entry = {
-        **evidence_entry(image.name, 0, "FRAME"),
+        **evidenceItem(image.name, 0, "FRAME"),
         "start_ms": 100, "end_ms": 100, **change
     }
     api = TransportApi()
@@ -127,11 +127,11 @@ def test_invalid_frame_time_is_rejected_before_upload(tmp_path: Path, change) ->
     assert api.uploads == []
 
 # 프레임의 실측 시각 누락을 요청 구간으로 대체하지 않음 확인
-def test_missing_frame_time_is_rejected_before_upload(tmp_path: Path) -> None:
+def test_absent_frame_time(tmp_path: Path) -> None:
     # 실측 시각 필드가 없는 프레임 항목 생성
     image = tmp_path / "missing.jpg"
     image.write_bytes(b"frame")
-    entry = {**evidence_entry(image.name, 0, "FRAME"), "start_ms": 100, "end_ms": 100}
+    entry = {**evidenceItem(image.name, 0, "FRAME"), "start_ms": 100, "end_ms": 100}
     del entry["timestamp_ms"]
     api = TransportApi()
     # 값 추정 없이 전송 전 거부 확인
@@ -141,7 +141,7 @@ def test_missing_frame_time_is_rejected_before_upload(tmp_path: Path) -> None:
     assert api.uploads == []
 
 # 해시 결합 권한과 최초 기록 헤더 전송 확인
-def test_media_requests_hash_bound_grants_and_sends_first_write_headers(tmp_path: Path) -> None:
+def test_grant_headers(tmp_path: Path) -> None:
     # 입력 영상을 시험용 기준 경로에서 구성
     source = tmp_path / "frame.jpg"
     # 입력 영상에 시험 내용을 기록
@@ -149,7 +149,7 @@ def test_media_requests_hash_bound_grants_and_sends_first_write_headers(tmp_path
     # 업로드 권한과 전송 이력을 기록하는 통신 대역 생성
     api = TransportApi()
     # 증거 파일의 경로와 지문을 검증한 뒤 업로드 권한 요청 및 전송
-    artifacts(api, CLAIM, tmp_path, [evidence_entry(source.name, 0, "FRAME")])
+    artifacts(api, CLAIM, tmp_path, [evidenceItem(source.name, 0, "FRAME")])
     # 파일 내용 지문이 파일 바이트로 내용 지문 계산 결과과 일치하는지 확인
     assert api.requests[0][0].get("contentSha256") == digest(source)
     # 업로드 이력의 선택 항목의 개수가 4과 일치하는지 확인
@@ -161,7 +161,7 @@ def test_media_requests_hash_bound_grants_and_sends_first_write_headers(tmp_path
     }
 
 # 보고서 값 반환
-def report_value(
+def summaryDoc(
     *, pipeline: str = "video-baseline-v1", evidence: list[dict[str, object]] | None = None
 ) -> dict[str, object]:
     # 영상 처리 성공과 증거 목록을 담은 보고서 대역 반환
@@ -174,7 +174,7 @@ def report_value(
     }
 
 # 역순 권한 응답에도 로컬 증거 순서 보존 확인
-def test_media_grants_preserve_local_evidence_order_when_response_is_reversed(
+def test_grant_order(
     tmp_path: Path,
 ) -> None:
     # 시험 대상 경로를 시험용으로 생성
@@ -198,8 +198,8 @@ def test_media_grants_preserve_local_evidence_order_when_response_is_reversed(
         CLAIM,
         tmp_path,
         [
-            evidence_entry("frames/one.jpg", 7, "FRAME"),
-            evidence_entry("clips/two.mp4", 8, "CLIP"),
+            evidenceItem("frames/one.jpg", 7, "FRAME"),
+            evidenceItem("clips/two.mp4", 8, "CLIP"),
         ],
     )
 
@@ -218,7 +218,7 @@ def test_media_grants_preserve_local_evidence_order_when_response_is_reversed(
     assert all(len(upload) == 4 for upload in api.uploads)
 
 # 미디어 권한의 순서 유지와 128개 단위 분할 확인
-def test_media_uploads_split_grants_at_128_items_without_reordering(tmp_path: Path) -> None:
+def test_grant_count_batches(tmp_path: Path) -> None:
     # 증거 파일 항목 목록을 누적할 빈 자료 구조 준비
     entries = []
     # 요청 개수 상한보다 하나 많은 증거 파일 준비
@@ -228,7 +228,7 @@ def test_media_uploads_split_grants_at_128_items_without_reordering(tmp_path: Pa
         # 파일 경로에 시험 내용을 기록
         path.write_bytes(bytes([index % 256]))
         # 증거 파일 항목 목록에 이번 항목 추가
-        entries.append(evidence_entry(path.name, index, "FRAME"))
+        entries.append(evidenceItem(path.name, index, "FRAME"))
     # 업로드 권한과 전송 이력을 기록하는 통신 대역 생성
     api = TransportApi()
 
@@ -241,7 +241,7 @@ def test_media_uploads_split_grants_at_128_items_without_reordering(tmp_path: Pa
     assert [item["candidateIndex"] for item in result] == list(range(129))
 
 # 미디어 권한의 200메비바이트 이전 분할 확인
-def test_media_uploads_split_grants_before_200_mib(
+def test_grant_size_batches(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -256,7 +256,7 @@ def test_media_uploads_split_grants_before_200_mib(
             # 큰 데이터를 메모리에 만들지 않고 시험 파일 크기 조절
             output.truncate(49 * 1024 * 1024)
         # 증거 파일 항목 목록에 이번 항목 추가
-        entries.append(evidence_entry(path.name, index, "CLIP"))
+        entries.append(evidenceItem(path.name, index, "CLIP"))
     # 대용량 파일 읽기 없이 요청 크기 분할만 시험하도록 지문 고정
     monkeypatch.setattr('replay_video.runner.digest', lambda _path: "a" * 64)
     # 업로드 권한과 전송 이력을 기록하는 통신 대역 생성
@@ -278,17 +278,17 @@ def test_media_uploads_split_grants_before_200_mib(
     [
         (
             [
-                evidence_entry("a/duplicate.jpg", 0, "FRAME"),
-                evidence_entry("b/duplicate.jpg", 1, "FRAME"),
+                evidenceItem("a/duplicate.jpg", 0, "FRAME"),
+                evidenceItem("b/duplicate.jpg", 1, "FRAME"),
             ],
             "evidence-name-duplicate",
         ),
-        ([evidence_entry("unknown.bin", 0, "FRAME")], "evidence-type-invalid"),
-        ([evidence_entry("wrong.mp4", 0, "FRAME")], "evidence-kind-invalid"),
-        ([evidence_entry("wrong.jpg", 0, "CLIP")], "evidence-kind-invalid"),
+        ([evidenceItem("unknown.bin", 0, "FRAME")], "evidence-type-invalid"),
+        ([evidenceItem("wrong.mp4", 0, "FRAME")], "evidence-kind-invalid"),
+        ([evidenceItem("wrong.jpg", 0, "CLIP")], "evidence-kind-invalid"),
     ],
 )
-def test_media_inputs_fail_closed_before_grants(
+def test_invalid_media_inputs(
     tmp_path: Path, entries: list[dict[str, object]], message: str
 ) -> None:
     # 증거 파일 항목 목록의 각 항목을 순서대로 처리
@@ -310,11 +310,11 @@ def test_media_inputs_fail_closed_before_grants(
     assert api.requests == []
 
 # 미디어 경로의 비어 있지 않은 문자열 요구 확인
-def test_media_path_must_be_a_nonempty_string(tmp_path: Path) -> None:
+def test_empty_media_path(tmp_path: Path) -> None:
     # 시험 대상 경로에 시험 내용을 기록
     (tmp_path / "None").write_bytes(b"frame")
     # 이름과 별개로 잘못된 경로 값을 주입할 증거 항목 생성
-    entry = evidence_entry("None.jpg", 0, "FRAME")
+    entry = evidenceItem("None.jpg", 0, "FRAME")
     # 파일 경로를 시험 조건에 맞춰 고정
     entry["path"] = None
     # 업로드 권한과 전송 이력을 기록하는 통신 대역 생성
@@ -334,7 +334,7 @@ def test_media_path_must_be_a_nonempty_string(tmp_path: Path) -> None:
      {"name": "one.jpg", "objectKey": "two", "uploadUrl": "http://two"}],
     [{"name": "other.jpg", "objectKey": "one", "uploadUrl": "http://one"}],
 ])
-def test_media_grants_require_one_unique_complete_match_per_request(
+def test_grant_uniqueness(
     tmp_path: Path, granted: list[dict[str, object]]
 ) -> None:
     # 입력 영상을 시험용 기준 경로에서 구성
@@ -349,12 +349,12 @@ def test_media_grants_require_one_unique_complete_match_per_request(
     # 요청당 유일한 완전 일치 권한 요구을 위한 예상 예외 확인
     with pytest.raises(RuntimeError, match="evidence-grant-invalid"):
         # 증거 파일의 경로와 지문을 검증한 뒤 업로드 권한 요청 및 전송
-        artifacts(api, CLAIM, tmp_path, [evidence_entry(source.name, 0, "FRAME")])
+        artifacts(api, CLAIM, tmp_path, [evidenceItem(source.name, 0, "FRAME")])
     # 업로드 이력이 빈 값으로 유지되는지 확인
     assert api.uploads == []
 
 # 일괄 업로드 전 전체 권한 검증 확인
-def test_media_validates_every_grant_before_uploading_the_batch(tmp_path: Path) -> None:
+def test_batch_grants(tmp_path: Path) -> None:
     # 첫 번째 결과를 시험용 기준 경로에서 구성
     first = tmp_path / "one.jpg"
     # 두 번째 결과를 시험용 기준 경로에서 구성
@@ -389,15 +389,15 @@ def test_media_validates_every_grant_before_uploading_the_batch(tmp_path: Path) 
             CLAIM,
             tmp_path,
             [
-                evidence_entry("one.jpg", 0, "FRAME"),
-                evidence_entry("two.jpg", 1, "FRAME"),
+                evidenceItem("one.jpg", 0, "FRAME"),
+                evidenceItem("two.jpg", 1, "FRAME"),
             ],
         )
     # 업로드 이력이 빈 값으로 유지되는지 확인
     assert api.uploads == []
 
 # 권한 요청 전 링크 이탈·크기 초과 차단 확인
-def test_media_rejects_symlink_escape_and_oversize_before_grants(tmp_path: Path) -> None:
+def test_media_bounds(tmp_path: Path) -> None:
     # 허용 디렉터리 바깥 파일을 시험용 기준 경로에서 구성
     outside = tmp_path.parent / "outside.jpg"
     # 허용 디렉터리 바깥 파일에 시험 내용을 기록
@@ -409,7 +409,7 @@ def test_media_rejects_symlink_escape_and_oversize_before_grants(tmp_path: Path)
     # 권한 요청 전 링크 이탈·크기 초과 차단을 위한 예상 예외 확인
     with pytest.raises(RuntimeError, match="evidence-path-invalid"):
         # 증거 파일의 경로와 지문을 검증한 뒤 업로드 권한 요청 및 전송
-        artifacts(api, CLAIM, tmp_path, [evidence_entry("escaped.jpg", 0, "FRAME")])
+        artifacts(api, CLAIM, tmp_path, [evidenceItem("escaped.jpg", 0, "FRAME")])
 
     # 크기 제한을 넘는 파일을 시험용 기준 경로에서 구성
     large = tmp_path / "large.mp4"
@@ -420,12 +420,12 @@ def test_media_rejects_symlink_escape_and_oversize_before_grants(tmp_path: Path)
     # 권한 요청 전 링크 이탈·크기 초과 차단을 위한 예상 예외 확인
     with pytest.raises(RuntimeError, match="evidence-size-invalid"):
         # 증거 파일의 경로와 지문을 검증한 뒤 업로드 권한 요청 및 전송
-        artifacts(api, CLAIM, tmp_path, [evidence_entry("large.mp4", 0, "CLIP")])
+        artifacts(api, CLAIM, tmp_path, [evidenceItem("large.mp4", 0, "CLIP")])
     # 요청 이력이 빈 값으로 유지되는지 확인
     assert api.requests == []
 
 # 시험용 인식 값 반환
-def perception_value(
+def perceptionDoc(
     artifact: Path,
     stored_path: str = "perception/perception.jsonl.gz",
     content_sha256: str | None = None,
@@ -464,7 +464,7 @@ def perception_value(
 
 # 인식 별도 업로드와 로컬 경로만 교체 확인
 @pytest.mark.parametrize("av", [False, True])
-def test_report_uploads_perception_separately_and_replaces_only_local_path(
+def test_perception_artifact(
     tmp_path: Path, av: bool
 ) -> None:
     # 비공개 산출물을 시험용 기준 경로에서 구성
@@ -478,11 +478,11 @@ def test_report_uploads_perception_separately_and_replaces_only_local_path(
     # 영상 프레임에 시험 내용을 기록
     frame.write_bytes(b"frame")
     # 현재 파이프라인 판본에 맞는 시험 보고서 구성
-    value = report_value(
-        pipeline="video-local-observers-v1", evidence=[evidence_entry("frame.jpg", 0, "FRAME")]
+    value = summaryDoc(
+        pipeline="video-local-observers-v1", evidence=[evidenceItem("frame.jpg", 0, "FRAME")]
     )
     # 생성한 로컬 산출물과 결합된 인식 정보 추가
-    value["perception"] = perception_value(artifact)
+    value["perception"] = perceptionDoc(artifact)
     # 음향 결합 계약을 사용하는 사례의 추가 필드 구성
     if av:
         # 파이프라인 판본을 시험 조건에 맞춰 고정
@@ -586,9 +586,9 @@ def test_report_uploads_perception_separately_and_replaces_only_local_path(
     }
 
 # 새 파이프라인의 구형 대체 없는 인식 요구 확인
-def test_new_pipeline_requires_perception_without_legacy_fallback(tmp_path: Path) -> None:
+def test_perception_requirement(tmp_path: Path) -> None:
     # 인식 정보가 필수인 새 판본의 시험 보고서 생성
-    value = report_value(pipeline="video-local-observers-v1")
+    value = summaryDoc(pipeline="video-local-observers-v1")
     # 파일 경로를 시험용 기준 경로에서 구성
     path = tmp_path / "report.json"
     # 파일 경로에 시험 내용을 기록
@@ -607,7 +607,7 @@ def test_new_pipeline_requires_perception_without_legacy_fallback(tmp_path: Path
     ({"path": "../outside.jsonl.gz"}, "perception-path-invalid"),
     ({"sizeBytes": True}, "perception-artifact-invalid"),
 ])
-def test_perception_local_artifact_metadata_must_match_file(
+def test_perception_metadata(
     tmp_path: Path, change: dict[str, object], message: str
 ) -> None:
     # 비공개 산출물을 시험용 기준 경로에서 구성
@@ -617,9 +617,9 @@ def test_perception_local_artifact_metadata_must_match_file(
     # 비공개 산출물에 시험 내용을 기록
     artifact.write_bytes(b"x" if change.get("sizeBytes") is True else b"gzip-data")
     # 변조한 산출물 정보를 넣을 새 판본 보고서 생성
-    value = report_value(pipeline="video-local-observers-v1")
+    value = summaryDoc(pipeline="video-local-observers-v1")
     # 검증 실패 조건을 주입할 정상 인식 메타데이터 생성
-    perception = perception_value(artifact)
+    perception = perceptionDoc(artifact)
     # 비공개 산출물에 입력을 반영하여 상태 갱신
     perception["artifact"].update(change)
     # 모델 관측 정보를 후속 비교에 사용할 값으로 보관
@@ -640,7 +640,7 @@ def test_perception_local_artifact_metadata_must_match_file(
     {"x-amz-checksum-sha256": "unused", "if-none-match": "overwrite"},
     {"x-amz-checksum-sha256": "unused", "if-none-match": "*", "authorization": "secret"},
 ])
-def test_perception_grant_requires_exact_immutable_checksum_headers(
+def test_perception_headers(
     tmp_path: Path, headers: dict[str, str]
 ) -> None:
     # 비공개 산출물을 시험용 기준 경로에서 구성
@@ -650,9 +650,9 @@ def test_perception_grant_requires_exact_immutable_checksum_headers(
     # 비공개 산출물에 시험 내용을 기록
     artifact.write_bytes(b"gzip-data")
     # 권한 헤더 검증에 사용할 새 판본 보고서 생성
-    value = report_value(pipeline="video-local-observers-v1")
+    value = summaryDoc(pipeline="video-local-observers-v1")
     # 로컬 인식 산출물 정보를 보고서에 연결
-    value["perception"] = perception_value(artifact)
+    value["perception"] = perceptionDoc(artifact)
     # 파일 경로를 시험용 기준 경로에서 구성
     path = tmp_path / "report.json"
     # 파일 경로에 시험 내용을 기록
@@ -684,7 +684,7 @@ def test_perception_grant_requires_exact_immutable_checksum_headers(
     assert api.uploads == []
 
 # 인식 권한 객체 키의 로컬 해시 결합 확인
-def test_perception_grant_object_key_must_bind_the_local_digest(tmp_path: Path) -> None:
+def test_perception_digest_key(tmp_path: Path) -> None:
     # 비공개 산출물을 시험용 기준 경로에서 구성
     artifact = tmp_path / "perception" / "perception.jsonl.gz"
     # 비공개 산출물의 상위 디렉터리를 시험용으로 생성
@@ -692,9 +692,9 @@ def test_perception_grant_object_key_must_bind_the_local_digest(tmp_path: Path) 
     # 비공개 산출물에 시험 내용을 기록
     artifact.write_bytes(b"gzip-data")
     # 객체 키의 지문 결합을 확인할 새 판본 보고서 생성
-    value = report_value(pipeline="video-local-observers-v1")
+    value = summaryDoc(pipeline="video-local-observers-v1")
     # 객체 키와 비교할 인식 산출물 정보 연결
-    value["perception"] = perception_value(artifact)
+    value["perception"] = perceptionDoc(artifact)
     # 파일 경로를 시험용 기준 경로에서 구성
     path = tmp_path / "report.json"
     # 파일 경로에 시험 내용을 기록
@@ -729,7 +729,7 @@ def test_perception_grant_object_key_must_bind_the_local_digest(tmp_path: Path) 
 
 # 정확한 선점 범위 밖 인식 권한 키 거부 확인
 @pytest.mark.parametrize("variant", ["namespace", "analysis", "job", "revision"])
-def test_perception_grant_rejects_any_key_outside_the_exact_claim(
+def test_perception_lease_key(
     tmp_path: Path,
     variant: str,
 ) -> None:
@@ -740,9 +740,9 @@ def test_perception_grant_rejects_any_key_outside_the_exact_claim(
     # 비공개 산출물에 시험 내용을 기록
     artifact.write_bytes(b"gzip-data")
     # 선점 범위 이탈 시험에 사용할 새 판본 보고서 생성
-    value = report_value(pipeline="video-local-observers-v1")
+    value = summaryDoc(pipeline="video-local-observers-v1")
     # 실제 로컬 산출물 정보를 보고서에 연결
-    value["perception"] = perception_value(artifact)
+    value["perception"] = perceptionDoc(artifact)
     # 파일 경로를 시험용 기준 경로에서 구성
     path = tmp_path / "report.json"
     # 파일 경로에 시험 내용을 기록
@@ -787,7 +787,7 @@ def test_perception_grant_rejects_any_key_outside_the_exact_claim(
     assert api.uploads == []
 
 # 해시 계산 전 크기 초과 인식 산출물 거부 확인
-def test_oversize_perception_artifact_is_rejected_before_hashing(
+def test_perception_size_limit(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -800,9 +800,9 @@ def test_oversize_perception_artifact_is_rejected_before_hashing(
         # 큰 데이터를 메모리에 만들지 않고 시험 파일 크기 조절
         output.truncate(128 * 1024 * 1024 + 1)
     # 크기 초과 검증용 새 판본 보고서 생성
-    value = report_value(pipeline="video-local-observers-v1")
+    value = summaryDoc(pipeline="video-local-observers-v1")
     # 파일 해시를 읽지 않아도 검증할 수 있도록 예상 지문 지정
-    value["perception"] = perception_value(artifact, content_sha256="a" * 64)
+    value["perception"] = perceptionDoc(artifact, content_sha256="a" * 64)
     # 파일 경로를 시험용 기준 경로에서 구성
     path = tmp_path / "report.json"
     # 파일 경로에 시험 내용을 기록
@@ -811,7 +811,7 @@ def test_oversize_perception_artifact_is_rejected_before_hashing(
     called = False
 
     # 예상 밖 해시 계산 차단
-    def unexpected_hash(_path: Path) -> str:
+    def hashTrap(_path: Path) -> str:
         # 해시 함수 호출 여부를 바깥 시험에서 관찰하도록 연결
         nonlocal called
         # 해시 계산 호출 여부를 시험 조건에 맞춰 고정
@@ -820,7 +820,7 @@ def test_oversize_perception_artifact_is_rejected_before_hashing(
         raise AssertionError("oversize artifact was hashed")
 
     # 크기 검증 전에 지문을 읽으면 시험이 실패하도록 대역 연결
-    monkeypatch.setattr('replay_video.runner.digest', unexpected_hash)
+    monkeypatch.setattr('replay_video.runner.digest', hashTrap)
     # 해시 계산 전 크기 초과 인식 산출물 거부를 위한 예상 예외 확인
     with pytest.raises(RuntimeError, match="perception-artifact-invalid"):
         # 로컬 보고서와 연결 산출물을 검증하여 제출 자료 구성
@@ -829,7 +829,7 @@ def test_oversize_perception_artifact_is_rejected_before_hashing(
     assert called is False
 
 # 인식 보고서의 원시 관측 배열 거부 확인
-def test_perception_report_rejects_raw_observation_arrays(tmp_path: Path) -> None:
+def test_perception_raw_data(tmp_path: Path) -> None:
     # 비공개 산출물을 시험용 기준 경로에서 구성
     artifact = tmp_path / "perception" / "perception.jsonl.gz"
     # 비공개 산출물의 상위 디렉터리를 시험용으로 생성
@@ -837,9 +837,9 @@ def test_perception_report_rejects_raw_observation_arrays(tmp_path: Path) -> Non
     # 비공개 산출물에 시험 내용을 기록
     artifact.write_bytes(b"gzip-data")
     # 원시 관측 배열 혼입 검증용 새 판본 보고서 생성
-    value = report_value(pipeline="video-local-observers-v1")
+    value = summaryDoc(pipeline="video-local-observers-v1")
     # 요약 계약에 금지된 필드를 추가할 정상 인식 정보 준비
-    perception = perception_value(artifact)
+    perception = perceptionDoc(artifact)
     # 관측 결과 목록을 누적할 빈 자료 구조 준비
     perception["observations"] = []
     # 모델 관측 정보를 후속 비교에 사용할 값으로 보관

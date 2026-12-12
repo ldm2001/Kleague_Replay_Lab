@@ -9,7 +9,7 @@ import {
 import { analysis as fixture } from "../fixtures/result";
 import { competitionRules } from "@replay/rule-data";
 import { scopeVerdict } from "@replay/rule-engine";
-import { knownVideoSource } from "@replay/shared-types";
+import { videoSource } from "@replay/shared-types";
 import { automaticJudgment } from "../fixtures/automatic";
 import { publicAnalysis } from "../../src/application/use-cases/status/report";
 import { mediaSnapshot } from "../fixtures/status";
@@ -59,7 +59,7 @@ class ResultDouble implements AnalysisResultStore {
 }
 
 describe("analysis result", () => {
-    it("publishes a completed server automatic judgment independently of VAR scope and strips private diagnostics", async () => {
+    it("public automatic judgment without diagnostics", async () => {
         // 기본자료 시험용 시험자료 결과 준비
         const base = fixture();
         // 자동평가 시험용 자동평가 판정 결과 준비
@@ -129,7 +129,7 @@ describe("analysis result", () => {
             expect(result).toMatchObject({ candidates: [], evaluatedCount: 0 });
         }
     });
-    it("publishes a completed competition-scope answer without inventing a foul judgment", async () => {
+    it("public competition-scope answer", async () => {
         // 기본자료 시험용 시험자료 결과 준비
         const base = fixture();
         // 후보 시험용 기본자료 후보목록 중 선택 항목 준비
@@ -143,7 +143,7 @@ describe("analysis result", () => {
             evidenceTimestampsMs: [1000, 1200, 1400]
         } as const;
         // 원본 시험용 영상 원본 결과 준비
-        const source = knownVideoSource(
+        const source = videoSource(
             "2242f5fc1b0e61e7b6ef9e184aab7ef4ff3dc13bfc9e03f9a16ab0e015b00857"
         )!;
         // 적용범위 시험용 적용범위 판단 결과 준비
@@ -285,7 +285,7 @@ describe("analysis result", () => {
         }
     });
 
-    it("publishes no unfinished automatic results and keeps diagnostics internal", async () => {
+    it("unfinished automatic result exclusion", async () => {
         // 내부 시험 입력으로 기존 항목 및 진단 및 필터 요약 자료 생성
         const internal: AnalysisView = {
             ...fixture(),
@@ -325,7 +325,7 @@ describe("analysis result", () => {
     });
 
     it.each(["MODEL", "USER", "CURATOR"] as const)(
-        "does not reuse a %s judgment as a completed automatic evaluation",
+        "non-automatic %s judgment exclusion",
         async (source) => {
             // 시험자료 시험용 시험자료 결과 준비
             const previous = fixture();
@@ -358,7 +358,7 @@ describe("analysis result", () => {
         }
     );
 
-    it("keeps a missing analysis missing", async () => {
+    it("missing analysis null", async () => {
         // 보고서 결과의 빈 값 확인
         expect(
             await report({ clock: { now: () => NOW }, repository: { analysis: async () => null } })(
@@ -370,7 +370,7 @@ describe("analysis result", () => {
         ).toBeNull();
     });
 
-    it("re-verifies stored pipeline rows through the internal view before publishing", async () => {
+    it("internal view pipeline reverification", async () => {
         // 원시 변화 후보만 가진 처리 산출 원자료 준비
         const stored = mediaSnapshot({ pipelineVersion: "video-baseline-v1" });
         // 보고서 결과를 값에 저장
@@ -389,7 +389,7 @@ describe("analysis result", () => {
         expect(value).not.toHaveProperty("diagnostics");
     });
 
-    it("loads only an analysis owned by the active anonymous session", async () => {
+    it("session-owned analysis access", async () => {
         // 소유 분석 조회 실행
         const repository = new ResultDouble();
         // 보고서 결과를 값에 저장
@@ -406,7 +406,7 @@ describe("analysis result", () => {
         ]);
     });
 
-    it("rejects malformed identifiers before the repository", async () => {
+    it("malformed id early rejection", async () => {
         // 잘못된 식별자 조회 실행
         const repository = new ResultDouble();
         // 입력 오류 내용을 포함한 기대 결과 일치 확인
@@ -420,10 +420,10 @@ describe("analysis result", () => {
         expect(repository.commands).toHaveLength(0);
     });
 
-    it("attaches separated reviewAssist with dual-edition IFAB guides and sanitized review scenes", () => {
+    it("separated reviewAssist IFAB guides scenes", () => {
         // 완료 평가와 미완료 후보가 섞인 내부 결과 준비
         const base = fixture();
-        const source = knownVideoSource(
+        const source = videoSource(
             "2242f5fc1b0e61e7b6ef9e184aab7ef4ff3dc13bfc9e03f9a16ab0e015b00857"
         )!;
         const cue = {

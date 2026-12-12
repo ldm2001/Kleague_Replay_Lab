@@ -10,11 +10,11 @@ import pytest
 from replay_perception.models import Detection
 
 # 모델 관측과 미검증 역할만 기록 확인
-def test_detection_records_only_model_observation_and_unproven_role():
+def test_detection_record():
     # 검출 자료 계약에 맞춘 시험 관측 생성
     value = Detection(0, "person", (1, 2, 10, 20), .8)
     # 저장 계약에 맞춘 직렬화 자료의 기대 자료 일치 확인
-    assert value.as_record() == {
+    assert value.record() == {
         # 검출 분류명의 사람 시험값 지정
         "detectionId": 0, "label": "person", "box": [1.0, 2.0, 10.0, 20.0],
         # 검출 신뢰 점수의 0점8 시험값 지정
@@ -34,7 +34,7 @@ def test_detection_records_only_model_observation_and_unproven_role():
         (False, 0, 10, 20),
     ],
 )
-def test_invalid_box_is_rejected(box):
+def test_invalid_box(box):
     # 검출 상자 오류 발생 기대
     with pytest.raises(ValueError, match="DETECTION_BOX_INVALID"):
         # 검출 자료 계약에 맞춘 시험 관측 실행
@@ -42,7 +42,7 @@ def test_invalid_box_is_rejected(box):
 
 # 잘못된 점수 거부 확인
 @pytest.mark.parametrize("score", [-.01, 1.01, math.nan, math.inf, True, "0.9"])
-def test_invalid_score_is_rejected(score):
+def test_invalid_score(score):
     # 신뢰 점수 오류 발생 기대
     with pytest.raises(ValueError, match="DETECTION_SCORE_INVALID"):
         # 검출 자료 계약에 맞춘 시험 관측 실행
@@ -50,7 +50,7 @@ def test_invalid_score_is_rejected(score):
 
 # 프레임별 정수 검출 식별자 확인
 @pytest.mark.parametrize("identifier", [-1, True, 1.5, "1"])
-def test_detection_identifier_is_frame_local_integer(identifier):
+def test_detection_id(identifier):
     # 입력값 오류 발생 기대
     with pytest.raises(ValueError, match="DETECTION_ID_INVALID"):
         # 검출 자료 계약에 맞춘 시험 관측 실행
@@ -58,14 +58,14 @@ def test_detection_identifier_is_frame_local_integer(identifier):
 
 # 모델 라벨의 역할·축구 사실 승격 방지 확인
 @pytest.mark.parametrize("label", ["referee", "player", "FOUL", "ball"])
-def test_model_labels_are_not_promoted_to_roles_or_soccer_facts(label):
+def test_label_whitelist(label):
     # 분류명 오류 발생 기대
     with pytest.raises(ValueError, match="DETECTION_LABEL_INVALID"):
         # 검출 자료 계약에 맞춘 시험 관측 실행
         Detection(0, label, (0, 0, 10, 20), .8)
 
 # 추적 중 원시 검출의 불변성 확인
-def test_tracking_keeps_the_raw_detection_immutable():
+def test_immutable_detection():
     # 검출 자료 계약에 맞춘 시험 관측 생성
     value = Detection(3, "sports ball", (1, 1, 8, 8), .4)
     # 지정 필드만 바꾼 시험 관측 생성
@@ -83,14 +83,14 @@ def test_tracking_keeps_the_raw_detection_immutable():
 
 # 잘못된 추적 식별자 거부 확인
 @pytest.mark.parametrize("identifier", ["", 1, True])
-def test_malformed_tracking_identifier_is_rejected(identifier):
+def test_invalid_track_id(identifier):
     # 추적 식별 오류 발생 기대
     with pytest.raises(ValueError, match="TRACK_ID_INVALID"):
         # 검출 자료 계약에 맞춘 시험 관측 실행
         Detection(0, "person", (0, 0, 10, 20), .8, identifier)
 
 # 실수 정규화 후 상자 양수 유지 확인
-def test_box_must_remain_positive_after_float_normalization():
+def test_float_box():
     # 검출 상자 오류 발생 기대
     with pytest.raises(ValueError, match="DETECTION_BOX_INVALID"):
         # 검출 자료 계약에 맞춘 시험 관측 실행

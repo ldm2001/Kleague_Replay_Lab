@@ -9,7 +9,7 @@ from typing import Sequence
 # 모델 가중치 관련 함수와 자료형 읽음
 from .weights import (
     directory,
-    download,
+    modelCache,
 )
 
 # 명령행 인자 검증과 진단·영상 작업 실행
@@ -31,7 +31,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # 선택 결과에 조건에 따라 선택한 역할·자세 저장
     selected = ("role", "pose") if arguments.model == "all" else (arguments.model,)
     # 결과에 선택 결과의 항목별 변환 결과 저장
-    result = {model_key: download(model_key, directory(model_key)) for model_key in selected}
+    result = {model_key: modelCache(model_key, directory(model_key)) for model_key in selected}
     # 진행 또는 진단 결과를 지정 출력에 표시
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
     # 0 반환

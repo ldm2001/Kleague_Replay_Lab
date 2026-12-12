@@ -69,7 +69,7 @@ def jsonText(value: object) -> str:
         raise ValueError("REPORT_JSON_INVALID") from error
 
 # 직렬화 자료 직렬화를 통해 입력과 독립된 기록 사본을 생성
-def jsonClone(value: dict[str, Any], reason: str) -> dict[str, Any]:
+def jsonSnapshot(value: dict[str, Any], reason: str) -> dict[str, Any]:
     # 부정 조건 값의 자료형 일치 여부 확인
     if not isinstance(value, dict):
         # 현재 오류를 호출자에게 전달
@@ -90,7 +90,7 @@ def jsonClone(value: dict[str, Any], reason: str) -> dict[str, Any]:
     return cloned
 
 # 끊어진 심볼릭 링크까지 포함해 출력 경로의 기존 점유를 확인
-def pathExists(path: Path) -> bool:
+def pathPresence(path: Path) -> bool:
     # 끊어진 링크까지 포함한 경로 점유 여부 반환
     return os.path.lexists(path)
 
@@ -99,7 +99,7 @@ def gitWorktree(path: Path) -> bool:
     # 상위 경로에 심볼릭 링크를 해석한 경로 저장
     parent = path.parent.resolve(strict=False)
     # 상위 경로·상위 경로 목록의 펼친 값의 항목별 변환 결과의 하나 이상 조건 충족 여부 반환
-    return any(pathExists(ancestor / ".git") for ancestor in (parent, *parent.parents))
+    return any(pathPresence(ancestor / ".git") for ancestor in (parent, *parent.parents))
 
 # 에피소드에 승인되지 않은 판정 필드가 포함됐는지 검사
 def forbiddenKey(value: object) -> bool:
@@ -153,14 +153,14 @@ class ObservationReport:
         # 출력에 절대 경로 저장
         self.output = Path(output).expanduser().absolute()
         # 원본에 직렬화로 원본과 분리한 기록 사본 저장
-        self.source = jsonClone(source, "REPORT_SOURCE_INVALID")
+        self.source = jsonSnapshot(source, "REPORT_SOURCE_INVALID")
         # 상위 단계에 직렬화로 원본과 분리한 기록 사본 저장
-        self.upstream = jsonClone(upstream, "REPORT_UPSTREAM_INVALID")
+        self.upstream = jsonSnapshot(upstream, "REPORT_UPSTREAM_INVALID")
         # 생성 시 출처를 직렬화해 고정
         # 실행 중 모델 객체 변경에도 보고서 출처 고정
-        self.models = jsonClone(models, "REPORT_MODELS_INVALID")
+        self.models = jsonSnapshot(models, "REPORT_MODELS_INVALID")
         # 설정에 직렬화로 원본과 분리한 기록 사본 저장
-        self.settings = jsonClone(settings, "REPORT_SETTINGS_INVALID")
+        self.settings = jsonSnapshot(settings, "REPORT_SETTINGS_INVALID")
         # 원본 해시 256에 내용 해시의 키에 해당하는 값 저장
         source_sha256 = self.source.get("sha256")
         # 원본 256의 자료 형식과 허용 조건 확인
@@ -224,7 +224,7 @@ class ObservationReport:
             # 보고서 이미 진입 여부 오류 알림
             raise RuntimeError("REPORT_ALREADY_ENTERED")
         # 경로 존재 여부 처리 결과 확인
-        if pathExists(self.output):
+        if pathPresence(self.output):
             # 현재 오류를 호출자에게 전달
             raise FileExistsError(self.output)
         # 출력 내부 버전 관리 작업 폴더를 감지해 잘못된 입력의 후속 사용 차단
@@ -405,7 +405,7 @@ class ObservationReport:
             arm_keys.add(key)
 
     # 역할·자세·손 주변 물체의 프레임 관측을 검증해 진단 행으로 기록
-    def append(
+    def entry(
         self,
         frame: RecordedFrame,
         roles_raw: tuple[RoleDetection, ...],
@@ -434,12 +434,12 @@ class ObservationReport:
             None
             if role_input_transform is None
             # 앞선 분기에 해당하지 않는 경우 처리
-            else jsonClone(role_input_transform, "ROLE_INPUT_TRANSFORM_INVALID")
+            else jsonSnapshot(role_input_transform, "ROLE_INPUT_TRANSFORM_INVALID")
         )
         # 정규화한 팔 목록에 팔 목록의 항목별 변환 결과의 순서를 고정한 튜플 변환 결과 저장
-        normalized_arms = tuple(jsonClone(arm, "ARM_OBSERVATION_INVALID") for arm in arms)
+        normalized_arms = tuple(jsonSnapshot(arm, "ARM_OBSERVATION_INVALID") for arm in arms)
         # 정규화한 단계별 소요 시간에 직렬화로 원본과 분리한 기록 사본 저장
-        normalized_timings = jsonClone(timings, "STAGE_TIMINGS_INVALID")
+        normalized_timings = jsonSnapshot(timings, "STAGE_TIMINGS_INVALID")
         # 보고서 관측 구간 목록의 자료 형식과 허용 조건 확인
         if not isinstance(episodes, tuple) or any(not isinstance(item, dict) for item in episodes):
             # 보고서 관측 구간 목록 유효하지 않음 오류 알림
@@ -449,7 +449,7 @@ class ObservationReport:
         row = {
             # 원본 해시 256 필드 기록
             "sourceSha256": self.source["sha256"],
-            **frame.sample.as_record(),
+            **frame.sample.record(),
             # 상위 단계 기록 순번 필드 기록
             "upstreamRecordIndex": frame.record_index,
             # 연속 구간 식별자 필드 기록
@@ -457,13 +457,13 @@ class ObservationReport:
             # 생중계와 재생의 구별 상태를 미승인 또는 미확인 상태로 보존
             "replayState": "UNKNOWN",
             # 원본 검출 목록 필드 기록
-            "sourceDetections": [detection.as_record() for detection in frame.detections],
+            "sourceDetections": [detection.record() for detection in frame.detections],
             # 역할 검출 목록 필드 기록
-            "roleDetections": [item.as_record() for item in roles_raw],
+            "roleDetections": [item.record() for item in roles_raw],
             # 역할 가설 목록 필드 기록
-            "roleHypotheses": [item.as_record() for item in roles_matched],
+            "roleHypotheses": [item.record() for item in roles_matched],
             # 자세 목록 필드 기록
-            "poses": [item.as_record() for item in poses],
+            "poses": [item.record() for item in poses],
             # 팔 목록 필드 기록
             "arms": list(normalized_arms),
             # 역할 입력 좌표 변환 필드 기록
@@ -552,9 +552,9 @@ class ObservationReport:
 
     # 에피소드 입력을 검증하고 저장 가능한 필드로 정규화
     @staticmethod
-    def normalizedEpisode(episode: dict[str, Any]) -> dict[str, Any]:
+    def episodeRecord(episode: dict[str, Any]) -> dict[str, Any]:
         # 정규화 결과에 직렬화로 원본과 분리한 기록 사본 저장
-        normalized = jsonClone(episode, "EPISODE_INVALID")
+        normalized = jsonSnapshot(episode, "EPISODE_INVALID")
         # 관측 구간 종류의 자료 형식과 허용 조건 확인
         if normalized.get("kind") != "ARM_RAISED":
             # 관측 구간 종류 유효하지 않음 오류 알림
@@ -585,14 +585,14 @@ class ObservationReport:
         # 관측 구간 목록에서 관측 구간을 하나씩 읽음
         for episode in episodes:
             # 정규화 결과에 정규화한 관측 구간 처리 결과 저장
-            normalized = self.normalizedEpisode(episode)
+            normalized = self.episodeRecord(episode)
             # 연결할 두 관절 또는 저장 기록을 지정 형식으로 반영
             self.line(destination, normalized)
             # 후보 수량에 1을 더해 누적
             self._candidate_count += 1
 
     # 진단 구간을 대표하도록 보존된 미리보기 후보를 선택
-    def selectedPreviews(self) -> list[_PreviewCandidate]:
+    def previewSelection(self) -> list[_PreviewCandidate]:
         # 선택 결과에 미리보기 간격별 표본의 목록 변환 결과 저장
         selected = list(self._preview_grid)
         # 마지막 미리보기가 있는지 및 선택 결과의 항목별 변환 결과의 전체 조건 충족 여부 확인
@@ -611,7 +611,7 @@ class ObservationReport:
         # 기록 목록을 모를 빈 자료 생성
         records: list[dict[str, Any]] = []
         # 순번을 붙인 항목 목록에서 저장 순서·후보를 하나씩 읽음
-        for ordinal, candidate in enumerate(self.selectedPreviews()):
+        for ordinal, candidate in enumerate(self.previewSelection()):
             # 기존에 후보의 기록된 순번의 키에 해당하는 값 저장
             existing = self._written_previews.get(candidate.recorded_index)
             # 이미 저장한 기록이 있는지 확인
@@ -773,7 +773,7 @@ class ObservationReport:
         self._summary_written = True
 
     # 프레임·에피소드 기록을 마감하고 관측 요약과 실패 상태를 저장
-    def finish(
+    def completion(
         self,
         status: str,
         *,
@@ -803,11 +803,11 @@ class ObservationReport:
         # 실패 시 아래 예외 처리로 정리할 작업 시작
         try:
             # 정규화한 재생에 직렬화로 원본과 분리한 기록 사본 저장
-            normalized_replay = jsonClone(replay, "REPORT_REPLAY_INVALID")
+            normalized_replay = jsonSnapshot(replay, "REPORT_REPLAY_INVALID")
             # 마감 재생에 정규화한 재생 저장
             self._finalization_replay = normalized_replay
             # 정규화한 단계별 소요 시간에 직렬화로 원본과 분리한 기록 사본 저장
-            normalized_timings = jsonClone(timings, "REPORT_TIMINGS_INVALID")
+            normalized_timings = jsonSnapshot(timings, "REPORT_TIMINGS_INVALID")
             # 마감 단계별 소요 시간에 정규화한 단계별 소요 시간 저장
             self._finalization_timings = normalized_timings
         # 발생한 예외를 받아 원인 보존과 후속 처리 수행

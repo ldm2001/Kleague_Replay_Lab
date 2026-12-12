@@ -25,7 +25,7 @@ export const evaluation = (): EvaluationApiDependencies => {
     // 해시 어댑터 생성
     const hasher = hash();
     // 세션 조회 유스케이스 생성
-    const resolve = record({ clock, hasher, repository: sessions });
+    const lookup = record({ clock, hasher, repository: sessions });
     // 사실과 판정 저장소 생성
     const repository = evaluationStore(database);
     // 규정 엔진 조립
@@ -44,7 +44,7 @@ export const evaluation = (): EvaluationApiDependencies => {
     // 평가 의존성 저장
     cached = {
         // 접근 토큰에서 세션 기록을 찾는 기능
-        resolve,
+        lookup,
         // 확인된 출처와 판본을 보존하는 규정 사실 자료
         facts: facts({ clock, hasher, repository }),
         // 사실과 규정을 대조하는 판단 처리

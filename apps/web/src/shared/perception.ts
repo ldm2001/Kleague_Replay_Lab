@@ -1,5 +1,5 @@
 // 음향 관측 계약 가져오기
-import { audioObservationsData, type AudioObservations } from "./audio-observations";
+import { audioData, type AudioObservations } from "./audio";
 
 // 승인된 모델의 기능 구분의 자료 구조 정의
 export type PerceptionModelComponent = "detector" | "role" | "pose";
@@ -336,7 +336,7 @@ const jsonSize = (value: unknown): number | null => {
 };
 
 // 인식 실행 계약과 처리 완결성 확인
-export const perceptionRunData = (value: unknown): value is PerceptionRun => {
+export const perceptionData = (value: unknown): value is PerceptionRun => {
     // 직렬화한 자료의 크기 확인
     const size = jsonSize(value);
     // 직렬화할 수 없는 값과 크기 초과 및 일반 객체가 아닌 입력 거절
@@ -392,7 +392,7 @@ export const perceptionRunData = (value: unknown): value is PerceptionRun => {
     // 확인할 버전 및 시각 관측과 분리된 음향 관측의 조건에 따라 처리 분기
     if (
         version === "perception-run-v2" &&
-        !audioObservationsData(
+        !audioData(
             value.audio,
             value.sourceSha256,
             (value.coverage as { endMs: number }).endMs

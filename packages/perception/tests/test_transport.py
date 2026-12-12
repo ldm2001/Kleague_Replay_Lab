@@ -82,7 +82,7 @@ def _entry(payload: bytes) -> dict[str, object]:
 
 
 # 실제 외부 실행을 대신할 시험 객체 정의
-class FakeResponse:
+class StubResponse:
 
     # 초기 상태와 입력 계약 구성
     def __init__(
@@ -128,10 +128,10 @@ class FakeResponse:
 
 
 # 실제 외부 실행을 대신할 시험 객체 정의
-class FakeOpener:
+class StubOpener:
 
     # 초기 상태와 입력 계약 구성
-    def __init__(self, *responses: FakeResponse):
+    def __init__(self, *responses: StubResponse):
         # 순서대로 반환할 모의 응답의 비교 자료 생성
         self.responses = list(responses)
         # 전송 요청 이력의 빈 누적 공간 생성
@@ -145,21 +145,21 @@ class FakeOpener:
         return self.responses.pop(0)
 
 # 서로 다른 보안 배포 주소로 이어지는 이동 응답 사슬과 최종 응답 생성
-def _chain(count: int, payload: bytes) -> tuple[list[FakeResponse], FakeResponse]:
+def _chain(count: int, payload: bytes) -> tuple[list[StubResponse], StubResponse]:
     # 이동 응답 사슬 생성
     redirects = [
-        FakeResponse(302, location=f"https://cdn{number}.example.invalid/weights.bin")
+        StubResponse(302, location=f"https://cdn{number}.example.invalid/weights.bin")
         for number in range(count)
     ]
     # 최종 성공 응답 생성
-    final = FakeResponse(200, payload=payload)
+    final = StubResponse(200, payload=payload)
     # 이동 응답 사슬과 최종 응답 반환
     return redirects, final
 
 # 정해진 응답을 차례대로 반환하는 모의 연결을 전송 모듈에 주입하고 반환
-def _serve(monkeypatch, *responses: FakeResponse) -> FakeOpener:
+def _opener(monkeypatch, *responses: StubResponse) -> StubOpener:
     # 정해진 응답을 차례대로 반환할 모의 연결 생성
-    opener = FakeOpener(*responses)
+    opener = StubOpener(*responses)
     # 전송 모듈의 보안 연결 생성 의존성에 모의 연결 주입
     monkeypatch.setattr(transport, 'httpsOpener', lambda: opener)
     # 주입한 모의 연결 반환
@@ -171,18 +171,18 @@ def _descriptor(directory: Path) -> int:
     return os.open(directory / "output.bin", os.O_WRONLY | os.O_CREAT, 0o600)
 
 # 비보안 수동 리디렉션 거부와 소진 없는 응답 닫기 확인
-def test_manual_redirect_rejects_http_and_closes_without_draining(
+def test_http_redirect(
     monkeypatch,
 ):
     # 다운로드 본문과 헤더를 가진 모의 응답 생성
-    redirect = FakeResponse(
+    redirect = StubResponse(
         302,
         # 전송 본문의 호출 조건 지정
         payload=b"body that must never be drained",
         location="http://example.invalid/weights.bin",
     )
     # 정해진 응답을 차례대로 반환할 모의 연결 생성
-    opener = FakeOpener(redirect)
+    opener = StubOpener(redirect)
     # 비보안 수동 리디렉션 거부와 소진 없는 응답 닫기 의존성의 시험 대역 주입
     monkeypatch.setattr(transport, 'httpsOpener', lambda: opener)
 
@@ -199,22 +199,22 @@ def test_manual_redirect_rejects_http_and_closes_without_draining(
     assert len(opener.requests) == 1
 
 # 보안 콘텐츠 배포 리디렉션 허용과 소진 없는 응답 닫기 확인
-def test_manual_redirect_allows_https_cdn_and_closes_redirect_without_draining(
+def test_https_redirect(
     monkeypatch,
 ):
     # 전송 본문 준비
     payload = b"weights"
     # 다운로드 본문과 헤더를 가진 모의 응답 생성
-    redirect = FakeResponse(
+    redirect = StubResponse(
         302,
         # 전송 본문의 호출 조건 지정
         payload=b"redirect body that must never be drained",
         location="https://cdn-lfs.huggingface.co/approved/weights.bin",
     )
     # 다운로드 본문과 헤더를 가진 모의 응답 생성
-    final = FakeResponse(200, payload=payload)
+    final = StubResponse(200, payload=payload)
     # 정해진 응답을 차례대로 반환할 모의 연결 생성
-    opener = FakeOpener(redirect, final)
+    opener = StubOpener(redirect, final)
     # 보안 콘텐츠 배포 리디렉션 허용과 소진 없는 응답 닫기 의존성의 시험 대역 주입
     monkeypatch.setattr(transport, 'httpsOpener', lambda: opener)
     # 메모리에서 읽고 쓸 바이트 저장소 읽음
@@ -244,9 +244,9 @@ def test_manual_redirect_allows_https_cdn_and_closes_redirect_without_draining(
     ]
 
 # 감싼 주소 시간 초과의 고정 다운로드 오류 코드 확인
-def test_wrapped_url_timeout_has_stable_download_timeout_code(monkeypatch):
+def test_url_timeout(monkeypatch):
     # 실제 외부 실행을 대신할 시험 객체 정의
-    class TimedOutOpener:
+    class TimeoutOpener:
 
         # 모의 연결 열기
         def open(self, _request, *, timeout):
@@ -259,7 +259,7 @@ def test_wrapped_url_timeout_has_stable_download_timeout_code(monkeypatch):
     monkeypatch.setattr(
         transport,
         'httpsOpener',
-        lambda: TimedOutOpener(),
+        lambda: TimeoutOpener(),
     )
 
     # 제한 시간 초과 발생 기대
@@ -268,7 +268,7 @@ def test_wrapped_url_timeout_has_stable_download_timeout_code(monkeypatch):
         transport.entryStream(_entry(b"weights"), io.BytesIO(), "role")
 
 # 제한된 통신의 정지 자식 종료와 대기 확인
-def test_bounded_communicate_kills_and_waits_for_a_blocking_child():
+def test_child_timeout():
     # 모의 하위 프로세스 준비
     process = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(60)"],
@@ -302,7 +302,7 @@ def test_bounded_communicate_kills_and_waits_for_a_blocking_child():
 
 # 부모의 고정 로컬 다운로드 모듈만 실행 확인
 @pytest.mark.parametrize("model_key, filename", list(FILES.items()))
-def test_parent_launches_only_the_fixed_local_downloader_module(
+def test_child_command(
     monkeypatch,
     model_key,
     filename,
@@ -311,7 +311,7 @@ def test_parent_launches_only_the_fixed_local_downloader_module(
     observed = {}
 
     # 실제 외부 실행을 대신할 시험 객체 정의
-    class CompletedProcess:
+    class ZeroChild:
         # 외부 명령 종료 코드의 0 설정
         returncode = 0
 
@@ -328,17 +328,17 @@ def test_parent_launches_only_the_fixed_local_downloader_module(
             raise AssertionError("completed process must not be killed")
 
     # 모의 자식 프로세스 생성
-    def fake_popen(command, **kwargs):
+    def popen_spy(command, **kwargs):
         # 관측 결과에 현재 입력 반영
         observed.update(command=command, kwargs=kwargs)
         # 모의 자식 프로세스 결과 반환
-        return CompletedProcess()
+        return ZeroChild()
 
     # 부모의 고정 로컬 다운로드 모듈만 실행 의존성의 시험 대역 주입
-    monkeypatch.setattr(transport.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(transport.subprocess, "Popen", popen_spy)
 
     # 부모의 고정 로컬 다운로드 모듈만 실행 대상 동작 실행
-    transport.boundedDownload(
+    transport.boundedStream(
         model_key,
         filename,
         # 출력 파일 핸들의 호출 조건 지정
@@ -381,12 +381,12 @@ def test_parent_launches_only_the_fixed_local_downloader_module(
         "https://:443/weights.bin",
     ],
 )
-def test_redirect_to_an_unsafe_target_is_rejected_and_never_followed(
+def test_unsafe_redirect(
     monkeypatch,
     target,
 ):
     # 안전하지 않은 위치로 이동시키는 응답 생성
-    redirect = FakeResponse(
+    redirect = StubResponse(
         307,
         # 전송 본문의 호출 조건 지정
         payload=b"body that must never be drained",
@@ -394,7 +394,7 @@ def test_redirect_to_an_unsafe_target_is_rejected_and_never_followed(
         location=target,
     )
     # 이동 응답 하나를 반환하는 모의 연결 주입
-    opener = _serve(monkeypatch, redirect)
+    opener = _opener(monkeypatch, redirect)
     # 메모리에서 읽고 쓸 바이트 저장소 읽음
     output = io.BytesIO()
 
@@ -426,7 +426,7 @@ def test_redirect_to_an_unsafe_target_is_rejected_and_never_followed(
         "https://user:secret@huggingface.co/approved/weights.bin",
     ],
 )
-def test_entry_with_an_unsafe_first_url_is_rejected_before_any_connection(
+def test_unsafe_url(
     monkeypatch,
     url,
 ):
@@ -449,15 +449,15 @@ def test_entry_with_an_unsafe_first_url_is_rejected_before_any_connection(
 
 # 모든 주소 이동 상태 코드의 보안 대상 추적 확인
 @pytest.mark.parametrize("status", REDIRECTS)
-def test_every_redirect_status_is_followed_to_the_https_target(monkeypatch, status):
+def test_redirect_codes(monkeypatch, status):
     # 전송 본문 준비
     payload = b"weights"
     # 보안 대상으로 이동시키는 응답 생성
-    redirect = FakeResponse(status, location="https://cdn.example.invalid/weights.bin")
+    redirect = StubResponse(status, location="https://cdn.example.invalid/weights.bin")
     # 최종 성공 응답 생성
-    final = FakeResponse(200, payload=payload)
+    final = StubResponse(200, payload=payload)
     # 두 응답을 차례대로 반환하는 모의 연결 주입
-    opener = _serve(monkeypatch, redirect, final)
+    opener = _opener(monkeypatch, redirect, final)
     # 메모리에서 읽고 쓸 바이트 저장소 읽음
     output = io.BytesIO()
 
@@ -478,14 +478,14 @@ def test_every_redirect_status_is_followed_to_the_https_target(monkeypatch, stat
 
 # 200이 아닌 상태의 본문 거부 확인
 @pytest.mark.parametrize("status", [204, 206, 300, 304, 404, 500])
-def test_entry_stream_accepts_only_status_200_as_a_download_body(
+def test_status_error(
     monkeypatch,
     status,
 ):
     # 크기와 해시가 맞는 본문을 가진 응답 생성
-    response = FakeResponse(status, payload=b"weights")
+    response = StubResponse(status, payload=b"weights")
     # 응답 하나를 반환하는 모의 연결 주입
-    _serve(monkeypatch, response)
+    _opener(monkeypatch, response)
     # 메모리에서 읽고 쓸 바이트 저장소 읽음
     output = io.BytesIO()
 
@@ -504,13 +504,13 @@ def test_entry_stream_accepts_only_status_200_as_a_download_body(
     assert (response.closed, response.read_calls) == (True, 0)
 
 # 이동 횟수가 승인 한도인 다섯 번인 사슬의 성공 확인
-def test_redirect_chain_at_the_limit_still_succeeds(monkeypatch):
+def test_redirect_cap(monkeypatch):
     # 전송 본문 준비
     payload = b"weights"
     # 이동 응답 다섯 개의 사슬과 최종 응답 생성
     redirects, final = _chain(5, payload)
     # 모든 응답을 차례대로 반환하는 모의 연결 주입
-    opener = _serve(monkeypatch, *redirects, final)
+    opener = _opener(monkeypatch, *redirects, final)
     # 메모리에서 읽고 쓸 바이트 저장소 읽음
     output = io.BytesIO()
 
@@ -527,13 +527,13 @@ def test_redirect_chain_at_the_limit_still_succeeds(monkeypatch):
     assert all(response.read_calls == 0 for response in redirects)
 
 # 이동 횟수가 승인 한도를 넘긴 여섯 번인 사슬의 거부 확인
-def test_redirect_chain_beyond_the_limit_is_rejected_without_another_request(
+def test_redirect_overflow(
     monkeypatch,
 ):
     # 이동 응답 여섯 개의 사슬과 최종 응답 생성
     redirects, final = _chain(6, b"weights")
     # 모든 응답을 차례대로 반환하는 모의 연결 주입
-    opener = _serve(monkeypatch, *redirects, final)
+    opener = _opener(monkeypatch, *redirects, final)
 
     # 모델 계약 오류 발생 기대
     with pytest.raises(HTTPError) as caught:
@@ -576,7 +576,7 @@ def test_redirect_chain_beyond_the_limit_is_rejected_without_another_request(
         ),
     ],
 )
-def test_relative_redirect_is_resolved_against_the_current_https_url(
+def test_relative_redirect(
     monkeypatch,
     location,
     expected,
@@ -584,11 +584,11 @@ def test_relative_redirect_is_resolved_against_the_current_https_url(
     # 전송 본문 준비
     payload = b"weights"
     # 상대 위치로 이동시키는 응답 생성
-    redirect = FakeResponse(302, location=location)
+    redirect = StubResponse(302, location=location)
     # 최종 성공 응답 생성
-    final = FakeResponse(200, payload=payload)
+    final = StubResponse(200, payload=payload)
     # 두 응답을 차례대로 반환하는 모의 연결 주입
-    opener = _serve(monkeypatch, redirect, final)
+    opener = _opener(monkeypatch, redirect, final)
 
     # 주소와 크기와 해시를 검증하는 자산 전송 실행
     transport.entryStream(_entry(payload), io.BytesIO(), "role")
@@ -598,11 +598,11 @@ def test_relative_redirect_is_resolved_against_the_current_https_url(
 
 # 사용할 수 없는 이동 위치의 거부 확인
 @pytest.mark.parametrize("location", [None, ""])
-def test_redirect_without_a_usable_location_is_rejected(monkeypatch, location):
+def test_blank_redirect(monkeypatch, location):
     # 이동 위치가 없거나 비어 있는 응답 생성
-    redirect = FakeResponse(302, payload=b"body", location=location)
+    redirect = StubResponse(302, payload=b"body", location=location)
     # 이동 응답 하나를 반환하는 모의 연결 주입
-    opener = _serve(monkeypatch, redirect)
+    opener = _opener(monkeypatch, redirect)
 
     # 모델 계약 오류 발생 기대
     with pytest.raises(HTTPError) as caught:
@@ -618,13 +618,13 @@ def test_redirect_without_a_usable_location_is_rejected(monkeypatch, location):
 
 # 모델 키별 오류 코드 접두사 확인
 @pytest.mark.parametrize("model_key, prefix", PREFIXES)
-def test_entry_stream_error_codes_follow_the_model_key_prefix(
+def test_stream_prefix(
     monkeypatch,
     model_key,
     prefix,
 ):
     # 비보안 위치로 이동시키는 응답을 반환하는 모의 연결 주입
-    _serve(monkeypatch, FakeResponse(302, location="http://example.invalid/weights.bin"))
+    _opener(monkeypatch, StubResponse(302, location="http://example.invalid/weights.bin"))
 
     # 모델 계약 오류 발생 기대
     with pytest.raises(HTTPError) as caught:
@@ -655,14 +655,14 @@ def test_entry_stream_error_codes_follow_the_model_key_prefix(
         ),
     ],
 )
-def test_entry_stream_turns_an_open_failure_into_a_fixed_code(
+def test_request_fault(
     monkeypatch,
     failure,
     kind,
     code,
 ):
     # 실제 외부 실행을 대신할 시험 객체 정의
-    class FailingOpener:
+    class FaultOpener:
 
         # 모의 연결 열기
         def open(self, _request, *, timeout):
@@ -670,7 +670,7 @@ def test_entry_stream_turns_an_open_failure_into_a_fixed_code(
             raise failure
 
     # 열기에서 실패하는 모의 연결 주입
-    monkeypatch.setattr(transport, 'httpsOpener', lambda: FailingOpener())
+    monkeypatch.setattr(transport, 'httpsOpener', lambda: FaultOpener())
 
     # 고정 코드 예외 발생 기대
     with pytest.raises(kind) as caught:
@@ -685,9 +685,9 @@ def test_entry_stream_turns_an_open_failure_into_a_fixed_code(
     assert caught.value.__cause__ is failure
 
 # 상태 속성이 없는 응답의 상태 코드 조회 확인
-def test_response_status_falls_back_to_getcode_when_status_is_missing():
+def test_legacy_status():
     # 상태 속성 없이 상태 코드 조회만 가진 응답 정의
-    class LegacyResponse:
+    class CodeResponse:
 
         # 상태 코드 조회
         def getcode(self):
@@ -695,16 +695,16 @@ def test_response_status_falls_back_to_getcode_when_status_is_missing():
             return "200"
 
     # 정수로 변환된 상태 코드의 기대 자료 일치 확인
-    assert transport.responseStatus(LegacyResponse()) == 200
+    assert transport.responseStatus(CodeResponse()) == 200
 
 # 쪼개 받은 본문의 기록과 검증 확인
-def test_response_stream_writes_a_chunked_body_and_verifies_it(monkeypatch):
+def test_chunk_stream(monkeypatch):
     # 읽기 묶음 크기를 본문보다 작게 조정
     monkeypatch.setattr(transport, "CHUNK_SIZE", 4)
     # 전송 본문 준비
     payload = b"0123456789"
     # 본문을 가진 모의 응답 생성
-    response = FakeResponse(200, payload=payload)
+    response = StubResponse(200, payload=payload)
     # 메모리에서 읽고 쓸 바이트 저장소 읽음
     output = io.BytesIO()
 
@@ -717,11 +717,11 @@ def test_response_stream_writes_a_chunked_body_and_verifies_it(monkeypatch):
     assert response.read_calls == 4
 
 # 크기 선언이 없는 본문의 허용 확인
-def test_response_stream_accepts_a_body_without_a_declared_size():
+def test_unsized_body():
     # 전송 본문 준비
     payload = b"weights"
     # 본문을 가진 모의 응답 생성
-    response = FakeResponse(200, payload=payload)
+    response = StubResponse(200, payload=payload)
     # 서버가 크기를 선언하지 않은 상황 재현
     del response.headers["Content-Length"]
     # 메모리에서 읽고 쓸 바이트 저장소 읽음
@@ -734,9 +734,9 @@ def test_response_stream_accepts_a_body_without_a_declared_size():
     assert output.getvalue() == payload
 
 # 선언 크기 불일치의 읽기 전 거부 확인
-def test_response_stream_rejects_a_declared_size_mismatch_before_reading():
+def test_header_size():
     # 기대보다 큰 본문을 선언하는 응답 생성
-    response = FakeResponse(200, payload=b"weights!")
+    response = StubResponse(200, payload=b"weights!")
     # 메모리에서 읽고 쓸 바이트 저장소 읽음
     output = io.BytesIO()
 
@@ -753,9 +753,9 @@ def test_response_stream_rejects_a_declared_size_mismatch_before_reading():
     assert output.getvalue() == b""
 
 # 정수가 아닌 선언 크기의 거부 확인
-def test_response_stream_rejects_a_non_integer_declared_size():
+def test_bad_length():
     # 본문을 가진 모의 응답 생성
-    response = FakeResponse(200, payload=b"weights")
+    response = StubResponse(200, payload=b"weights")
     # 정수로 읽을 수 없는 크기 선언 재현
     response.headers["Content-Length"] = "seven"
 
@@ -772,13 +772,13 @@ def test_response_stream_rejects_a_non_integer_declared_size():
     assert response.read_calls == 0
 
 # 선언 없이 기대 크기를 넘는 본문의 상한 중단 확인
-def test_response_stream_stops_at_the_size_cap_when_no_size_is_declared(
+def test_size_cap(
     monkeypatch,
 ):
     # 읽기 묶음 크기를 기대 크기보다 작게 조정
     monkeypatch.setattr(transport, "CHUNK_SIZE", 4)
     # 기대 크기를 넘는 본문을 가진 모의 응답 생성
-    response = FakeResponse(200, payload=b"weights-and-more")
+    response = StubResponse(200, payload=b"weights-and-more")
     # 서버가 크기를 선언하지 않은 상황 재현
     del response.headers["Content-Length"]
     # 메모리에서 읽고 쓸 바이트 저장소 읽음
@@ -797,9 +797,9 @@ def test_response_stream_stops_at_the_size_cap_when_no_size_is_declared(
     assert response.read_calls == 2
 
 # 선언과 달리 짧게 끝난 본문의 거부 확인
-def test_response_stream_rejects_a_body_that_ends_short():
+def test_short_body():
     # 본문이 한 바이트 모자란 모의 응답 생성
-    response = FakeResponse(200, payload=b"weight")
+    response = StubResponse(200, payload=b"weight")
     # 기대 크기를 선언했지만 본문이 중간에 끊긴 상황 재현
     response.headers["Content-Length"] = "7"
 
@@ -813,9 +813,9 @@ def test_response_stream_rejects_a_body_that_ends_short():
 
 # 같은 길이의 다른 내용 거부와 모델 키별 접두사 확인
 @pytest.mark.parametrize("model_key, prefix", PREFIXES)
-def test_response_stream_rejects_a_body_with_a_different_digest(model_key, prefix):
+def test_digest_mismatch(model_key, prefix):
     # 길이는 같고 내용이 다른 본문을 가진 모의 응답 생성
-    response = FakeResponse(200, payload=b"weighTs")
+    response = StubResponse(200, payload=b"weighTs")
 
     # 해시 불일치 오류 발생 기대
     with pytest.raises(ValueError) as caught:
@@ -826,9 +826,9 @@ def test_response_stream_rejects_a_body_with_a_different_digest(model_key, prefi
     assert str(caught.value) == f"{prefix}_HASH_MISMATCH: weights.bin"
 
 # 본문 읽기 시간 초과의 고정 오류 코드 확인
-def test_response_stream_maps_a_read_timeout_to_the_download_timeout_code():
+def test_body_timeout():
     # 읽기에서 멈추는 모의 응답 정의
-    class StalledResponse:
+    class TimeoutResponse:
         # 크기 선언이 없는 응답 헤더 준비
         headers: dict[str, str] = {}
 
@@ -846,7 +846,7 @@ def test_response_stream_maps_a_read_timeout_to_the_download_timeout_code():
     with pytest.raises(TimeoutError) as caught:
         # 응답 본문의 크기와 해시 검증 기록 실행
         transport.responseStream(
-            StalledResponse(),
+            TimeoutResponse(),
             _entry(b"weights"),
             io.BytesIO(),
             "role",
@@ -878,7 +878,7 @@ def test_response_stream_maps_a_read_timeout_to_the_download_timeout_code():
         ),
     ],
 )
-def test_open_error_maps_to_a_fixed_code_without_the_original_detail(
+def test_request_error(
     model_key,
     prefix,
     failure,
@@ -886,7 +886,7 @@ def test_open_error_maps_to_a_fixed_code_without_the_original_detail(
     code,
 ):
     # 열기 오류의 고정 코드 예외 변환 실행
-    result = transport.openError(failure, "weights.bin", model_key)
+    result = transport.requestError(failure, "weights.bin", model_key)
 
     # 예외 종류가 정확히 일치하는지 확인
     assert type(result) is kind
@@ -895,12 +895,12 @@ def test_open_error_maps_to_a_fixed_code_without_the_original_detail(
 
 # 제한된 통신 시간 초과의 모델 키별 접두사와 종료 수거 확인
 @pytest.mark.parametrize("model_key, prefix", PREFIXES)
-def test_bounded_communication_timeout_uses_the_model_key_prefix(
+def test_timeout_prefix(
     model_key,
     prefix,
 ):
     # 제한 시간을 넘기는 모의 하위 프로세스 정의
-    class StalledProcess:
+    class TimeoutChild:
 
         # 초기 상태와 입력 계약 구성
         def __init__(self):
@@ -926,7 +926,7 @@ def test_bounded_communication_timeout_uses_the_model_key_prefix(
             self.killed = True
 
     # 모의 하위 프로세스 준비
-    process = StalledProcess()
+    process = TimeoutChild()
 
     # 제한 시간 초과 발생 기대
     with pytest.raises(TimeoutError) as caught:
@@ -953,7 +953,7 @@ def test_bounded_communication_timeout_uses_the_model_key_prefix(
 # 자식이 전달하는 허용 코드의 통과 확인
 @pytest.mark.parametrize("prefix", ["MODEL", "OBSERVER_MODEL"])
 @pytest.mark.parametrize("code", CODES)
-def test_failure_code_passes_only_the_allowed_tokens(prefix, code):
+def test_code_tokens(prefix, code):
     # 접두사와 접미사를 결합한 허용 코드 생성
     token = f"{prefix}_{code}"
     # 주소 오류의 사유에 같은 코드를 담은 예외 생성
@@ -984,7 +984,7 @@ def test_failure_code_passes_only_the_allowed_tokens(prefix, code):
         "",
     ],
 )
-def test_failure_code_collapses_every_other_message_to_the_fixed_failure(
+def test_code_fallback(
     prefix,
     message,
 ):
@@ -1007,7 +1007,7 @@ def test_failure_code_collapses_every_other_message_to_the_fixed_failure(
         HTTPError("https://user:secret@example.invalid/", 404, "Not Found", {}, None),
     ],
 )
-def test_failure_code_collapses_exceptions_with_other_message_shapes(
+def test_exception_fallback(
     prefix,
     failure,
 ):
@@ -1017,7 +1017,7 @@ def test_failure_code_collapses_exceptions_with_other_message_shapes(
 # 자식 출력의 허용 코드별 예외 종류 복원 확인
 @pytest.mark.parametrize("model_key, prefix", PREFIXES)
 @pytest.mark.parametrize("code", CODES)
-def test_child_failure_restores_the_exception_kind_of_each_allowed_token(
+def test_child_tokens(
     model_key,
     prefix,
     code,
@@ -1033,7 +1033,7 @@ def test_child_failure_restores_the_exception_kind_of_each_allowed_token(
     assert str(result) == f"{prefix}_{code}: weights.bin"
 
 # 잡음 줄 사이의 허용 코드 탐지 확인
-def test_child_failure_finds_the_token_among_noisy_lines():
+def test_noisy_stderr():
     # 앞뒤 공백과 줄바꿈 변형을 섞은 자식 오류 출력 준비
     stderr = "warning: noise\r\n  OBSERVER_MODEL_HASH_MISMATCH  \r\ntrailing noise\n"
 
@@ -1047,7 +1047,7 @@ def test_child_failure_finds_the_token_among_noisy_lines():
 
 # 다른 접두사 계열 코드의 무시 확인
 @pytest.mark.parametrize("model_key, prefix", PREFIXES)
-def test_child_failure_ignores_the_tokens_of_the_other_prefix(model_key, prefix):
+def test_foreign_prefix(model_key, prefix):
     # 다른 접두사 계열 이름 준비
     other = "OBSERVER_MODEL" if prefix == "MODEL" else "MODEL"
     # 다른 접두사의 모든 코드를 한 줄씩 담은 자식 오류 출력 준비
@@ -1075,7 +1075,7 @@ def test_child_failure_ignores_the_tokens_of_the_other_prefix(model_key, prefix)
         "{prefix}_DOWNLOAD_FAILED\n",
     ],
 )
-def test_child_failure_falls_back_to_the_fixed_failure_for_anything_else(
+def test_stderr_fallback(
     model_key,
     prefix,
     stderr,
@@ -1089,7 +1089,7 @@ def test_child_failure_falls_back_to_the_fixed_failure_for_anything_else(
     assert str(result) == f"{prefix}_DOWNLOAD_FAILED: weights.bin"
 
 # 전송 모듈이 허용하는 모델 키 집합 고정 확인
-def test_transport_accepts_exactly_the_three_approved_model_keys():
+def test_model_keys():
     # 허용 모델 키 집합의 기대 자료 일치 확인
     assert set(transport.MODEL_KEYS) == {"detector", "role", "pose"}
     # 시험 대응표가 같은 키 집합을 다루는지 확인
@@ -1099,7 +1099,7 @@ def test_transport_accepts_exactly_the_three_approved_model_keys():
 
 # 승인된 세 모델 키의 자식 실행 연결 확인
 @pytest.mark.parametrize("model_key", list(FILES))
-def test_main_dispatches_each_approved_model_key_to_the_child(
+def test_main_child(
     monkeypatch,
     model_key,
 ):
@@ -1107,14 +1107,14 @@ def test_main_dispatches_each_approved_model_key_to_the_child(
     calls = []
 
     # 호출 인자만 기록하는 자식 실행 대역 정의
-    def fake_child(*arguments):
+    def child_spy(*arguments):
         # 호출 기록 추가
         calls.append(arguments)
         # 정상 종료 코드 반환
         return 0
 
     # 자식 실행 의존성의 시험 대역 주입
-    monkeypatch.setattr(transport, "child", fake_child)
+    monkeypatch.setattr(transport, "child", child_spy)
 
     # 명령행 인자 해석과 자식 실행 호출
     result = transport.main(["_child", model_key, "weights.bin", "7"])
@@ -1135,7 +1135,7 @@ def test_main_dispatches_each_approved_model_key_to_the_child(
         [],
     ],
 )
-def test_main_rejects_malformed_arguments_before_any_download(
+def test_cli_error(
     monkeypatch,
     capsys,
     argv,
@@ -1159,7 +1159,7 @@ def test_main_rejects_malformed_arguments_before_any_download(
 
 # 상속받은 핸들로 검증한 본문을 기록하는 자식 실행 확인
 @pytest.mark.parametrize("model_key", list(FILES))
-def test_child_writes_the_download_through_the_inherited_descriptor(
+def test_child_output(
     monkeypatch,
     tmp_path,
     capsys,
@@ -1173,23 +1173,23 @@ def test_child_writes_the_download_through_the_inherited_descriptor(
     original = os.fsync
 
     # 받은 항목과 모델 키를 기록하고 본문을 기록하는 전송 대역 정의
-    def fake_stream(entry, output, key):
+    def stream_spy(entry, output, key):
         # 호출 기록 추가
         calls.append((entry["name"], key))
         # 출력에 시험 본문 기록
         output.write(b"weights")
 
     # 동기화 대상 핸들과 그 시점의 기록된 크기를 남기고 원래 함수로 위임하는 동기화 대역 정의
-    def recording_sync(target):
+    def sync_spy(target):
         # 동기화 대상과 운영체제에 반영된 파일 크기 기록
         synced.append((target, os.fstat(target).st_size))
         # 원래 함수로 동기화
         original(target)
 
     # 전송 의존성의 시험 대역 주입
-    monkeypatch.setattr(transport, "entryStream", fake_stream)
+    monkeypatch.setattr(transport, "entryStream", stream_spy)
     # 동기화 의존성의 시험 대역 주입
-    monkeypatch.setattr(transport.os, "fsync", recording_sync)
+    monkeypatch.setattr(transport.os, "fsync", sync_spy)
     # 쓰기 전용 출력 파일 핸들 생성
     descriptor = _descriptor(tmp_path)
 
@@ -1236,7 +1236,7 @@ def test_child_writes_the_download_through_the_inherited_descriptor(
         ),
     ],
 )
-def test_child_prints_only_the_fixed_code_and_returns_one(
+def test_child_code(
     monkeypatch,
     tmp_path,
     capsys,
@@ -1247,12 +1247,12 @@ def test_child_prints_only_the_fixed_code_and_returns_one(
     line,
 ):
     # 실패하는 전송 대역 정의
-    def failing_stream(*_arguments):
+    def stream_fault(*_arguments):
         # 전송의 예외 상황 재현
         raise kind(message.format(prefix=prefix))
 
     # 전송 의존성의 시험 대역 주입
-    monkeypatch.setattr(transport, "entryStream", failing_stream)
+    monkeypatch.setattr(transport, "entryStream", stream_fault)
     # 쓰기 전용 출력 파일 핸들 생성
     descriptor = _descriptor(tmp_path)
 
@@ -1270,7 +1270,7 @@ def test_child_prints_only_the_fixed_code_and_returns_one(
 
 # 주소 오류의 사유만 전달하고 주소는 전달하지 않음 확인
 @pytest.mark.parametrize("model_key, prefix", PREFIXES)
-def test_child_reports_the_reason_of_an_http_error_but_never_its_url(
+def test_http_reason(
     monkeypatch,
     tmp_path,
     capsys,
@@ -1278,7 +1278,7 @@ def test_child_reports_the_reason_of_an_http_error_but_never_its_url(
     prefix,
 ):
     # 자격 정보가 든 주소를 가진 주소 오류를 던지는 전송 대역 정의
-    def failing_stream(*_arguments):
+    def stream_fault(*_arguments):
         # 전송의 예외 상황 재현
         raise HTTPError(
             "https://user:secret@example.invalid/weights.bin",
@@ -1289,7 +1289,7 @@ def test_child_reports_the_reason_of_an_http_error_but_never_its_url(
         )
 
     # 전송 의존성의 시험 대역 주입
-    monkeypatch.setattr(transport, "entryStream", failing_stream)
+    monkeypatch.setattr(transport, "entryStream", stream_fault)
     # 쓰기 전용 출력 파일 핸들 생성
     descriptor = _descriptor(tmp_path)
 
@@ -1304,7 +1304,7 @@ def test_child_reports_the_reason_of_an_http_error_but_never_its_url(
 # 쓸 수 없는 핸들의 고정 실패 코드 출력과 전송 미시작 확인
 @pytest.mark.parametrize("model_key, prefix", PREFIXES)
 @pytest.mark.parametrize("descriptor", ["abc", "", "-1", "1.5", "987654"])
-def test_child_rejects_an_unusable_descriptor_without_starting_the_stream(
+def test_child_descriptor(
     monkeypatch,
     capsys,
     model_key,
@@ -1328,7 +1328,7 @@ def test_child_rejects_an_unusable_descriptor_without_starting_the_stream(
 
 # 승인되지 않은 파일의 고정 실패 코드 출력과 전송 미시작과 핸들 미소비 확인
 @pytest.mark.parametrize("model_key, prefix", PREFIXES)
-def test_child_rejects_an_unapproved_file_without_starting_the_stream(
+def test_child_file(
     monkeypatch,
     tmp_path,
     capsys,
@@ -1357,14 +1357,14 @@ def test_child_rejects_an_unapproved_file_without_starting_the_stream(
     assert calls == []
 
 # 사용자 중단 신호의 삼키지 않고 전달 확인
-def test_child_lets_a_keyboard_interrupt_propagate(monkeypatch, tmp_path, capsys):
+def test_child_signal(monkeypatch, tmp_path, capsys):
     # 사용자 중단을 던지는 전송 대역 정의
-    def interrupted(*_arguments):
+    def signal_fault(*_arguments):
         # 사용자 중단의 예외 상황 재현
         raise KeyboardInterrupt
 
     # 전송 의존성의 시험 대역 주입
-    monkeypatch.setattr(transport, "entryStream", interrupted)
+    monkeypatch.setattr(transport, "entryStream", signal_fault)
     # 쓰기 전용 출력 파일 핸들 생성
     descriptor = _descriptor(tmp_path)
 
@@ -1378,20 +1378,20 @@ def test_child_lets_a_keyboard_interrupt_propagate(monkeypatch, tmp_path, capsys
 
 # 자식 프로세스 시작을 금지하는 시험 대역 주입
 @pytest.fixture
-def no_child(monkeypatch):
+def child_guard(monkeypatch):
     # 시작되면 실패하는 하위 프로세스 생성 대역 정의
-    def forbidden(*_arguments, **_options):
+    def popen_guard(*_arguments, **_options):
         # 시작 금지의 예외 상황 재현
         raise AssertionError("child process must not start")
 
     # 하위 프로세스 생성 의존성의 시험 대역 주입
-    monkeypatch.setattr(transport.subprocess, "Popen", forbidden)
+    monkeypatch.setattr(transport.subprocess, "Popen", popen_guard)
 
 # 잘못된 핸들 번호의 자식 시작 전 거부 확인
 @pytest.mark.parametrize("model_key, prefix", PREFIXES)
 @pytest.mark.parametrize("descriptor", [-1, True, "7"])
-def test_bounded_download_rejects_an_invalid_descriptor_before_launching(
-    no_child,
+def test_stream_descriptor(
+    child_guard,
     model_key,
     prefix,
     descriptor,
@@ -1399,7 +1399,7 @@ def test_bounded_download_rejects_an_invalid_descriptor_before_launching(
     # 입력 계약 오류 발생 기대
     with pytest.raises(ValueError) as caught:
         # 잘못된 핸들 번호로 제한 시간 다운로드 실행
-        transport.boundedDownload(
+        transport.boundedStream(
             model_key,
             FILES[model_key],
             descriptor=descriptor,
@@ -1415,8 +1415,8 @@ def test_bounded_download_rejects_an_invalid_descriptor_before_launching(
     "timeout",
     [0, -1, float("nan"), float("inf"), True, "5"],
 )
-def test_bounded_download_rejects_an_invalid_timeout_before_launching(
-    no_child,
+def test_stream_timeout(
+    child_guard,
     model_key,
     prefix,
     timeout,
@@ -1424,7 +1424,7 @@ def test_bounded_download_rejects_an_invalid_timeout_before_launching(
     # 입력 계약 오류 발생 기대
     with pytest.raises(ValueError) as caught:
         # 잘못된 제한 시간으로 제한 시간 다운로드 실행
-        transport.boundedDownload(
+        transport.boundedStream(
             model_key,
             FILES[model_key],
             descriptor=7,
@@ -1436,15 +1436,15 @@ def test_bounded_download_rejects_an_invalid_timeout_before_launching(
 
 # 승인되지 않은 파일의 자식 시작 전 거부 확인
 @pytest.mark.parametrize("model_key, prefix", PREFIXES)
-def test_bounded_download_rejects_an_unapproved_file_before_launching(
-    no_child,
+def test_stream_file(
+    child_guard,
     model_key,
     prefix,
 ):
     # 입력 계약 오류 발생 기대
     with pytest.raises(ValueError) as caught:
         # 승인 밖 파일로 제한 시간 다운로드 실행
-        transport.boundedDownload(
+        transport.boundedStream(
             model_key,
             "unapproved.bin",
             descriptor=7,
@@ -1455,11 +1455,11 @@ def test_bounded_download_rejects_an_unapproved_file_before_launching(
     assert str(caught.value) == f"{prefix}_FILE_INVALID: unapproved.bin"
 
 # 알 수 없는 모델 키의 자식 시작 전 거부 확인
-def test_bounded_download_rejects_an_unknown_model_key_before_launching(no_child):
+def test_stream_key(child_guard):
     # 입력 계약 오류 발생 기대
     with pytest.raises(ValueError) as caught:
         # 승인 밖 모델 키로 제한 시간 다운로드 실행
-        transport.boundedDownload(
+        transport.boundedStream(
             "unknown",
             "weights.bin",
             descriptor=7,
@@ -1471,13 +1471,13 @@ def test_bounded_download_rejects_an_unknown_model_key_before_launching(no_child
 
 # 자식 실패 출력의 부모측 예외 복원 확인
 @pytest.mark.parametrize("model_key, prefix", PREFIXES)
-def test_parent_restores_the_child_failure_as_the_matching_exception(
+def test_parent_error(
     monkeypatch,
     model_key,
     prefix,
 ):
     # 해시 불일치로 끝난 모의 하위 프로세스 정의
-    class FailedProcess:
+    class FaultChild:
         # 외부 명령 종료 코드의 1 설정
         returncode = 1
 
@@ -1490,13 +1490,13 @@ def test_parent_restores_the_child_failure_as_the_matching_exception(
     monkeypatch.setattr(
         transport.subprocess,
         "Popen",
-        lambda *_arguments, **_options: FailedProcess(),
+        lambda *_arguments, **_options: FaultChild(),
     )
 
     # 해시 불일치 복원 기대
     with pytest.raises(ValueError) as caught:
         # 제한 시간 다운로드 실행
-        transport.boundedDownload(
+        transport.boundedStream(
             model_key,
             FILES[model_key],
             descriptor=17,
@@ -1507,7 +1507,7 @@ def test_parent_restores_the_child_failure_as_the_matching_exception(
     assert str(caught.value) == f"{prefix}_HASH_MISMATCH: {FILES[model_key]}"
 
 # 실제 자식 프로세스의 고정 실패 코드 출력과 부모 복원 확인
-def test_real_child_process_reports_only_the_fixed_failure_code():
+def test_real_child():
     # 패키지 원본 폴더 경로 읽음
     source = Path(transport.__file__).parents[1]
     # 원본 폴더를 모듈 검색 경로로 더한 자식 환경 생성
@@ -1548,7 +1548,7 @@ def test_real_child_process_reports_only_the_fixed_failure_code():
     assert str(restored) == "MODEL_DOWNLOAD_FAILED: config.json"
 
 # 전송 열기 도구의 인증서 검증과 주소 이동 직접 처리 구성 확인
-def test_https_opener_verifies_certificates_and_hands_every_redirect_back(monkeypatch):
+def test_tls_opener(monkeypatch):
     # 교체 전 원래 문맥 생성 함수 보관
     original = ssl.create_default_context
     # 문맥 생성 호출 조건 기록 공간 생성
@@ -1559,7 +1559,7 @@ def test_https_opener_verifies_certificates_and_hands_every_redirect_back(monkey
     received: list[ssl.SSLContext] = []
 
     # 호출 조건을 기록하고 원래 함수로 위임하는 문맥 생성 대역 정의
-    def recording_context(*arguments, **keywords):
+    def context_spy(*arguments, **keywords):
         # 호출 조건 기록
         options.append(keywords)
         # 원래 함수로 문맥 생성
@@ -1570,7 +1570,7 @@ def test_https_opener_verifies_certificates_and_hands_every_redirect_back(monkey
         return context
 
     # 받은 문맥을 기록하는 보안 연결 처리기 정의
-    class RecordingHandler(HTTPSHandler):
+    class ContextHandler(HTTPSHandler):
 
         # 받은 문맥을 기록한 뒤 원래 처리기 초기화
         def __init__(self, *, context):
@@ -1580,9 +1580,9 @@ def test_https_opener_verifies_certificates_and_hands_every_redirect_back(monkey
             super().__init__(context=context)
 
     # 문맥 생성 의존성의 시험 대역 주입
-    monkeypatch.setattr(transport.ssl, "create_default_context", recording_context)
+    monkeypatch.setattr(transport.ssl, "create_default_context", context_spy)
     # 보안 연결 처리기 의존성의 시험 대역 주입
-    monkeypatch.setattr(transport, "HTTPSHandler", RecordingHandler)
+    monkeypatch.setattr(transport, "HTTPSHandler", ContextHandler)
 
     # 보안 연결 열기 도구 생성
     opener = transport.httpsOpener()
@@ -1604,7 +1604,7 @@ def test_https_opener_verifies_certificates_and_hands_every_redirect_back(monkey
     # 받은 문맥이 만들어진 문맥과 같은지 확인
     assert received[0] is contexts[0]
     # 보안 연결 처리기가 대역 하나뿐인지 확인
-    assert [type(handler) for handler in secure] == [RecordingHandler]
+    assert [type(handler) for handler in secure] == [ContextHandler]
     # 주소 이동 처리기가 하나뿐인지 확인
     assert len(moving) == 1
     # 그 처리기가 자동 추적을 하는 기본형이 아닌지 확인
@@ -1613,7 +1613,7 @@ def test_https_opener_verifies_certificates_and_hands_every_redirect_back(monkey
     # 주소 이동 상태 코드를 하나씩 확인
     for code in REDIRECTS:
         # 이동 위치를 가진 모의 응답 생성
-        response = FakeResponse(code, location="https://cdn.example.invalid/weights.bin")
+        response = StubResponse(code, location="https://cdn.example.invalid/weights.bin")
         # 열기 도구의 오류 처리 사슬에 응답 전달
         handled = opener.error(
             "http",
@@ -1629,7 +1629,7 @@ def test_https_opener_verifies_certificates_and_hands_every_redirect_back(monkey
         assert (response.read_calls, response.closed) == (0, False)
 
     # 주소 이동이 아닌 상태 코드의 모의 응답 생성
-    other = FakeResponse(304)
+    other = StubResponse(304)
     # 주소 이동이 아닌 상태 코드의 주소 오류 기대
     with pytest.raises(HTTPError) as caught:
         # 열기 도구의 오류 처리 사슬에 응답 전달
@@ -1651,7 +1651,7 @@ def _sources() -> list[Path]:
     return sorted(Path(transport.__file__).parent.rglob("*.py"))
 
 # 구문 트리가 읽어 들이는 줄 번호와 모듈 이름 목록 반환
-def _imports(tree: ast.AST) -> list[tuple[int, str]]:
+def _modules(tree: ast.AST) -> list[tuple[int, str]]:
     # 읽어 들인 이름 기록 공간 생성
     names: list[tuple[int, str]] = []
     # 구문 트리의 모든 노드를 하나씩 확인
@@ -1668,7 +1668,7 @@ def _imports(tree: ast.AST) -> list[tuple[int, str]]:
     return names
 
 # 전송 모듈 밖에서 네트워크 계열 모듈을 읽지 않는지 확인
-def test_only_the_transport_module_imports_network_libraries():
+def test_network_boundary():
     # 위반 기록 공간 생성
     offenders: list[str] = []
     # 패키지의 모든 원본 파일을 하나씩 확인
@@ -1680,7 +1680,7 @@ def test_only_the_transport_module_imports_network_libraries():
         # 원본을 구문 트리로 해석
         tree = ast.parse(source.read_text(encoding="utf-8"))
         # 읽어 들인 이름을 하나씩 확인
-        for line, name in _imports(tree):
+        for line, name in _modules(tree):
             # 금지 모듈과 같거나 그 하위 이름인지 확인
             if any(name == banned or name.startswith(f"{banned}.") for banned in NETWORK):
                 # 위반 위치 기록
@@ -1690,17 +1690,17 @@ def test_only_the_transport_module_imports_network_libraries():
     assert offenders == []
 
 # 가져오기 검사가 전송 모듈의 실제 네트워크 가져오기를 탐지하는지 확인
-def test_the_import_scan_detects_the_network_imports_of_the_transport_module():
+def test_transport_audit():
     # 전송 모듈을 구문 트리로 해석
     tree = ast.parse(Path(transport.__file__).read_text(encoding="utf-8"))
     # 읽어 들인 이름 집합 생성
-    names = {name for _, name in _imports(tree)}
+    names = {name for _, name in _modules(tree)}
 
     # 네트워크 관련 이름을 탐지했는지 확인
     assert {"ssl", "certifi", "urllib.request.build_opener"} <= names
 
 # 사전 학습 모델 읽기 호출이 모두 로컬 파일만 쓰는지 확인
-def test_every_from_pretrained_call_reads_local_files_only():
+def test_local_pretrained():
     # 호출을 확인한 원본 파일 이름 기록 공간 생성
     checked: set[str] = set()
     # 위반 기록 공간 생성

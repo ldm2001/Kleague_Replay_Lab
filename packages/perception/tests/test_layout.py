@@ -20,7 +20,7 @@ DEFERRED = {
     # 추론 시점에만 필요한 자세 모델 대형 실행 환경 분리
     ("src/replay_perception/pose.py", "runtimeBundle"),
     # 자세 모델 실행 환경에 속한 처리기 좌표 변환 함수 분리
-    ("src/replay_perception/pose.py", "inputTransform"),
+    ("src/replay_perception/pose.py", "cropTransform"),
     # 환경 변수 고정 뒤에만 읽어야 하는 역할 검출 모델 실행 환경
     ("src/replay_perception/roles.py", "lockedRuntime"),
     # 가중치 검사 시점에만 필요한 텐서 실행 환경 내부 객체
@@ -43,7 +43,7 @@ def sources():
     }
 
 # 실행 중 모듈을 불러오는 호출 대상 여부 확인
-def loader(func):
+def import_call(func):
     # 이름 호출은 식별자로 판별
     if isinstance(func, ast.Name):
         return func.id in LOADERS
@@ -120,14 +120,14 @@ def layout(text):
         end = statement.end_lineno
 
     # 함수와 클래스 이름을 이은 위치 이름으로 하위 노드 방문
-    def visit(node, scope):
+    def nodes(node, scope):
         # 직계 하위 노드 순회
         for child in ast.iter_child_nodes(node):
             # 모듈 본문 바로 아래가 아닌 가져오기 거부
             if isinstance(child, (ast.Import, ast.ImportFrom)) and node is not tree:
                 found.append(("NESTED", child.lineno, scope))
             # 실행 중 모듈을 불러오는 호출 거부
-            if isinstance(child, ast.Call) and loader(child.func):
+            if isinstance(child, ast.Call) and import_call(child.func):
                 found.append(("DYNAMIC", child.lineno, scope))
             # 이름으로 가져온 대상을 모듈 별칭으로 다시 참조하는 경로 거부
             if (
@@ -142,15 +142,15 @@ def layout(text):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 inner = f"{scope}.{child.name}" if scope else child.name
             # 하위 노드 방문
-            visit(child, inner)
+            nodes(child, inner)
 
     # 파일 전체 방문
-    visit(tree, "")
+    nodes(tree, "")
     # 줄 번호 순서의 위반 항목 반환
     return sorted(found, key=lambda item: item[1])
 
 # 함수 안까지 가져오는 패키지 안 모듈의 줄 번호와 이름 목록 생성
-def imported(text):
+def imports(text):
     # 줄 번호와 모듈 이름
     found = []
     # 함수 안 가져오기까지 모든 노드 순회
@@ -181,7 +181,7 @@ def imported(text):
     return sorted(found)
 
 # 최상위 직접 실행 분기의 존재 여부 확인
-def runnable(text):
+def entrypoint(text):
     # 모듈 이름을 비교하는 최상위 조건문 탐색
     return any(
         isinstance(node, ast.If)
@@ -192,7 +192,7 @@ def runnable(text):
     )
 
 # 원본과 시험 파일마다 선두 묶음에 한 번만 선언하는 가져오기 배치 확인
-def test_declares_every_import_once_in_the_leading_block():
+def test_import_block():
     # 뿌리 기준 경로별 원문
     texts = sources()
     # 파일별 가져오기 배치 위반 항목
@@ -208,7 +208,7 @@ def test_declares_every_import_once_in_the_leading_block():
     assert nested == DEFERRED
 
 # 빈 줄과 중복 및 두 경로 참조와 본문 뒤 및 함수 안 가져오기 판별 확인
-def test_rejects_spaced_duplicate_redundant_late_nested_and_dynamic_imports():
+def test_invalid_imports():
     # 위반 형태별 원본 문자열
     text = "\n".join(
         [
@@ -248,7 +248,7 @@ def test_rejects_spaced_duplicate_redundant_late_nested_and_dynamic_imports():
     ]
 
 # 가져오기 사이 주석과 패치 대상 모듈 별칭 및 선택 의존성 건너뛰기 허용 확인
-def test_accepts_commented_imports_patch_aliases_and_optional_dependency_skips():
+def test_valid_imports():
     # 허용 형태별 원본 문자열
     text = "\n".join(
         [
@@ -273,7 +273,7 @@ def test_accepts_commented_imports_patch_aliases_and_optional_dependency_skips()
     assert layout(text) == []
 
 # 원본 모듈의 명령행 진입 모듈 가져오기 부재와 진입 모듈 분류 확인
-def test_shared_modules_never_import_command_modules():
+def test_command_boundary():
     # 패키지 바로 아래 원본 모듈 이름별 원문
     modules = {
         Path(name).stem: text
@@ -284,17 +284,17 @@ def test_shared_modules_never_import_command_modules():
     breaches = [
         (name, line, target)
         for name, text in modules.items()
-        for line, target in imported(text)
+        for line, target in imports(text)
         if target in COMMANDS
     ]
 
     # 직접 실행 분기를 둔 모듈과 진입 모듈 분류의 정확한 일치 확인
-    assert {name for name, text in modules.items() if runnable(text)} == COMMANDS | CHILDREN
+    assert {name for name, text in modules.items() if entrypoint(text)} == COMMANDS | CHILDREN
     # 원본 모듈의 명령행 진입 모듈 가져오기 없음 확인
     assert breaches == []
 
 # 상대 경로와 절대 경로 및 패키지와 함수 안 가져오기의 모듈 이름 정리 확인
-def test_resolves_relative_absolute_package_and_nested_imports():
+def test_package_imports():
     # 가져오기 형태별 원본 문자열
     text = "\n".join(
         [
@@ -311,7 +311,7 @@ def test_resolves_relative_absolute_package_and_nested_imports():
     )
 
     # 패키지 안 모듈 이름만 줄 번호 순서로 기록 확인
-    assert imported(text) == [
+    assert imports(text) == [
         (2, "runtime"),
         (3, "observer"),
         (4, "cache"),

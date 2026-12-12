@@ -13,7 +13,7 @@ describe("Header", () => {
         vi.restoreAllMocks();
     });
 
-    it("switches to the compact header after scrolling", () => {
+    it("compact header on scroll", () => {
         // 애니메이션 프레임 모형 구성
         vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation((callback) => {
             // 애니메이션 프레임 콜백을 시작 시각으로 호출

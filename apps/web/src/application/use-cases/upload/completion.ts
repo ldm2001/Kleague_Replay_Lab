@@ -1,9 +1,9 @@
 // 유효 기한 계산에 필요한 시계 계약 가져옴
 import type { Clock } from "../../ports/clock/clock";
 // 영상 업로드의 허가와 완료 계약 가져옴
-import type { UploadCompletionStore } from "../../ports/repositories/upload-store";
+import type { UploadCompletionStore } from "../../ports/repositories/upload";
 // 영상 업로드의 허가와 완료 계약 가져옴
-import type { CompletionStorage } from "../../ports/storage/upload-storage";
+import type { CompletionStorage } from "../../ports/storage/upload";
 // 업로드와 보존 기간의 서비스 정책 가져옴
 import type { UploadPolicy } from "./policy";
 
@@ -94,7 +94,7 @@ export const completion =
         // 검증 작업 만료 시각 계산
         const expiresAt = new Date(now.getTime() + policy.sourceTtlMs).toISOString();
         // 검증 작업 저장
-        return repository.complete({
+        return repository.completion({
             // 업로드 허가 기록의 식별자
             uploadIntentId,
             // 업로드 소유자를 구별하는 익명 세션 식별자

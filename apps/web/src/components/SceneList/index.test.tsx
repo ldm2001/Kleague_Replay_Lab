@@ -49,7 +49,7 @@ describe("SceneList", () => {
         cleanup();
     });
 
-    it("selects a candidate and marks the active row", () => {
+    it("candidate row selection", () => {
         // 후보 목록 모형 준비
         const select = vi.fn();
         // 화면자료 시험용 분석 결과 준비
@@ -79,7 +79,7 @@ describe("SceneList", () => {
         { name: "without a saved judgment", savedJudgment: null },
         { name: "with a saved judgment", savedJudgment: judgment }
     ])(
-        "prioritizes completed scope over an undetermined foul filter $name",
+        "completed scope priority $name",
         ({ savedJudgment }) => {
             // 선택콜백 호출 여부와 전달 인자를 기록할 모의함수 생성
             const select = vi.fn();
@@ -135,7 +135,7 @@ describe("SceneList", () => {
         }
     );
 
-    it("labels a server-observed corner and keeps playback selection", () => {
+    it("observed corner label selection", () => {
         // 선택콜백 호출 여부와 전달 인자를 기록할 모의함수 생성
         const select = vi.fn();
         // 화면자료 시험용 분석 결과 준비
@@ -186,7 +186,7 @@ describe("SceneList", () => {
         expect(screen.queryByText("규정 판단 근거 부족")).not.toBeInTheDocument();
     });
 
-    it("does not reuse stale corner evidence-unavailable text for a completed scope with a clip", () => {
+    it("completed scope clip label", () => {
         // 화면자료 시험용 분석 결과 준비
         const view = analysis(1);
         // 후보 시험 입력으로 기존 항목 및 비디오판독범위평가 및 근거 및 장면 사건 자료 생성
@@ -237,7 +237,7 @@ describe("SceneList", () => {
         expect(screen.getByText("VAR 범위 분석 완료")).toBeInTheDocument();
     });
 
-    it("labels unavailable video evidence for an undetermined observed corner", () => {
+    it("corner unavailable evidence label", () => {
         // 화면자료 시험용 분석 결과 준비
         const view = analysis(1);
         // 후보 시험 입력으로 기존 항목 및 장면 사건 및 필터 자료 생성
@@ -286,7 +286,7 @@ describe("SceneList", () => {
         expect(screen.queryByText("영상 근거 없음")).not.toBeInTheDocument();
     });
 
-    it("shows an unavailable thumbnail instead of loading when observed corner evidence is unavailable", () => {
+    it("corner unavailable thumbnail", () => {
         // 화면자료 시험용 분석 결과 준비
         const view = analysis(1);
         // 후보 시험 입력으로 기존 항목 및 근거 및 장면 사건 및 필터 자료 생성
@@ -327,7 +327,7 @@ describe("SceneList", () => {
         expect(screen.queryByText("프레임 준비 중")).not.toBeInTheDocument();
     });
 
-    it("keeps the loading thumbnail for a legacy candidate without a filter", () => {
+    it("legacy candidate placeholder thumbnail", () => {
         // 화면자료 시험용 분석 결과 준비
         const view = analysis(1);
         // 후보 시험 입력으로 기존 항목 및 근거 자료 생성
@@ -380,7 +380,7 @@ describe("SceneList", () => {
             label: "재개 장면 관찰 · 참고 규정"
         }
     ] as const)(
-        "preserves the existing label and loading thumbnail for a $name",
+        "existing label thumbnail $name",
         ({ cornerObserved, status, reasonCodes, label }) => {
             // 화면자료 시험용 분석 결과 준비
             const view = analysis(1);

@@ -51,5 +51,5 @@ const sources: readonly KnownVideoSource[] = [Object.freeze({
 const registry = new Map(sources.map((source) => [source.sourceSha256, source]));
 
 // 원본 처리
-export const knownVideoSource = (sha256: string): KnownVideoSource | null =>
+export const videoSource = (sha256: string): KnownVideoSource | null =>
     /^[0-9a-f]{64}$/i.test(sha256) ? registry.get(sha256.toLowerCase()) ?? null : null;

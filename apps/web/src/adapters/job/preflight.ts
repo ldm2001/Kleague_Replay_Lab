@@ -1,11 +1,16 @@
 // 저장소 질의 생성 기능 가져옴
 import { sql } from "drizzle-orm";
 // 결과 제출 전 사전 검사 명령과 결과 계약 가져옴
-import type { JobResultPreflight, JobResultPreflightCommand } from "@replay/application";
+import type {
+    AnalysisEvidence,
+    JobResultPreflight,
+    JobResultPreflightCommand,
+    JobType
+} from "@replay/application";
 // 원본 해시에 대응하는 등록 경기 정보 가져옴
-import { knownVideoSource } from "@replay/shared-types";
+import { videoSource } from "@replay/shared-types";
 // 자동 평가의 경기 문맥 연결 기능 가져옴
-import { automaticContext } from "../automatic-context";
+import { automaticContext } from "../context";
 // 조회 시점과 보존 규칙이 정한 행 가시성 조건 가져옴
 import { liveJob } from "../visibility";
 // 저장소 연결과 시계 계약 가져옴
@@ -27,7 +32,9 @@ async function link(
             select analysis.id, video.content_sha256
             from processing_jobs as job join analyses as analysis on analysis.id = job.analysis_id
             join video_assets as video on video.id = analysis.video_asset_id
-            where job.id = ${command.jobId} and job.job_type = 'ANALYZE_VIDEO' and job.status = 'PROCESSING'
+            where job.id = ${command.jobId}
+              and job.job_type in ('ANALYZE_VIDEO', 'ENRICH_PERCEPTION')
+              and job.status = 'PROCESSING'
               and job.job_revision = ${command.jobRevision} and job.lease_owner = ${command.workerId}
               and job.lease_token_hash = ${Buffer.from(command.leaseTokenHash)} and job.lease_until > ${now}
               and ${liveJob(now)}
@@ -79,7 +86,7 @@ export async function preflight(
 ): Promise<JobResultPreflight> {
     // 현재 임대에 허용된 원본과 분석 및 규정 문맥 조회
     const rows = await client.db.execute(sql`
-      select job.analysis_id, video.content_sha256, analysis.source_fingerprint,
+      select job.job_type::text as job_type, job.analysis_id, video.content_sha256, analysis.source_fingerprint,
              analysis.expires_at, analysis.match_id, rule.id as rule_version_id,
              rule.verification_status, rule.ifab_edition, rule.competition, rule.season, video.duration_ms,
              fixture.match_date::text as match_date, ${liveJob(command.now)} as live
@@ -89,7 +96,7 @@ export async function preflight(
       left join competition_rule_versions as rule on rule.id = analysis.applied_rule_version_id
       left join matches as fixture on fixture.id = analysis.match_id
       where job.id = ${command.jobId}
-        and job.job_type = 'ANALYZE_VIDEO'
+        and job.job_type in ('ANALYZE_VIDEO', 'ENRICH_PERCEPTION')
         and job.status = 'PROCESSING'
         and job.job_revision = ${command.jobRevision}
         and job.lease_owner = ${command.workerId}
@@ -99,6 +106,8 @@ export async function preflight(
     `);
     // 저장소 조회 목록에서 필요한 첫 번째 행 읽음
     const [row] = rows as unknown as Array<{
+        // 영상 분석과 보강 작업 구분
+        job_type?: JobType;
         // 분석 기록의 식별자
         analysis_id: string;
         // 파일 내용의 동일성을 대조하는 해시
@@ -135,12 +144,60 @@ export async function preflight(
             !row.match_id &&
             !row.rule_version_id &&
             row.content_sha256 &&
-            knownVideoSource(row.content_sha256.toString("hex"))
+            videoSource(row.content_sha256.toString("hex"))
         ) {
             // 잠금 안에서 등록 원본의 경기와 규정 문맥 연결 시도
             const linked = await link(client, wallClock, command, row.content_sha256);
             // 새로 연결된 문맥이 있으면 사전 검사 다시 실행
             if (linked) return preflight(client, wallClock, command);
+        }
+        // 2단계 보강 작업이면 성공한 1단계 작업과 재사용 가능한 실존 증거 행 조회
+        let phase1JobId: string | null = null;
+        let reusableEvidence: readonly AnalysisEvidence[] | undefined;
+        if (row.job_type === "ENRICH_PERCEPTION") {
+            const phase1Rows = await client.db.execute(sql`
+              select id from processing_jobs
+              where analysis_id = ${row.analysis_id}
+                and job_type = 'ANALYZE_VIDEO'
+                and status = 'SUCCEEDED'
+              order by updated_at desc, id desc
+              limit 1
+            `);
+            const [phase1] = phase1Rows as unknown as Array<{ id: string }>;
+            if (phase1) {
+                phase1JobId = phase1.id;
+                const evidenceRows = await client.db.execute(sql`
+                  select candidate.candidate_index, asset.kind::text as kind, asset.object_key,
+                         encode(asset.content_sha256, 'hex') as content_sha256,
+                         asset.start_ms, asset.end_ms, asset.width, asset.height
+                  from evidence_assets as asset
+                  join incident_candidates as candidate on candidate.id = asset.incident_candidate_id
+                  where asset.analysis_id = ${row.analysis_id}
+                    and asset.object_deleted_at is null
+                    and asset.expires_at > ${command.now}
+                `);
+                reusableEvidence = (
+                    evidenceRows as unknown as Array<{
+                        candidate_index: number;
+                        kind: AnalysisEvidence["kind"];
+                        object_key: string;
+                        content_sha256: string;
+                        start_ms: number;
+                        end_ms: number;
+                        width: number | null;
+                        height: number | null;
+                    }>
+                ).map((item) => ({
+                    candidateIndex: item.candidate_index,
+                    kind: item.kind,
+                    objectKey: item.object_key,
+                    contentSha256: item.content_sha256,
+                    startMs: item.start_ms,
+                    endMs: item.end_ms,
+                    width: item.width,
+                    height: item.height
+                }));
+            }
         }
         // 현재 임대에 허용된 원본 해시와 경기 규정 문맥 반환
         return {
@@ -156,6 +213,9 @@ export async function preflight(
             expiresAt: row.expires_at === null ? null : new Date(row.expires_at).toISOString(),
             // 영상 전체 길이의 밀리초 값
             durationMs: row.duration_ms,
+            ...(row.job_type ? { jobType: row.job_type } : {}),
+            ...(phase1JobId ? { phase1JobId } : {}),
+            ...(reusableEvidence ? { reusableEvidence } : {}),
             // 검증된 경기의 적용 규정 판본
             ruleEdition:
                 row.match_id &&

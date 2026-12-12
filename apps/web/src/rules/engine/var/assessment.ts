@@ -16,7 +16,7 @@ import {
     type VarWindowException
 } from "@replay/shared-types";
 // 사실 내용 해시 기능 가져오기
-import { factSignature } from "../signatures/fact-signature";
+import { factSignature } from "../signatures/fact";
 
 // 재개 후 예외 어휘 확인
 const exception = (
@@ -241,10 +241,10 @@ export const varResult = (
 
     // 결론에 연결된 규정 인용 구성
     const citations: RuleCitation[] = [
-        ...rules.cite("VAR_REVIEWABLE_CATEGORIES"),
-        ...rules.cite("VAR_TIME_WINDOW"),
-        ...rules.cite("VAR_THRESHOLD"),
-        ...rules.cite("VAR_REVIEW_PROCESS"),
+        ...rules.citations("VAR_REVIEWABLE_CATEGORIES"),
+        ...rules.citations("VAR_TIME_WINDOW"),
+        ...rules.citations("VAR_THRESHOLD"),
+        ...rules.citations("VAR_REVIEW_PROCESS"),
     ];
 
     // 결론에 연결된 규정 인용의 조건에 따라 처리 분기

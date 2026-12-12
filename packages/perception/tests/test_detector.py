@@ -11,7 +11,7 @@ from replay_perception import detector
 
 
 # 실제 외부 실행을 대신할 시험 객체 정의
-class FakeTensor:
+class StubTensor:
 
     # 초기 상태와 입력 계약 구성
     def __init__(self, values):
@@ -35,7 +35,7 @@ class FakeTensor:
 
 
 # 실제 외부 실행을 대신할 시험 객체 정의
-class FakeBatch(dict):
+class StubBatch(dict):
 
     # 초기 상태와 입력 계약 구성
     def __init__(self):
@@ -53,7 +53,7 @@ class FakeBatch(dict):
 
 
 # 실제 외부 실행을 대신할 시험 객체 정의
-class FakeProcessor:
+class StubProcessor:
 
     # 초기 상태와 입력 계약 구성
     def __init__(self, processed):
@@ -77,7 +77,7 @@ class FakeProcessor:
         # 반환 텐서 형식 준비
         self.return_tensors = return_tensors
         # 장치 이동을 기록할 모의 입력 묶음 생성
-        self.batch = FakeBatch()
+        self.batch = StubBatch()
         # 모델 입력 묶음 반환
         return self.batch
 
@@ -94,7 +94,7 @@ class FakeProcessor:
 
 
 # 실제 외부 실행을 대신할 시험 객체 정의
-class FakeProcessorClass:
+class StubProcessorClass:
     # 시험 객체의 값 없음 설정
     instance = None
     # 모델 로드 인자의 값 없음 설정
@@ -110,7 +110,7 @@ class FakeProcessorClass:
 
 
 # 실제 외부 실행을 대신할 시험 객체 정의
-class FakeConfig:
+class StubConfig:
     # 분류 번호별 이름의 시험 항목 구성
     id2label = {0: "person", 1: "bicycle", 32: "sports ball"}
     # 허용 모델 구조 목록의 시험 항목 구성
@@ -120,12 +120,12 @@ class FakeConfig:
 
 
 # 실제 외부 실행을 대신할 시험 객체 정의
-class FakeModel:
+class StubModel:
 
     # 초기 상태와 입력 계약 구성
     def __init__(self):
         # 모델 설정 준비
-        self.config = FakeConfig()
+        self.config = StubConfig()
         # 평가 모드 호출 여부의 거짓 설정
         self.eval_called = False
         # 장치 이동 인자의 값 없음 설정
@@ -156,7 +156,7 @@ class FakeModel:
 
 
 # 실제 외부 실행을 대신할 시험 객체 정의
-class FakeModelClass:
+class StubModelClass:
     # 시험 객체의 값 없음 설정
     instance = None
     # 모델 로드 인자의 값 없음 설정
@@ -172,7 +172,7 @@ class FakeModelClass:
 
 
 # 실제 외부 실행을 대신할 시험 객체 정의
-class FakeMps:
+class StubMps:
     # 가속 장치 사용 가능 여부의 거짓 설정
     available = False
 
@@ -184,17 +184,17 @@ class FakeMps:
 
 
 # 실제 외부 실행을 대신할 시험 객체 정의
-class FakeBackends:
+class StubBackends:
     # 가속 연산 장치 준비
-    mps = FakeMps
+    mps = StubMps
 
 
 # 실제 외부 실행을 대신할 시험 객체 정의
-class FakeTorch:
+class StubTorch:
     # 의존성 판본 준비
     __version__ = "2.6.0"
     # 추론 장치 지원 정보 준비
-    backends = FakeBackends()
+    backends = StubBackends()
     # 단정밀도 숫자 형식의 단정밀도 실수 설정
     float32 = "float32"
 
@@ -208,11 +208,11 @@ class FakeTorch:
     @staticmethod
     def tensor(values, **_kwargs):
         # 실제 추론 없이 출력 형식을 재현할 모의 텐서 반환
-        return FakeTensor(values)
+        return StubTensor(values)
 
 
 # 실제 외부 실행을 대신할 시험 객체 정의
-class FakeTransformers:
+class StubTransformers:
     # 의존성 판본 준비
     __version__ = "5.17.0"
 
@@ -254,56 +254,56 @@ def detector_runtime(monkeypatch, tmp_path):
         detector,
         'runtimeBundle',
         lambda: (
-            FakeTorch,
-            FakeTransformers,
-            FakeProcessorClass,
-            FakeModelClass,
+            StubTorch,
+            StubTransformers,
+            StubProcessorClass,
+            StubModelClass,
         ),
     )
     # 가속 장치 사용 가능 여부의 거짓 설정
-    FakeMps.available = False
+    StubMps.available = False
     # 모델 로드 인자의 값 없음 설정
-    FakeProcessorClass.load = None
+    StubProcessorClass.load = None
     # 모델 로드 인자의 값 없음 설정
-    FakeModelClass.load = None
+    StubModelClass.load = None
     # 검출기 시험 실행 환경의 시험 단계 실행
     yield detector, tmp_path, metadata
 
 # 검출기 생성
-def make_detector(runtime, processed, *, device="cpu"):
+def detector_instance(runtime, processed, *, device="cpu"):
     # 검출 모듈과 모델 저장 폴더 준비
     detector_module, model_dir, _metadata = runtime
     # 시험 입력을 기록할 모의 전처리기 생성
-    FakeProcessorClass.instance = FakeProcessor(processed)
+    StubProcessorClass.instance = StubProcessor(processed)
     # 고정 출력을 반환할 모의 모델 생성
-    FakeModelClass.instance = FakeModel()
+    StubModelClass.instance = StubModel()
     # 승인된 가중치를 사용하는 사람 검출기 반환
     return detector_module.RtdetrDetector(model_dir, device=device)
 
 # 검증된 로컬 안전 가중치만 로드 확인
-def test_loader_uses_only_verified_local_safetensors(detector_runtime):
+def test_local_safetensors(detector_runtime):
     # 모의 실행 환경을 주입한 검출기 생성
-    instance = make_detector(
+    instance = detector_instance(
         detector_runtime,
-        {"boxes": FakeTensor([]), "scores": FakeTensor([]), "labels": FakeTensor([])},
+        {"boxes": StubTensor([]), "scores": StubTensor([]), "labels": StubTensor([])},
     )
 
     # 문자열로 변환한 값 생성
     model_dir = str(detector_runtime[1])
     # 모델 로드 인자의 기대 자료 일치 확인
-    assert FakeProcessorClass.load == (
+    assert StubProcessorClass.load == (
         model_dir,
         {"local_files_only": True, "trust_remote_code": False},
     )
     # 모델 로드 인자의 기대 자료 일치 확인
-    assert FakeModelClass.load == (
+    assert StubModelClass.load == (
         model_dir,
         {"local_files_only": True, "use_safetensors": True},
     )
     # 평가 모드 호출 여부 값이 참인지 확인
-    assert FakeModelClass.instance.eval_called is True
+    assert StubModelClass.instance.eval_called is True
     # 장치 이동 인자의 기대 자료 일치 확인
-    assert FakeModelClass.instance.to_args == (("cpu",), {"dtype": "float32"})
+    assert StubModelClass.instance.to_args == (("cpu",), {"dtype": "float32"})
     # 원본과 모델 출처의 기대 자료 일치 확인
     assert instance.provenance == {
         **detector_runtime[2],
@@ -316,7 +316,7 @@ def test_loader_uses_only_verified_local_safetensors(detector_runtime):
     }
 
 # 따옴표 포함 홈 경로의 검증·로드용 단일 정규화 확인
-def test_quoted_home_path_is_canonicalized_once_for_verification_and_loaders(
+def test_home_path(
     detector_runtime, monkeypatch
 ):
     # 검출 모듈과 모델 저장 폴더 준비
@@ -334,11 +334,11 @@ def test_quoted_home_path_is_canonicalized_once_for_verification_and_loaders(
         lambda path: verified.append(path) or metadata,
     )
     # 시험 입력을 기록할 모의 전처리기 생성
-    FakeProcessorClass.instance = FakeProcessor(
-        {"boxes": FakeTensor([]), "scores": FakeTensor([]), "labels": FakeTensor([])}
+    StubProcessorClass.instance = StubProcessor(
+        {"boxes": StubTensor([]), "scores": StubTensor([]), "labels": StubTensor([])}
     )
     # 고정 출력을 반환할 모의 모델 생성
-    FakeModelClass.instance = FakeModel()
+    StubModelClass.instance = StubModel()
 
     # 승인된 가중치를 사용하는 사람 검출기 실행
     detector_module.RtdetrDetector(supplied)
@@ -346,12 +346,12 @@ def test_quoted_home_path_is_canonicalized_once_for_verification_and_loaders(
     # 자산 검증 이력의 기대 자료 일치 확인
     assert verified == [expected]
     # 모델 로드 인자의 첫 항목의 기대 자료 일치 확인
-    assert FakeProcessorClass.load[0] == str(expected)
+    assert StubProcessorClass.load[0] == str(expected)
     # 모델 로드 인자의 첫 항목의 기대 자료 일치 확인
-    assert FakeModelClass.load[0] == str(expected)
+    assert StubModelClass.load[0] == str(expected)
 
 # 심볼릭 모델 경로의 검증·로드용 해석 확인
-def test_symlink_model_path_is_resolved_for_verification_and_loaders(
+def test_symlink_path(
     detector_runtime, monkeypatch, tmp_path
 ):
     # 검출 모듈과 모델 저장 폴더 준비
@@ -375,11 +375,11 @@ def test_symlink_model_path_is_resolved_for_verification_and_loaders(
         lambda path: verified.append(path) or metadata,
     )
     # 시험 입력을 기록할 모의 전처리기 생성
-    FakeProcessorClass.instance = FakeProcessor(
-        {"boxes": FakeTensor([]), "scores": FakeTensor([]), "labels": FakeTensor([])}
+    StubProcessorClass.instance = StubProcessor(
+        {"boxes": StubTensor([]), "scores": StubTensor([]), "labels": StubTensor([])}
     )
     # 고정 출력을 반환할 모의 모델 생성
-    FakeModelClass.instance = FakeModel()
+    StubModelClass.instance = StubModel()
 
     # 승인된 가중치를 사용하는 사람 검출기 실행
     detector_module.RtdetrDetector(alias)
@@ -387,16 +387,16 @@ def test_symlink_model_path_is_resolved_for_verification_and_loaders(
     # 자산 검증 이력의 기대 자료 일치 확인
     assert verified == [expected]
     # 모델 로드 인자의 첫 항목의 기대 자료 일치 확인
-    assert FakeProcessorClass.load[0] == str(expected)
+    assert StubProcessorClass.load[0] == str(expected)
     # 모델 로드 인자의 첫 항목의 기대 자료 일치 확인
-    assert FakeModelClass.load[0] == str(expected)
+    assert StubModelClass.load[0] == str(expected)
 
 # 예측의 원본 좌표 복원과 관측 라벨 필터 확인
-def test_predict_restores_source_coordinates_and_filters_to_observed_labels(detector_runtime):
+def test_source_boxes(detector_runtime):
     # 후처리한 검출 자료의 시험 항목 구성
     processed = {
         # 검출 상자 목록의 시험값 지정
-        "boxes": FakeTensor(
+        "boxes": StubTensor(
             [
                 [-4.0, 2.0, 250.0, 130.0],
                 [10.0, 11.0, 15.0, 18.0],
@@ -406,12 +406,12 @@ def test_predict_restores_source_coordinates_and_filters_to_observed_labels(dete
             ]
         ),
         # 관절 신뢰 점수의 시험값 지정
-        "scores": FakeTensor([0.91, 0.72, 0.99, 0.8, 0.7]),
+        "scores": StubTensor([0.91, 0.72, 0.99, 0.8, 0.7]),
         # 허용 분류명 목록의 시험값 지정
-        "labels": FakeTensor([0, 32, 1, 0, 0]),
+        "labels": StubTensor([0, 32, 1, 0, 0]),
     }
     # 모의 실행 환경을 주입한 검출기 생성
-    instance = make_detector(detector_runtime, processed)
+    instance = detector_instance(detector_runtime, processed)
     # 관측 조건을 주입할 영 배열 생성
     rgb = np.zeros((100, 200, 3), dtype=np.uint8)
 
@@ -419,7 +419,7 @@ def test_predict_restores_source_coordinates_and_filters_to_observed_labels(dete
     detections = instance.predict(rgb)
 
     # 저장 계약에 맞춘 직렬화 자료 목록의 기대 자료 일치 확인
-    assert [d.as_record() for d in detections] == [
+    assert [d.record() for d in detections] == [
         {
             # 원본 검출 식별자의 기대값 지정
             "detectionId": 0,
@@ -454,40 +454,40 @@ def test_predict_restores_source_coordinates_and_filters_to_observed_labels(dete
         },
     ]
     # 원본 입력의 기대 자료 일치 확인
-    assert FakeProcessorClass.instance.source is rgb
+    assert StubProcessorClass.instance.source is rgb
     # 반환 텐서 형식의 기대 자료 일치 확인
-    assert FakeProcessorClass.instance.return_tensors == "pt"
+    assert StubProcessorClass.instance.return_tensors == "pt"
     # 추론 장치 값이 일반 연산 장치인지 확인
-    assert FakeProcessorClass.instance.batch.device == "cpu"
+    assert StubProcessorClass.instance.batch.device == "cpu"
     # 최소 허용 점수의 기대 자료 일치 확인
-    assert FakeProcessorClass.instance.threshold == pytest.approx(0.30)
+    assert StubProcessorClass.instance.threshold == pytest.approx(0.30)
     # 후처리 대상 원본 크기 값이 100 · 200인지 확인
-    assert FakeProcessorClass.instance.target_sizes == [[100, 200]]
+    assert StubProcessorClass.instance.target_sizes == [[100, 200]]
     # 관측한 호출의 기대 자료 일치 확인
-    assert FakeModelClass.instance.call == {"pixels": "rgb"}
+    assert StubModelClass.instance.call == {"pixels": "rgb"}
 
 # 비유한·범위 밖 예측 점수 제외 확인
-def test_predict_drops_nonfinite_or_out_of_range_scores(detector_runtime):
+def test_score_bounds(detector_runtime):
     # 후처리한 검출 자료의 시험 항목 구성
     processed = {
         # 검출 상자 목록의 시험값 지정
-        "boxes": FakeTensor([[1, 1, 3, 3]] * 4),
+        "boxes": StubTensor([[1, 1, 3, 3]] * 4),
         # 관절 신뢰 점수의 시험값 지정
-        "scores": FakeTensor([float("nan"), float("inf"), 1.1, 0.29]),
+        "scores": StubTensor([float("nan"), float("inf"), 1.1, 0.29]),
         # 허용 분류명 목록의 시험값 지정
-        "labels": FakeTensor([0, 0, 0, 0]),
+        "labels": StubTensor([0, 0, 0, 0]),
     }
     # 모의 실행 환경을 주입한 검출기 생성
-    instance = make_detector(detector_runtime, processed)
+    instance = detector_instance(detector_runtime, processed)
     # 시험 영상에 대한 모델 관측 결과 값이 빈 목록인지 확인
     assert instance.predict(np.zeros((8, 8, 3), dtype=np.uint8)) == ()
 
 # 빈 후처리 결과의 빈 튜플 반환 확인
-def test_empty_postprocessed_result_returns_an_empty_tuple(detector_runtime):
+def test_empty_result(detector_runtime):
     # 모의 실행 환경을 주입한 검출기 생성
-    instance = make_detector(
+    instance = detector_instance(
         detector_runtime,
-        {"boxes": FakeTensor([]), "scores": FakeTensor([]), "labels": FakeTensor([])},
+        {"boxes": StubTensor([]), "scores": StubTensor([]), "labels": StubTensor([])},
     )
     # 시험 영상에 대한 모델 관측 결과 값이 빈 목록인지 확인
     assert instance.predict(np.zeros((8, 8, 3), dtype=np.uint8)) == ()
@@ -503,11 +503,11 @@ def test_empty_postprocessed_result_returns_an_empty_tuple(detector_runtime):
         [[[0, 0, 0]]],
     ],
 )
-def test_predict_rejects_non_rgb_uint8_arrays(detector_runtime, rgb):
+def test_invalid_rgb(detector_runtime, rgb):
     # 모의 실행 환경을 주입한 검출기 생성
-    instance = make_detector(
+    instance = detector_instance(
         detector_runtime,
-        {"boxes": FakeTensor([]), "scores": FakeTensor([]), "labels": FakeTensor([])},
+        {"boxes": StubTensor([]), "scores": StubTensor([]), "labels": StubTensor([])},
     )
     # 입력값 오류 발생 기대
     with pytest.raises(ValueError, match="DETECTOR_INPUT_INVALID"):
@@ -515,39 +515,39 @@ def test_predict_rejects_non_rgb_uint8_arrays(detector_runtime, rgb):
         instance.predict(rgb)
 
 # 가속 장치 미지원 시 암묵적 중앙 처리 장치 대체 없는 실패 확인
-def test_unavailable_mps_fails_without_silent_cpu_fallback(detector_runtime):
+def test_unavailable_mps(detector_runtime):
     # 검출 모듈과 모델 저장 폴더 준비
     detector_module, model_dir, _metadata = detector_runtime
     # 가속 장치 사용 가능 여부의 거짓 설정
-    FakeMps.available = False
+    StubMps.available = False
     # 추론 장치 오류 발생 기대
     with pytest.raises(RuntimeError, match="DEVICE_UNAVAILABLE"):
         # 승인된 가중치를 사용하는 사람 검출기 실행
         detector_module.RtdetrDetector(model_dir, device="mps")
     # 모델 로드 인자 부재 확인
-    assert FakeProcessorClass.load is None
+    assert StubProcessorClass.load is None
     # 모델 로드 인자 부재 확인
-    assert FakeModelClass.load is None
+    assert StubModelClass.load is None
 
 # 사용 가능한 가속 장치 사용과 기록 확인
-def test_available_mps_is_used_and_recorded(detector_runtime):
+def test_available_mps(detector_runtime):
     # 가속 장치 사용 가능 여부의 참 설정
-    FakeMps.available = True
+    StubMps.available = True
     # 모의 실행 환경을 주입한 검출기 생성
-    instance = make_detector(
+    instance = detector_instance(
         detector_runtime,
-        {"boxes": FakeTensor([]), "scores": FakeTensor([]), "labels": FakeTensor([])},
+        {"boxes": StubTensor([]), "scores": StubTensor([]), "labels": StubTensor([])},
         # 추론 장치의 호출 조건 지정
         device="mps",
     )
     # 추론 장치 값이 가속 연산 장치인지 확인
     assert instance.provenance["device"] == "mps"
     # 장치 이동 인자의 기대 자료 일치 확인
-    assert FakeModelClass.instance.to_args == (("mps",), {"dtype": "float32"})
+    assert StubModelClass.instance.to_args == (("mps",), {"dtype": "float32"})
 
 # 미지원 장치 거부 확인
 @pytest.mark.parametrize("device", ["cuda", "auto", "CPU", ""])
-def test_unsupported_device_is_rejected(detector_runtime, device):
+def test_invalid_device(detector_runtime, device):
     # 검출 모듈과 모델 저장 폴더 준비
     detector_module, model_dir, _metadata = detector_runtime
     # 추론 장치 오류 발생 기대
@@ -556,17 +556,17 @@ def test_unsupported_device_is_rejected(detector_runtime, device):
         detector_module.RtdetrDetector(model_dir, device=device)
 
 # 로드된 모델의 검증된 안전 설정 유지 확인
-def test_loaded_model_must_keep_the_verified_safe_configuration(detector_runtime):
+def test_safe_config(detector_runtime):
     # 검출 모듈과 모델 저장 폴더 준비
     detector_module, model_dir, _metadata = detector_runtime
     # 시험 입력을 기록할 모의 전처리기 생성
-    FakeProcessorClass.instance = FakeProcessor(
-        {"boxes": FakeTensor([]), "scores": FakeTensor([]), "labels": FakeTensor([])}
+    StubProcessorClass.instance = StubProcessor(
+        {"boxes": StubTensor([]), "scores": StubTensor([]), "labels": StubTensor([])}
     )
     # 고정 출력을 반환할 모의 모델 생성
-    FakeModelClass.instance = FakeModel()
+    StubModelClass.instance = StubModel()
     # 별도 연산 커널 비활성화 여부의 거짓 설정
-    FakeModelClass.instance.config.disable_custom_kernels = False
+    StubModelClass.instance.config.disable_custom_kernels = False
     # 모델 설정 오류 발생 기대
     with pytest.raises(ValueError, match="MODEL_CONFIG_MISMATCH"):
         # 승인된 가중치를 사용하는 사람 검출기 실행

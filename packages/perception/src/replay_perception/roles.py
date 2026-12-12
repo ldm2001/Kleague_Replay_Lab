@@ -548,15 +548,12 @@ class YoloRoleDetector:
 
     # 직전 역할 추론에서 사용한 좌표 변환 정보를 반환
     @property
-    def last_transform(self) -> dict[str, Any] | None:
+    def transform(self) -> dict[str, Any] | None:
         # 중첩 값까지 독립된 사본 반환
         return deepcopy(self._last_transform)
 
-    # 고정된 로컬 모델로 현재 삼원색 표본의 관측을 추론
-    def predict(self, rgb: np.ndarray) -> tuple[RoleDetection, ...]:
-        # 마지막 좌표 변환을 아직 없는 상태로 초기화
-        self._last_transform = None
-        # 역할 삼원색 영상의 자료 형식과 허용 조건 확인
+    # 단일 삼원색 입력을 정사각형 여백 배열과 좌표 변환 정보로 전처리
+    def _tensor(self, rgb: np.ndarray) -> tuple[np.ndarray, dict[str, Any]]:
         if (
             not isinstance(rgb, np.ndarray)
             or rgb.dtype != np.uint8
@@ -564,32 +561,118 @@ class YoloRoleDetector:
             or rgb.shape[2] != 3
             or min(rgb.shape[:2]) <= 0
         ):
-            # 역할 삼원색 영상 유효하지 않음 오류 알림
             raise ValueError("ROLE_RGB_INVALID")
-        # 높이·너비에 삼원색 영상의 배열 크기의 선택 항목 저장
         height, width = rgb.shape[:2]
-        # 영상 처리 도구·텐서 실행 도구를 다음 항목으로 구성
-        cv2, torch = self._runtime.cv2, self._runtime.torch
-        # 원본 종횡비를 유지하면서 정사각형 입력 안에 들어갈 축척 계산
+        cv2 = self._runtime.cv2
         ratio = min(_INPUT_SIZE / width, _INPUT_SIZE / height)
-        # 크기를 조정한 너비·크기를 조정한 높이를 다음 항목으로 구성
         resized_width, resized_height = max(1, round(width * ratio)), max(1, round(height * ratio))
-        # 정사각형 입력에서 가로와 세로의 앞쪽 여백 계산
         left, top = (_INPUT_SIZE - resized_width) // 2, (_INPUT_SIZE - resized_height) // 2
-        # 반올림한 크기와 앞쪽 여백을 제외한 뒤쪽 여백 계산
         right, bottom = _INPUT_SIZE - resized_width - left, _INPUT_SIZE - resized_height - top
-        # 반올림한 실제 출력 크기로 축별 배율을 다시 구해 원본 좌표 복원 오차 방지
         scale_x, scale_y = resized_width / width, resized_height / height
-        # 역순 삼원색 영상에 메모리에 연속 배치한 배열 저장
-        bgr = np.ascontiguousarray(rgb[:, :, ::-1])
-        # 크기를 조정한에 지정 크기로 조정한 영상 저장
-        resized = cv2.resize(bgr, (resized_width, resized_height), interpolation=cv2.INTER_LINEAR)
-        # 여백을 채운에 사본 생성 여백 처리 결과 저장
+        # 대칭 회색 여백과 선형 크기 조정은 채널 독립이므로 이중 채널 역순 복사 생략
+        resized = cv2.resize(rgb, (resized_width, resized_height), interpolation=cv2.INTER_LINEAR)
         padded = cv2.copyMakeBorder(
             resized, top, bottom, left, right, cv2.BORDER_CONSTANT, value=(114, 114, 114)
         )
-        # 채널 높이 너비 배열에 메모리에 연속 배치한 배열 저장
-        chw = np.ascontiguousarray(padded[:, :, ::-1].transpose(2, 0, 1))
+        chw = np.ascontiguousarray(padded.transpose(2, 0, 1))
+        transform = {
+            "sourceWidth": width,
+            "sourceHeight": height,
+            "inputWidth": 640,
+            "inputHeight": 640,
+            "resizedWidth": resized_width,
+            "resizedHeight": resized_height,
+            "scaleX": scale_x,
+            "scaleY": scale_y,
+            "paddingLTRB": [left, top, right, bottom],
+            "sourceToInput": [[scale_x, 0, left], [0, scale_y, top]],
+            "inputToSource": [[1 / scale_x, 0, -left / scale_x], [0, 1 / scale_y, -top / scale_y]],
+        }
+        return chw, transform
+
+    # 모델 원시 예측 행을 원본 좌표계의 역할 검출 목록으로 변환
+    def _roles(self, rows: np.ndarray, transform: dict[str, Any]) -> tuple[RoleDetection, ...]:
+        if (
+            not np.isfinite(rows).all()
+            or np.any(rows[:, 2:4] <= 0)
+            or np.any(rows[:, 4:] < 0)
+            or np.any(rows[:, 4:] > 1)
+        ):
+            raise ValueError("ROLE_OUTPUT_INVALID")
+        width, height = transform["sourceWidth"], transform["sourceHeight"]
+        resized_width, resized_height = transform["resizedWidth"], transform["resizedHeight"]
+        left, top = transform["paddingLTRB"][0], transform["paddingLTRB"][1]
+        scale_x, scale_y = transform["scaleX"], transform["scaleY"]
+        scores = rows[:, 4:].max(axis=1)
+        labels = rows[:, 4:].argmax(axis=1)
+        selected = scores >= _CONFIDENCE
+        rows, scores, labels = rows[selected], scores[selected], labels[selected]
+        boxes = np.concatenate(
+            (rows[:, :2] - rows[:, 2:4] / 2, rows[:, :2] + rows[:, 2:4] / 2), axis=1
+        )
+        overlap = np.minimum(
+            boxes[:, 2:], [left + resized_width, top + resized_height]
+        ) - np.maximum(boxes[:, :2], [left, top])
+        supported = np.all(overlap > 0, axis=1)
+        boxes, scores, labels = boxes[supported], scores[supported], labels[supported]
+        kept = nms(boxes, scores, labels)
+        results = []
+        for index in kept:
+            box = boxes[index].copy()
+            box[[0, 2]] = np.clip((box[[0, 2]] - left) / scale_x, 0, width)
+            box[[1, 3]] = np.clip((box[[1, 3]] - top) / scale_y, 0, height)
+            if box[2] <= box[0] or box[3] <= box[1]:
+                continue
+            results.append(
+                RoleDetection(
+                    len(results),
+                    ROLE_LABELS[int(labels[index])],
+                    tuple(float(value) for value in box),
+                    float(scores[index]),
+                )
+            )
+        return tuple(results)
+
+    # 고정된 로컬 모델로 복수 삼원색 표본의 역할 관측을 일괄 추론
+    def batch(
+        self, rgbs: list[np.ndarray]
+    ) -> list[tuple[tuple[RoleDetection, ...], dict[str, Any]]]:
+        self._last_transform = None
+        if not rgbs:
+            return []
+        torch = self._runtime.torch
+        prepared = [self._tensor(rgb) for rgb in rgbs]
+        batch_chw = np.stack([item[0] for item in prepared], axis=0)
+        tensor = (
+            torch.from_numpy(batch_chw).to(device=self._device, dtype=torch.float32) / 255.0
+        )
+        with torch.inference_mode(), torch.autocast(device_type=self._device, enabled=False):
+            output = self._model(tensor)
+        if not isinstance(output, tuple) or len(output) != 2:
+            raise ValueError("ROLE_OUTPUT_INVALID")
+        raw = output[0]
+        if (
+            not isinstance(raw, torch.Tensor)
+            or raw.ndim != 3
+            or tuple(raw.shape[:2]) != (len(rgbs), 8)
+            or raw.shape[2] > _MAX_ANCHORS
+            or raw.dtype != torch.float32
+        ):
+            raise ValueError("ROLE_OUTPUT_INVALID")
+        raw_np = raw.detach().float().cpu().numpy()
+        decoded: list[tuple[tuple[RoleDetection, ...], dict[str, Any]]] = []
+        for index, (_chw, transform) in enumerate(prepared):
+            rows = raw_np[index].T.astype(np.float64)
+            decoded.append((self._roles(rows, transform), transform))
+        self._last_transform = decoded[-1][1]
+        return decoded
+
+    # 고정된 로컬 모델로 현재 삼원색 표본의 관측을 추론
+    def predict(self, rgb: np.ndarray) -> tuple[RoleDetection, ...]:
+        # 마지막 좌표 변환을 아직 없는 상태로 초기화
+        self._last_transform = None
+        chw, transform = self._tensor(rgb)
+        torch = self._runtime.torch
         # 영상의 채널 순서와 자료형을 맞추고 화소값을 영부터 일 사이로 변환
         tensor = (
             torch.from_numpy(chw).unsqueeze(0).to(device=self._device, dtype=torch.float32) / 255.0
@@ -616,88 +699,9 @@ class YoloRoleDetector:
             raise ValueError("ROLE_OUTPUT_INVALID")
         # 장치 텐서를 분리해 중앙 처리 장치로 옮기고 예측 위치별 행 배열로 변환
         rows = raw.detach().float().cpu().numpy()[0].T.astype(np.float64)
-        # 역할 출력의 자료 형식과 허용 조건 확인
-        if (
-            not np.isfinite(rows).all()
-            or np.any(rows[:, 2:4] <= 0)
-            or np.any(rows[:, 4:] < 0)
-            or np.any(rows[:, 4:] > 1)
-        ):
-            # 역할 출력 유효하지 않음 오류 알림
-            raise ValueError("ROLE_OUTPUT_INVALID")
-        # 각 예측 위치의 역할 점수 중 최댓값 계산
-        scores = rows[:, 4:].max(axis=1)
-        # 각 예측 위치에서 가장 높은 점수의 역할 번호 선택
-        labels = rows[:, 4:].argmax(axis=1)
-        # 고정 최소 점수 이상인 예측 위치만 선택할 마스크 생성
-        selected = scores >= _CONFIDENCE
-        # 점수 기준을 통과한 예측과 점수 및 레이블만 같은 순서로 선택
-        rows, scores, labels = rows[selected], scores[selected], labels[selected]
-        # 중심과 너비·높이로 나온 예측을 시작점과 끝점 좌표의 상자로 변환
-        boxes = np.concatenate(
-            (rows[:, :2] - rows[:, 2:4] / 2, rows[:, :2] + rows[:, 2:4] / 2), axis=1
-        )
-        # 겹침에 하한 처리 결과 및 상한 처리 결과의 차이 저장
-        overlap = np.minimum(
-            boxes[:, 2:], [left + resized_width, top + resized_height]
-        ) - np.maximum(boxes[:, :2], [left, top])
-        # 예측 상자가 합성 여백이 아닌 실제 원본 영상 부분과 겹치는지 확인
-        supported = np.all(overlap > 0, axis=1)
-        # 합성 여백이 원본 근거 관측을 억제하거나 검출 한도를 점유하지 않도록 제한
-        # 잘라내기 전 중첩 억제 좌표 보존
-        boxes, scores, labels = boxes[supported], scores[supported], labels[supported]
-        # 남긴 순번에 겹침 억제 처리 결과 저장
-        kept = nms(boxes, scores, labels)
-        # 결과 목록을 모를 빈 자료 생성
-        results = []
-        # 남긴 순번에서 순번을 하나씩 읽음
-        for index in kept:
-            # 원본 화면의 시작점과 끝점 상자 좌표에 원본을 건드리지 않을 사본 저장
-            box = boxes[index].copy()
-            # 가로 여백을 빼고 실제 가로 배율로 나누어 원본 화면 가로 좌표 복원
-            box[[0, 2]] = np.clip((box[[0, 2]] - left) / scale_x, 0, width)
-            # 세로 여백을 빼고 실제 세로 배율로 나누어 원본 화면 세로 좌표 복원
-            box[[1, 3]] = np.clip((box[[1, 3]] - top) / scale_y, 0, height)
-            # 합성 여백에만 있는 예측은 원본 근거 없음
-            if box[2] <= box[0] or box[3] <= box[1]:
-                # 현재 항목의 남은 처리를 생략하고 다음 항목 확인
-                continue
-            # 결과 목록에 역할 검출 처리 결과 추가
-            results.append(
-                RoleDetection(
-                    len(results),
-                    ROLE_LABELS[int(labels[index])],
-                    tuple(float(value) for value in box),
-                    float(scores[index]),
-                )
-            )
-        # 마지막 좌표 변환을 다음 항목으로 구성
-        self._last_transform = {
-            # 원본 너비 필드 기록
-            "sourceWidth": width,
-            # 원본 높이 필드 기록
-            "sourceHeight": height,
-            # 입력 너비 필드 기록
-            "inputWidth": 640,
-            # 입력 높이 필드 기록
-            "inputHeight": 640,
-            # 크기를 조정한 너비 필드 기록
-            "resizedWidth": resized_width,
-            # 크기를 조정한 높이 필드 기록
-            "resizedHeight": resized_height,
-            # 배율 가로 필드 기록
-            "scaleX": scale_x,
-            # 배율 세로 필드 기록
-            "scaleY": scale_y,
-            # 여백 좌상우하 필드 기록
-            "paddingLTRB": [left, top, right, bottom],
-            # 원본 좌표에서 입력 좌표로 옮길 행렬 필드 기록
-            "sourceToInput": [[scale_x, 0, left], [0, scale_y, top]],
-            # 모델 입력 좌표를 원본 좌표로 복원할 행렬 필드 기록
-            "inputToSource": [[1 / scale_x, 0, -left / scale_x], [0, 1 / scale_y, -top / scale_y]],
-        }
-        # 결과 목록의 순서를 고정한 튜플 변환 결과 반환
-        return tuple(results)
+        results = self._roles(rows, transform)
+        self._last_transform = transform
+        return results
 
 # 같은 레이블의 겹치는 검출 상자를 점수 순서로 정리
 def nms(boxes: np.ndarray, scores: np.ndarray, labels: np.ndarray) -> list[int]:

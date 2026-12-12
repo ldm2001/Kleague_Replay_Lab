@@ -15,7 +15,7 @@ describe("Reveal", () => {
         vi.unstubAllGlobals();
     });
 
-    it("reveals once when the element enters the viewport", () => {
+    it("single viewport reveal", () => {
         // 교차 영역 감지기 모형 준비
         let callback: ((entries: Entry[]) => void) | undefined;
         // 시험자료 호출 여부와 전달 인자를 기록할 모의함수 생성

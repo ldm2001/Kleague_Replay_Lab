@@ -104,9 +104,9 @@ describe("competitionRules", () => {
         // 규정집 시험용 대회 규정목록 결과 준비
         const book = competitionRules(expected.competition, expected.season)!;
         // 적용범위 시험용 규정집 결과 준비
-        const scope = book.cite("VAR_REVIEWABLE_CATEGORIES");
+        const scope = book.citations("VAR_REVIEWABLE_CATEGORIES");
         // 실행환경 시험용 규정집 결과 준비
-        const process = book.cite("VAR_REVIEW_PROCESS");
+        const process = book.citations("VAR_REVIEW_PROCESS");
         // 적용범위 일부충족 결과의 기대값 참 일치 확인
         expect(scope.some((citation) => citation.section === "1")).toBe(true);
         // 적용범위 전체충족 결과의 기대값 참 일치 확인
@@ -143,7 +143,7 @@ describe("competitionRules", () => {
             (key) => !["VAR_REVIEWABLE_CATEGORIES", "VAR_REVIEW_PROCESS"].includes(key)
         )) {
             // 규정집 결과의 0개 항목 목록 기준 구조 일치 확인
-            expect(book.cite(concept)).toEqual([]);
+            expect(book.citations(concept)).toEqual([]);
         }
     });
 
@@ -158,12 +158,12 @@ describe("competitionRules", () => {
             expect(first.source.documentSha256).not.toBe(second.source.documentSha256);
             // 식별자목록 시험용 집합 준비
             const ids = new Set(
-                first.cite("VAR_REVIEWABLE_CATEGORIES").map((citation) => citation.ruleId)
+                first.citations("VAR_REVIEWABLE_CATEGORIES").map((citation) => citation.ruleId)
             );
             // 두번째결과 결과 전체충족 결과의 기대값 참 일치 확인
             expect(
                 second
-                    .cite("VAR_REVIEWABLE_CATEGORIES")
+                    .citations("VAR_REVIEWABLE_CATEGORIES")
                     .every((citation) => !ids.has(citation.ruleId))
             ).toBe(true);
         }
@@ -181,10 +181,10 @@ describe("competitionRules", () => {
             // 새자료 공개의 기대값 지정 문자열 일치 확인
             expect(newer.publicAnnouncement).toBe("OFR_ONLY");
             // 이전자료 결과의 항목 수 1 확인
-            expect(older.cite("VAR_REVIEW_PROCESS")).toHaveLength(1);
+            expect(older.citations("VAR_REVIEW_PROCESS")).toHaveLength(1);
             // 새자료 결과 조회 결과 인용스냅샷의 지정 문자열 포함 확인
             expect(
-                newer.cite("VAR_REVIEW_PROCESS").find((citation) => citation.section === "6")
+                newer.citations("VAR_REVIEW_PROCESS").find((citation) => citation.section === "6")
                     ?.quoteSnapshot
             ).toContain("OFR");
         }
@@ -204,17 +204,17 @@ describe("competitionRules", () => {
         // 규정집 적용범위 전체충족 결과의 기대값 참 일치 확인
         expect(book.scopeCategories.every(Object.isFrozen)).toBe(true);
         // 인용목록 시험용 규정집 결과 준비
-        const citations = book.cite("VAR_REVIEWABLE_CATEGORIES");
+        const citations = book.citations("VAR_REVIEWABLE_CATEGORIES");
         // 인용목록 전체충족 결과의 기대값 참 일치 확인
         expect(citations.every(Object.isFrozen)).toBe(true);
         // 인용목록 구간치환 결과 처리 수행
         citations.splice(0, citations.length);
         // 규정집 결과 길이의 0 초과 확인
-        expect(book.cite("VAR_REVIEWABLE_CATEGORIES").length).toBeGreaterThan(0);
+        expect(book.citations("VAR_REVIEWABLE_CATEGORIES").length).toBeGreaterThan(0);
     });
 });
 
-describe("combineCompetitionRules", () => {
+describe("competitionSet", () => {
     it.each([
         { competition: "K리그3", season: "2026", ifabVersionId: "ifab-2026-27" },
         { competition: "K리그1", season: "2027", ifabVersionId: "ifab-2026-27" },
@@ -241,9 +241,9 @@ describe("combineCompetitionRules", () => {
             // 키목록의 각 사례 순회
             for (const concept of CONCEPT_KEYS) {
                 // 시험자료 결과의 2개 항목 목록 기준 구조 일치 확인
-                expect(combined.cite(concept)).toEqual([
-                    ...base.cite(concept),
-                    ...book.cite(concept)
+                expect(combined.citations(concept)).toEqual([
+                    ...base.citations(concept),
+                    ...book.citations(concept)
                 ]);
             }
             // 시험자료 결과의 기본자료 결과 기준 구조 일치 확인

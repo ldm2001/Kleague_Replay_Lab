@@ -53,10 +53,10 @@ class BallTracker:
         # 새 추적 번호의 시작값 설정
         self.serial = 0
         # 위치와 정지 이력의 초기 상태 생성
-        self.reset()
+        self.stateReset()
 
     # 이전 연속 구간의 추적 이력을 초기화
-    def reset(self) -> None:
+    def stateReset(self) -> None:
         # 가림 뒤 다른 물체로 정지 이력이 전이되지 않도록 즉시 초기화
         self.point: BallCandidate | None = None
         # 카메라 변환을 따라 이동할 정지 기준점 초기화
@@ -73,12 +73,12 @@ class BallTracker:
     # 측정할 수 없는 이유를 미확인 상태와 함께 반환
     def unknown(self, reason: str) -> BallMotion:
         # 미확인 상태로 전환하기 전 과거 위치 이력 초기화
-        self.reset()
+        self.stateReset()
         # 위치를 확정하지 않은 결과와 사유 반환
         return BallMotion("UNKNOWN", None, None, None, 0, None, reason)
 
     # 카메라 보정 좌표를 누적해 공 후보의 정지 후 움직임을 측정
-    def update(
+    def frame(
         self,
         timestamp_ms: int,
         continuity_id: int,
@@ -129,7 +129,7 @@ class BallTracker:
         # 이전 이력을 이어갈 수 없는 경계 확인
         if boundary:
             # 경계 이전 후보 위치와 정지 이력 초기화
-            self.reset()
+            self.stateReset()
         # 현재 화면에 후보가 없는지 확인
         if not candidates:
             # 후보 부재를 추적 미확인으로 반환

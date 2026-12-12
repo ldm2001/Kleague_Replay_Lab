@@ -6,7 +6,7 @@ import { token } from "./cookie";
 // 결과 요청 처리 의존 기능 계약 정의
 export type ResultApiDependencies = Readonly<{
     // 접근 토큰에서 세션 기록을 찾는 기능
-    resolve: (token: string) => Promise<SessionRecord | null>;
+    lookup: (token: string) => Promise<SessionRecord | null>;
     // 소유권 확인 후 공개 결과 조회 기능
     report: (input: ReportInput) => Promise<ReportResult>;
 }>;
@@ -32,7 +32,7 @@ export const analysis = async (
     dependencies: ResultApiDependencies,
 ): Promise<Response> => {
     // 세션 쿠키로 익명 세션 조회
-    const session = await dependencies.resolve(token(request) ?? "");
+    const session = await dependencies.lookup(token(request) ?? "");
     // 세션이 없으면 결과 조회 차단
     if (!session) return json({ kind: "UNAUTHORIZED" }, 401);
     // 분석 결과 조회 유스케이스 호출

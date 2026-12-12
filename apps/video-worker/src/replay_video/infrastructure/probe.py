@@ -39,7 +39,7 @@ def fps(value: Any) -> float:
     return number(numerator) / denominator_value if denominator_value else 0.0
 
 # 영상 메타데이터 확인
-def probe(source: Path | str) -> VideoMetadata:
+def videoMeta(source: Path | str) -> VideoMetadata:
     # 영상 경로 정규화
     path = Path(source).expanduser().resolve()
     # 파일 존재 확인
@@ -122,6 +122,61 @@ def probe(source: Path | str) -> VideoMetadata:
     # 메타데이터 결과 반환
     return VideoMetadata(
         source=path,
+        duration_ms=round(duration * 1000),
+        width=width,
+        height=height,
+        fps=frame_rate,
+        frame_count=frame_count,
+        codec=codec,
+    )
+
+# 전체 다운로드 없이 원격 주소의 영상 메타데이터를 범위 요청으로 조회
+def remoteMeta(url: str, source_label: Path) -> VideoMetadata | None:
+    # 허용된 HTTP 계열 주소만 범위 조회 시도
+    if not url.startswith(("http://", "https://")):
+        return None
+    command = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-allowed_protocols",
+        "http,https,tls,tcp",
+        "-print_format",
+        "json",
+        "-show_streams",
+        "-show_format",
+        url,
+    ]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=15, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    try:
+        payload = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return None
+    streams = payload.get("streams")
+    if not isinstance(streams, list):
+        return None
+    stream = next(
+        (item for item in streams if isinstance(item, dict) and item.get("codec_type") == "video"),
+        None,
+    )
+    if not isinstance(stream, dict):
+        return None
+    width = int(number(stream.get("width")))
+    height = int(number(stream.get("height")))
+    frame_rate = fps(stream.get("avg_frame_rate") or stream.get("r_frame_rate"))
+    format_payload = payload.get("format") if isinstance(payload.get("format"), dict) else {}
+    duration = number(stream.get("duration"), number(format_payload.get("duration")))
+    frame_count = int(number(stream.get("nb_frames"), duration * frame_rate))
+    codec = str(stream.get("codec_name") or "unknown")
+    if width <= 0 or height <= 0 or frame_rate <= 0 or duration <= 0 or frame_count <= 0:
+        return None
+    return VideoMetadata(
+        source=source_label,
         duration_ms=round(duration * 1000),
         width=width,
         height=height,

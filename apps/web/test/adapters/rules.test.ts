@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { EvaluationStore } from "../../src/adapters/evaluation-store";
+import { EvaluationStore } from "../../src/adapters/evaluation";
 import { PgDialect } from "drizzle-orm/pg-core";
 import type { SQL } from "drizzle-orm";
 import { observation } from "@replay/shared-types";
-import { context } from "../fixtures/push-context";
+import { context } from "../fixtures/push";
 
 describe("evaluation context evidence ownership", () => {
-    it("rejects a context-only shot from another analysis before saving a revision", async () => {
+    it("foreign analysis shot rejection", async () => {
         // 질의목록 시험용 0개 항목 목록 준비
         const queries: ReturnType<PgDialect["sqlToQuery"]>[] = [];
         // 샷 시험용 44444444 4444 4444 8444 444444444444 준비

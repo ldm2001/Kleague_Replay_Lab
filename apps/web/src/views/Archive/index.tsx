@@ -5,7 +5,7 @@ import * as React from "react";
 import type { ReviewAssistView } from "@replay/shared-types";
 import { Footer } from "../../components/Footer";
 import { Header } from "../../components/Header";
-import { ReviewAssistPanel } from "../../components/ReviewAssistPanel";
+import { AssistPanel } from "../../components/AssistPanel";
 
 // 독립 판례와 규정 아카이브 화면 구성
 export function ArchiveView({ assist }: Readonly<{ assist: ReviewAssistView }>) {
@@ -25,7 +25,7 @@ export function ArchiveView({ assist }: Readonly<{ assist: ReviewAssistView }>) 
                     <a href="/analyze">영상 분석하기</a>
                 </header>
                 {/* 공식 판례 비교와 IFAB 2025-26과 2026-27 체크 기준 표시 */}
-                <ReviewAssistPanel assist={assist} standalone />
+                <AssistPanel assist={assist} standalone />
             </main>
             {/* 공통 푸터 표시 */}
             <Footer />

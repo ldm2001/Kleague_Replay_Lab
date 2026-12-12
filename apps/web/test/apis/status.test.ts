@@ -12,7 +12,7 @@ const view: MediaView = {
 
 // 상태 요청 경로 의존성 모형
 const dependencies: StatusApiDependencies = {
-    resolve: async (token) =>
+    lookup: async (token) =>
         token === "session-token" ? { sessionId: "33333333-3333-4333-8333-333333333333" } : null,
     status: async () => view,
     latest: async () => ({ videoAssetId: "11111111-1111-4111-8111-111111111111" })
@@ -20,7 +20,7 @@ const dependencies: StatusApiDependencies = {
 
 // 영상 상태 요청 경로 테스트
 describe("media status API", () => {
-    it("returns an owned media view", async () => {
+    it("owned media view", async () => {
         // 소유 영상 상태 요청 구성
         const response = await media(
             new Request("http://localhost/api/uploads/11111111-1111-4111-8111-111111111111", {
@@ -36,7 +36,7 @@ describe("media status API", () => {
         expect(await response.json()).toEqual(view);
     });
 
-    it("rejects a missing anonymous session", async () => {
+    it("missing session 401", async () => {
         // 세션 없는 상태 요청 구성
         const response = await media(
             new Request("http://localhost/api/uploads/11111111-1111-4111-8111-111111111111"),
@@ -48,7 +48,7 @@ describe("media status API", () => {
         expect(response.status).toBe(401);
     });
 
-    it("returns the latest owned video identifier", async () => {
+    it("latest owned video id", async () => {
         // 최근 영상 요청 구성
         const response = await recent(
             new Request("http://localhost/api/uploads/latest", {

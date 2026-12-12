@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { automaticContext } from "../../src/adapters/automatic-context";
+import { automaticContext } from "../../src/adapters/context";
 
 // 원본 시험용 지정 문자열 준비
 const source = "2242f5fc1b0e61e7b6ef9e184aab7ef4ff3dc13bfc9e03f9a16ab0e015b00857";
 describe("automatic context selection", () => {
-    it("does not query unknown sources", async () => {
+    it("unknown source omission", async () => {
         // 호출기록 시험용 0 준비
         let calls = 0;
         // 자동평가 맥락 결과의 빈 값 확인
@@ -19,7 +19,7 @@ describe("automatic context selection", () => {
         // 호출기록의 기대값 0 일치 확인
         expect(calls).toBe(0);
     });
-    it("rejects ambiguous matches and leaves ambiguous rules unlinked", async () => {
+    it("ambiguous match rule rejection", async () => {
         // 자동평가 맥락 결과의 빈 값 확인
         expect(await automaticContext(source, async () => [{ id: "a" }, { id: "b" }])).toBeNull();
         // 대기열 시험용 2개 항목 목록 준비
@@ -30,7 +30,7 @@ describe("automatic context selection", () => {
             ruleId: null
         });
     });
-    it("links only the unique returned match and independently verified rule", async () => {
+    it("unique verified match rule link", async () => {
         // 대기열 시험용 2개 항목 목록 준비
         const queue = [[{ id: "match" }], [{ id: "rule" }]];
         // 자동평가 맥락 결과의 경기 식별자 경기 및 규정 식별자 규정 자료 기준 구조 일치 확인

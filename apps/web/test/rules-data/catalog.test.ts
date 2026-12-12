@@ -19,14 +19,14 @@ describe("ruleSet", () => {
         expect(ruleSet2025).not.toBeNull();
         // 인용목록 시험용 8개 항목 목록 준비
         const citations = [
-            ...ruleSet2025!.cite("LAW_17_CORNER_PROCEDURE"),
-            ...ruleSet2025!.cite("LAW_11_DIRECT_RESTART_OFFSIDE"),
-            ...ruleSet2025!.cite("LAW_12_DIRECT_FREE_KICK"),
-            ...ruleSet2025!.cite("LAW_12_DISCIPLINE"),
-            ...ruleSet2025!.cite("VAR_REVIEWABLE_CATEGORIES"),
-            ...ruleSet2025!.cite("VAR_TIME_WINDOW"),
-            ...ruleSet2025!.cite("VAR_THRESHOLD"),
-            ...ruleSet2025!.cite("VAR_REVIEW_PROCESS")
+            ...ruleSet2025!.citations("LAW_17_CORNER_PROCEDURE"),
+            ...ruleSet2025!.citations("LAW_11_DIRECT_RESTART_OFFSIDE"),
+            ...ruleSet2025!.citations("LAW_12_DIRECT_FREE_KICK"),
+            ...ruleSet2025!.citations("LAW_12_DISCIPLINE"),
+            ...ruleSet2025!.citations("VAR_REVIEWABLE_CATEGORIES"),
+            ...ruleSet2025!.citations("VAR_TIME_WINDOW"),
+            ...ruleSet2025!.citations("VAR_THRESHOLD"),
+            ...ruleSet2025!.citations("VAR_REVIEW_PROCESS")
         ];
         // 인용목록 길이의 0 초과 확인
         expect(citations.length).toBeGreaterThan(0);
@@ -139,9 +139,9 @@ describe("판본 차이", () => {
 
     it("두 판본의 인용은 판본 문자열까지 서로 다르다", () => {
         // 이전자료 시험용 규정 결과 중 선택 항목 준비
-        const older = ruleSet2025!.cite("LAW_12_DIRECT_FREE_KICK")[0]!;
+        const older = ruleSet2025!.citations("LAW_12_DIRECT_FREE_KICK")[0]!;
         // 새자료 시험용 규정 결과 중 선택 항목 준비
-        const newer = ruleSet2026!.cite("LAW_12_DIRECT_FREE_KICK")[0]!;
+        const newer = ruleSet2026!.citations("LAW_12_DIRECT_FREE_KICK")[0]!;
         // 이전자료 판본의 기대값 2025 26 일치 확인
         expect(older.edition).toBe("2025-26");
         // 새자료 판본의 기대값 2026 27 일치 확인
@@ -161,9 +161,9 @@ describe("판본 차이", () => {
             "https://downloads.theifab.com/downloads/laws-of-the-game-202627-single-pages?l=en"
         );
         // 규정 결과 중 선택 항목 출처주소의 기대값 이전자료 출처주소 일치 확인
-        expect(ruleSet2025!.cite("VAR_THRESHOLD")[0]!.sourceUrl).toBe(older.sourceUrl);
+        expect(ruleSet2025!.citations("VAR_THRESHOLD")[0]!.sourceUrl).toBe(older.sourceUrl);
         // 규정 결과 중 선택 항목 출처주소의 기대값 새자료 출처주소 일치 확인
-        expect(ruleSet2026!.cite("VAR_THRESHOLD")[0]!.sourceUrl).toBe(newer.sourceUrl);
+        expect(ruleSet2026!.citations("VAR_THRESHOLD")[0]!.sourceUrl).toBe(newer.sourceUrl);
     });
 
     it("재개 예외는 두 판본에서 같다", () => {
@@ -173,13 +173,13 @@ describe("판본 차이", () => {
 
     it("코너킥 절차와 직접 수신 예외는 확인된 판본별 원문 페이지를 가리킨다", () => {
         // 시험자료 시험용 규정 결과 중 선택 항목 준비
-        const corner2025 = ruleSet2025!.cite("LAW_17_CORNER_PROCEDURE")[0]!;
+        const corner2025 = ruleSet2025!.citations("LAW_17_CORNER_PROCEDURE")[0]!;
         // 시험자료 시험용 규정 결과 중 선택 항목 준비
-        const corner2026 = ruleSet2026!.cite("LAW_17_CORNER_PROCEDURE")[0]!;
+        const corner2026 = ruleSet2026!.citations("LAW_17_CORNER_PROCEDURE")[0]!;
         // 시험자료 시험용 규정 결과 중 선택 항목 준비
-        const offside2025 = ruleSet2025!.cite("LAW_11_DIRECT_RESTART_OFFSIDE")[0]!;
+        const offside2025 = ruleSet2025!.citations("LAW_11_DIRECT_RESTART_OFFSIDE")[0]!;
         // 시험자료 시험용 규정 결과 중 선택 항목 준비
-        const offside2026 = ruleSet2026!.cite("LAW_11_DIRECT_RESTART_OFFSIDE")[0]!;
+        const offside2026 = ruleSet2026!.citations("LAW_11_DIRECT_RESTART_OFFSIDE")[0]!;
         // 시험자료 원본 페이지의 기대값 143 일치 확인
         expect(corner2025.sourcePage).toBe("143");
         // 시험자료 원본 페이지의 기대값 149 일치 확인

@@ -1,9 +1,9 @@
 // 유효 기한 계산에 필요한 시계 계약 가져옴
 import type { Clock } from "../../ports/clock/clock";
 // 영상 업로드의 허가와 완료 계약 가져옴
-import type { UploadIntentStore } from "../../ports/repositories/upload-store";
+import type { UploadIntentStore } from "../../ports/repositories/upload";
 // 영상 업로드의 허가와 완료 계약 가져옴
-import type { UploadStorage } from "../../ports/storage/upload-storage";
+import type { UploadStorage } from "../../ports/storage/upload";
 // 업로드와 보존 기간의 서비스 정책 가져옴
 import type { UploadPolicy } from "./policy";
 

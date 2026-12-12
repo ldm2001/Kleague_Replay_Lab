@@ -22,16 +22,16 @@ def detection(
     return Detection(detection_id, label, box, score)
 
 # 실제 추적기의 반복 상자 식별자 유지 확인
-def test_actual_bytetrack_keeps_an_identifier_for_a_repeated_box():
+def test_repeated_box():
     # 검출 상자를 시간축에 연결할 추적기 생성
     associator = TrackAssociator(frame_rate=2)
 
     # 현재 입력을 반영한 누적 관측 생성
-    first = associator.update((detection(0),), 0, 7)
+    first = associator.tracks((detection(0),), 0, 7)
     # 현재 입력을 반영한 누적 관측 생성
-    second = associator.update((detection(0, box=(11, 10, 31, 50)),), 500, 7)
+    second = associator.tracks((detection(0, box=(11, 10, 31, 50)),), 500, 7)
     # 현재 입력을 반영한 누적 관측 생성
-    third = associator.update((detection(0, box=(12, 10, 32, 50)),), 1000, 7)
+    third = associator.tracks((detection(0, box=(12, 10, 32, 50)),), 1000, 7)
 
     # 추적 식별자 부재 확인
     assert first[0].track_id is None
@@ -43,7 +43,7 @@ def test_actual_bytetrack_keeps_an_identifier_for_a_repeated_box():
     assert second[0].track_id.startswith("7:0:person:")
 
 # 출처 기록의 정확한 고정 추적 설정 공개 확인
-def test_provenance_exposes_the_exact_fixed_tracker_configuration():
+def test_tracker_provenance():
     # 검출 상자를 시간축에 연결할 추적기 생성
     associator = TrackAssociator(frame_rate=2)
 
@@ -78,7 +78,7 @@ def test_provenance_exposes_the_exact_fixed_tracker_configuration():
     }
 
 # 겹친 라벨의 독립 식별자 사용 확인
-def test_overlapping_labels_use_independent_identifiers():
+def test_label_isolation():
     # 검출 상자를 시간축에 연결할 추적기 생성
     associator = TrackAssociator(frame_rate=2)
     # 영상 프레임의 시험 항목 구성
@@ -88,9 +88,9 @@ def test_overlapping_labels_use_independent_identifiers():
     )
 
     # 검출 추적 연결기에 현재 입력 반영
-    associator.update(frame, 0, 4)
+    associator.tracks(frame, 0, 4)
     # 현재 입력을 반영한 누적 관측 생성
-    tracked = associator.update(frame, 500, 4)
+    tracked = associator.tracks(frame, 500, 4)
 
     # 추적 식별자 존재 확인
     assert tracked[0].track_id is not None
@@ -104,30 +104,30 @@ def test_overlapping_labels_use_independent_identifiers():
     assert ":person:" in tracked[1].track_id
 
 # 소실 시 예측 검출 출력 방지 확인
-def test_disappearance_does_not_emit_a_predicted_detection():
+def test_empty_frame():
     # 검출 상자를 시간축에 연결할 추적기 생성
     associator = TrackAssociator(frame_rate=2)
     # 검출 추적 연결기에 현재 입력 반영
-    associator.update((detection(0),), 0, 0)
+    associator.tracks((detection(0),), 0, 0)
     # 검출 추적 연결기에 현재 입력 반영
-    associator.update((detection(0),), 500, 0)
+    associator.tracks((detection(0),), 500, 0)
 
     # 현재 입력을 반영한 누적 관측 값이 빈 목록인지 확인
-    assert associator.update((), 1000, 0) == ()
+    assert associator.tracks((), 1000, 0) == ()
 
 # 연속성 단절의 새 식별자 영역 할당 확인
-def test_continuity_cut_allocates_a_new_identifier_namespace():
+def test_continuity_cut():
     # 검출 상자를 시간축에 연결할 추적기 생성
     associator = TrackAssociator(frame_rate=2)
     # 검출 추적 연결기에 현재 입력 반영
-    associator.update((detection(0),), 0, 2)
+    associator.tracks((detection(0),), 0, 2)
     # 변경 전 자료 준비
-    before = associator.update((detection(0),), 500, 2)[0].track_id
+    before = associator.tracks((detection(0),), 500, 2)[0].track_id
 
     # 현재 입력을 반영한 누적 관측 생성
-    first_after_cut = associator.update((detection(0),), 1000, 3)
+    first_after_cut = associator.tracks((detection(0),), 1000, 3)
     # 처리 후 자료 준비
-    after = associator.update((detection(0),), 1500, 3)[0].track_id
+    after = associator.tracks((detection(0),), 1500, 3)[0].track_id
 
     # 추적 식별자 부재 확인
     assert first_after_cut[0].track_id is None
@@ -139,18 +139,18 @@ def test_continuity_cut_allocates_a_new_identifier_namespace():
     assert after.startswith("3:1:person:")
 
 # 동일 연속성의 긴 간격 후 새 세대 사용 확인
-def test_long_gap_in_same_continuity_uses_a_new_generation():
+def test_gap_generation():
     # 검출 상자를 시간축에 연결할 추적기 생성
     associator = TrackAssociator(frame_rate=2)
     # 검출 추적 연결기에 현재 입력 반영
-    associator.update((detection(0),), 0, 5)
+    associator.tracks((detection(0),), 0, 5)
     # 변경 전 자료 준비
-    before = associator.update((detection(0),), 500, 5)[0].track_id
+    before = associator.tracks((detection(0),), 500, 5)[0].track_id
 
     # 현재 입력을 반영한 누적 관측 생성
-    first_after_gap = associator.update((detection(0),), 2001, 5)
+    first_after_gap = associator.tracks((detection(0),), 2001, 5)
     # 처리 후 자료 준비
-    after = associator.update((detection(0),), 2501, 5)[0].track_id
+    after = associator.tracks((detection(0),), 2501, 5)[0].track_id
 
     # 추적 식별자 부재 확인
     assert first_after_gap[0].track_id is None
@@ -163,52 +163,52 @@ def test_long_gap_in_same_continuity_uses_a_new_generation():
 
 # 잘못된 시각 거부 확인
 @pytest.mark.parametrize("timestamp", [-1, 1.5, math.nan, math.inf, True, "500"])
-def test_invalid_timestamp_is_rejected(timestamp):
+def test_invalid_timestamp(timestamp):
     # 입력값 오류 발생 기대
     with pytest.raises(ValueError, match="TIMESTAMP_INVALID"):
         # 검출 상자를 시간축에 연결할 추적기에 현재 입력 반영
-        TrackAssociator().update((detection(0),), timestamp, 0)
+        TrackAssociator().tracks((detection(0),), timestamp, 0)
 
 # 시간 역행 방지 확인
-def test_time_cannot_move_backwards():
+def test_backward_time():
     # 검출 상자를 시간축에 연결할 추적기 생성
     associator = TrackAssociator()
     # 검출 추적 연결기에 현재 입력 반영
-    associator.update((detection(0),), 500, 0)
+    associator.tracks((detection(0),), 500, 0)
 
     # 원본 시간축 순서 오류 발생 기대
     with pytest.raises(ValueError, match="TIMELINE_NON_MONOTONIC"):
         # 검출 추적 연결기에 현재 입력 반영
-        associator.update((detection(0),), 499, 0)
+        associator.tracks((detection(0),), 499, 0)
 
 # 잘못된 연속성 식별자 거부 확인
 @pytest.mark.parametrize("continuity_id", [-1, 1.5, math.nan, math.inf, True, "1"])
-def test_invalid_continuity_identifier_is_rejected(continuity_id):
+def test_invalid_continuity(continuity_id):
     # 입력값 오류 발생 기대
     with pytest.raises(ValueError, match="CONTINUITY_ID_INVALID"):
         # 검출 상자를 시간축에 연결할 추적기에 현재 입력 반영
-        TrackAssociator().update((detection(0),), 0, continuity_id)
+        TrackAssociator().tracks((detection(0),), 0, continuity_id)
 
 # 프레임 내 중복 검출 식별자 거부 확인
-def test_duplicate_frame_local_identifiers_are_rejected():
+def test_duplicate_ids():
     # 시험 값 목록의 시험 항목 구성
     values = (detection(0, "person"), detection(0, "sports ball"))
 
     # 입력값 오류 발생 기대
     with pytest.raises(ValueError, match="DETECTION_ID_DUPLICATE"):
         # 검출 상자를 시간축에 연결할 추적기에 현재 입력 반영
-        TrackAssociator().update(values, 0, 0)
+        TrackAssociator().tracks(values, 0, 0)
 
 # 미지원 프레임률 거부 확인
 @pytest.mark.parametrize("frame_rate", [0, -1, math.nan, math.inf, True, "2"])
-def test_unsupported_frame_rate_is_rejected(frame_rate):
+def test_invalid_framerate(frame_rate):
     # 프레임 계약 오류 발생 기대
     with pytest.raises(ValueError, match="FRAME_RATE_UNSUPPORTED"):
         # 검출 상자를 시간축에 연결할 추적기 실행
         TrackAssociator(frame_rate=frame_rate)
 
 # 검출기 순서와 원본 관측 보존 확인
-def test_detector_order_and_original_observations_are_preserved():
+def test_detector_order():
     # 검출 상자를 시간축에 연결할 추적기 생성
     associator = TrackAssociator(frame_rate=2)
     # 영상 프레임의 시험 항목 구성
@@ -218,10 +218,10 @@ def test_detector_order_and_original_observations_are_preserved():
         detection(5, "person", (10, 10, 30, 50), 0.93),
     )
     # 검출 추적 연결기에 현재 입력 반영
-    associator.update(frame, 0, 9)
+    associator.tracks(frame, 0, 9)
 
     # 현재 입력을 반영한 누적 관측 생성
-    tracked = associator.update(frame, 500, 9)
+    tracked = associator.tracks(frame, 500, 9)
 
     # 검출 식별자 목록 값이 8 · 3 · 5인지 확인
     assert [value.detection_id for value in tracked] == [8, 3, 5]
@@ -234,7 +234,7 @@ def test_detector_order_and_original_observations_are_preserved():
 
 
 # 실제 외부 실행을 대신할 시험 객체 정의
-class AlteredBoxTracker:
+class BoxTracker:
 
     # 모의 갱신 결과 반환
     def update(self, detections, *, timestamp):
@@ -251,24 +251,24 @@ class AlteredBoxTracker:
         )
 
 # 외부 추적 출력의 검출 좌표·점수 대체 방지 확인
-def test_vendor_output_cannot_replace_detector_coordinates_or_score():
+def test_box_immutability():
     # 상자와 점수를 갖춘 시험 검출 생성
     source = detection(6, box=(20, 30, 40, 70), score=.88)
     # 검출 상자를 시간축에 연결할 추적기 생성
     associator = TrackAssociator(
         frame_rate=2,
-        _tracker_factory=lambda **_: AlteredBoxTracker(),
+        _tracker_factory=lambda **_: BoxTracker(),
     )
 
     # 현재 입력을 반영한 누적 관측 생성
-    result = associator.update((source,), 0, 1)
+    result = associator.tracks((source,), 0, 1)
 
     # 처리 결과의 기대 자료 일치 확인
     assert result == (Detection(6, "person", source.box, source.score, "1:0:person:42"),)
 
 
 # 실제 외부 실행을 대신할 시험 객체 정의
-class UnknownSourceTracker:
+class UnknownTracker:
 
     # 모의 갱신 결과 반환
     def update(self, detections, *, timestamp):
@@ -281,21 +281,21 @@ class UnknownSourceTracker:
         )
 
 # 알 수 없는 외부 원본 대응 거부 확인
-def test_unknown_vendor_source_mapping_is_rejected():
+def test_unknown_source():
     # 검출 상자를 시간축에 연결할 추적기 생성
     associator = TrackAssociator(
         frame_rate=2,
-        _tracker_factory=lambda **_: UnknownSourceTracker(),
+        _tracker_factory=lambda **_: UnknownTracker(),
     )
 
     # 추적 식별 오류 발생 기대
     with pytest.raises(ValueError, match="TRACKER_OUTPUT_INVALID"):
         # 검출 추적 연결기에 현재 입력 반영
-        associator.update((detection(0),), 0, 0)
+        associator.tracks((detection(0),), 0, 0)
 
 
 # 실제 외부 실행을 대신할 시험 객체 정의
-class MissingSourceTracker:
+class SourcelessTracker:
 
     # 모의 갱신 결과 반환
     def update(self, detections, *, timestamp):
@@ -307,21 +307,21 @@ class MissingSourceTracker:
         )
 
 # 외부 원본 대응 누락 거부 확인
-def test_missing_vendor_source_mapping_is_rejected():
+def test_absent_source():
     # 검출 상자를 시간축에 연결할 추적기 생성
     associator = TrackAssociator(
         frame_rate=2,
-        _tracker_factory=lambda **_: MissingSourceTracker(),
+        _tracker_factory=lambda **_: SourcelessTracker(),
     )
 
     # 추적 식별 오류 발생 기대
     with pytest.raises(ValueError, match="TRACKER_OUTPUT_INVALID"):
         # 검출 추적 연결기에 현재 입력 반영
-        associator.update((detection(0),), 0, 0)
+        associator.tracks((detection(0),), 0, 0)
 
 
 # 실제 외부 실행을 대신할 시험 객체 정의
-class OmittedDetectionTracker:
+class EmptyTracker:
 
     # 모의 갱신 결과 반환
     def update(self, detections, *, timestamp):
@@ -329,21 +329,21 @@ class OmittedDetectionTracker:
         return sv.Detections.empty()
 
 # 외부 누락 시 식별자 조작 없는 원본 보존 확인
-def test_vendor_omission_preserves_source_without_inventing_an_identifier():
+def test_vendor_omission():
     # 상자와 점수를 갖춘 시험 검출 생성
     source = detection(2)
     # 검출 상자를 시간축에 연결할 추적기 생성
     associator = TrackAssociator(
         frame_rate=2,
-        _tracker_factory=lambda **_: OmittedDetectionTracker(),
+        _tracker_factory=lambda **_: EmptyTracker(),
     )
 
     # 현재 입력을 반영한 누적 관측의 기대 자료 일치 확인
-    assert associator.update((source,), 0, 0) == (source,)
+    assert associator.tracks((source,), 0, 0) == (source,)
 
 
 # 실제 외부 실행을 대신할 시험 객체 정의
-class DuplicateTrackerIdentifier:
+class DuplicateTracker:
 
     # 모의 갱신 결과 반환
     def update(self, detections, *, timestamp):
@@ -360,11 +360,11 @@ class DuplicateTrackerIdentifier:
         )
 
 # 중복 외부 식별자 거부 확인
-def test_duplicate_vendor_identifier_is_rejected():
+def test_duplicate_vendor():
     # 검출 상자를 시간축에 연결할 추적기 생성
     associator = TrackAssociator(
         frame_rate=2,
-        _tracker_factory=lambda **_: DuplicateTrackerIdentifier(),
+        _tracker_factory=lambda **_: DuplicateTracker(),
     )
     # 시험 값 목록의 시험 항목 구성
     values = (detection(0), detection(1, box=(50, 10, 70, 50)))
@@ -372,4 +372,4 @@ def test_duplicate_vendor_identifier_is_rejected():
     # 추적 식별 오류 발생 기대
     with pytest.raises(ValueError, match="TRACKER_OUTPUT_INVALID"):
         # 검출 추적 연결기에 현재 입력 반영
-        associator.update(values, 0, 0)
+        associator.tracks(values, 0, 0)

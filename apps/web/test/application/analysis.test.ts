@@ -68,7 +68,7 @@ class HashFake implements Hasher {
     }
 }
 
-class AnalysisStoreFake implements AnalysisStore {
+class AnalysisFake implements AnalysisStore {
     readonly commands: AnalysisCommand[] = [];
 
     constructor(private readonly result: AnalysisResult) {}
@@ -87,7 +87,7 @@ const harness = (
     repositoryResult: AnalysisResult = { kind: "CREATED", analysisId: ANALYSIS_ID },
 ) => {
     // 저장소 시험용 분석 저장소 모의 준비
-    const repository = new AnalysisStoreFake(repositoryResult);
+    const repository = new AnalysisFake(repositoryResult);
     // 해시계산기 시험용 해시 모의 준비
     const hasher = new HashFake();
     // 시계 시험 입력으로 현재시각 자료 생성
@@ -100,7 +100,7 @@ const harness = (
 };
 
 describe("analysis", () => {
-    it("builds the complete repository command with the current time and retention expiry", async () => {
+    it("repository command retention expiry", async () => {
         // 저장소 분석 실행 시험용 시험자료 결과 준비
         const { repository, analysisRun } = harness();
 
@@ -133,7 +133,7 @@ describe("analysis", () => {
         expect(repository.commands[0]?.requestHash).toBeInstanceOf(Uint8Array);
     });
 
-    it("hashes the raw key and exact fixed-order normalized request JSON", async () => {
+    it("fixed-order request JSON digest", async () => {
         // 해시계산기 분석 실행 시험용 시험자료 결과 준비
         const { hasher, analysisRun } = harness();
 
@@ -151,7 +151,7 @@ describe("analysis", () => {
         ]);
     });
 
-    it("canonicalizes uppercase UUID inputs before hashing and repository submission", async () => {
+    it("lowercase UUID canonicalization", async () => {
         // 해시계산기 저장소 분석 실행 시험용 시험자료 결과 준비
         const { hasher, repository, analysisRun } = harness();
 
@@ -175,7 +175,7 @@ describe("analysis", () => {
         );
     });
 
-    it("uses one input and policy snapshot when dependencies mutate during hashing", async () => {
+    it("immutable input policy snapshot", async () => {
         // 변경가능 입력 시험 입력으로 기존 항목 자료 생성
         const mutableInput: {
             anonymousSessionId: string;
@@ -194,7 +194,7 @@ describe("analysis", () => {
             maxJobAttempts: number;
         } = { ...POLICY };
         // 저장소 시험용 분석 저장소 모의 준비
-        const repository = new AnalysisStoreFake({
+        const repository = new AnalysisFake({
             kind: "CREATED",
             analysisId: ANALYSIS_ID
         });
@@ -278,9 +278,9 @@ describe("analysis", () => {
         ]);
     });
 
-    it("owns independent digest bytes when the hasher reuses its output buffer", async () => {
+    it("independent digest buffer copy", async () => {
         // 저장소 시험용 분석 저장소 모의 준비
-        const repository = new AnalysisStoreFake({
+        const repository = new AnalysisFake({
             kind: "CREATED",
             analysisId: ANALYSIS_ID
         });
@@ -327,7 +327,7 @@ describe("analysis", () => {
         expect(command?.requestHash).toEqual(Uint8Array.from([4, 5, 6]));
     });
 
-    it("trims optional strings and normalizes empty values to null", async () => {
+    it("trimmed empty optional strings null", async () => {
         // 저장소 분석 실행 시험용 시험자료 결과 준비
         const { repository, analysisRun } = harness();
 
@@ -345,7 +345,7 @@ describe("analysis", () => {
         });
     });
 
-    it("normalizes omitted optional strings to null", async () => {
+    it("omitted optional strings null", async () => {
         // 저장소 분석 실행 시험용 시험자료 결과 준비
         const { repository, analysisRun } = harness();
         // 입력 원본 시험용 입력 조건 준비
@@ -363,7 +363,7 @@ describe("analysis", () => {
         expect(repository.commands[0]).toMatchObject({ sourceUrl: null, sourcePlatform: null });
     });
 
-    it("rejects an empty idempotency key before calling the repository", async () => {
+    it("empty idempotency key rejection", async () => {
         // 저장소 분석 실행 시험용 시험자료 결과 준비
         const { repository, analysisRun } = harness();
 
@@ -376,7 +376,7 @@ describe("analysis", () => {
         expect(repository.commands).toHaveLength(0);
     });
 
-    it("rejects an idempotency key longer than 200 UTF-8 bytes before calling the repository", async () => {
+    it("200-byte idempotency key limit", async () => {
         // 저장소 분석 실행 시험용 시험자료 결과 준비
         const { repository, analysisRun } = harness();
         // 키 시험용 가 반복문자열 결과 준비
@@ -394,7 +394,7 @@ describe("analysis", () => {
     });
 
     it.each(["anonymousSessionId", "videoAssetId", "matchId"] as const)(
-        "rejects an invalid %s before calling the repository",
+        "invalid %s early rejection",
         async (field) => {
             // 저장소 분석 실행 시험용 시험자료 결과 준비
             const { repository, analysisRun } = harness();
@@ -423,7 +423,7 @@ describe("analysis", () => {
     ] satisfies readonly AnalysisResult[];
 
     it.each(repositoryResults)(
-        "returns the repository's $kind result unchanged",
+        "repository $kind pass-through",
         async (repositoryResult) => {
             // 분석 실행 시험용 시험자료 결과 준비
             const { analysisRun } = harness(repositoryResult);

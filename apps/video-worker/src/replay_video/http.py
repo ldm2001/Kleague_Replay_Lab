@@ -115,7 +115,7 @@ class Api:
         self.clock = clock
 
     # 일시 장애의 절대 기한 안 제한 재시도 요청
-    def retry(self, call: Callable[[float], T], budget: float = float("inf")) -> T:
+    def backoff(self, call: Callable[[float], T], budget: float = float("inf")) -> T:
         # 첫 요청 시작 시각 기준의 재시도 종료 시각 계산
         deadline = self.clock() + budget
         # 첫 요청에 줄 남은 기한 초기화
@@ -247,7 +247,7 @@ class Api:
         return self.request(path, payload, timeout=timeout)
 
     # 작업 선점
-    def claim(self, kind: str) -> dict[str, object] | None:
+    def lease(self, kind: str) -> dict[str, object] | None:
         # 작업자 식별자와 작업 종류를 보내 선점 결과 반환
         return self.json("/api/internal/jobs/claim", {"workerId": self.worker, "jobType": kind})
 
@@ -277,7 +277,7 @@ class Api:
             # 진행 설명을 본문에 추가
             payload["message"] = message
         # 각 요청 제한 시간까지 임대 기한 안으로 줄여 재시도한 진행 보고 요청 결과 반환
-        return self.retry(
+        return self.backoff(
             lambda limit: self.json(
                 f"/api/internal/jobs/{job['jobId']}/progress", payload, limit
             ),
@@ -300,7 +300,7 @@ class Api:
             "payload": dict(payload),
         }
         # 결과 제출의 거부와 충돌 응답까지 해석하며 일시 장애 시 같은 본문 재전송
-        response = self.retry(
+        response = self.backoff(
             lambda limit: self.request(
                 f"/api/internal/jobs/{job['jobId']}/result", body, (400, 409), limit
             )
@@ -344,7 +344,7 @@ class Api:
             "items": items,
         }
         # 서명 주소만 발급하는 권한 요청을 일시 장애 시 재전송한 결과 반환
-        return self.retry(
+        return self.backoff(
             lambda limit: self.json(f"/api/internal/jobs/{job['jobId']}/evidence", body, limit)
         )
 
@@ -450,12 +450,12 @@ class Api:
         check_cancelled: Callable[[], None] | None = None,
     ) -> None:
         # 안전한 조회 요청이므로 일시 장애 시 처음부터 다시 받음
-        self.retry(
-            lambda limit: self.download(url, target, limit, check_cancelled=check_cancelled)
+        self.backoff(
+            lambda limit: self.mediaFile(url, target, limit, check_cancelled=check_cancelled)
         )
 
     # 원본 한 번 받음
-    def download(
+    def mediaFile(
         self,
         url: str,
         target: Path,

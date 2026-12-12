@@ -21,7 +21,7 @@ export async function failure(
     const rows = await client.db.transaction(async (transaction) =>
         transaction.execute(sql`
           with target as materialized (
-            select id, status, job_revision, attempt, max_attempts, lease_owner,
+            select id, status, job_type, job_revision, attempt, max_attempts, lease_owner,
                    lease_token_hash, lease_until, video_asset_id, analysis_id,
                    ${liveJob(command.now)} as live
             from processing_jobs as job
@@ -68,7 +68,7 @@ export async function failure(
                 updated_at = ${command.now}
             from leased
             where job.id = leased.id and not leased.requeue
-            returning job.id, job.video_asset_id, job.analysis_id, job.job_revision, job.attempt
+            returning job.id, job.job_type, job.video_asset_id, job.analysis_id, job.job_revision, job.attempt
           ), asset as (
             update video_assets as video
             set status = 'REJECTED',
@@ -84,6 +84,8 @@ export async function failure(
                 state_version = item.state_version + 1
             from failed
             where item.id = failed.analysis_id
+              and failed.job_type = 'ANALYZE_VIDEO'
+              and item.status not in ('CANDIDATES_READY', 'COMPLETED', 'FAILED')
             returning item.id
           ), failed_event as (
             insert into processing_job_events (
