@@ -1,0 +1,9 @@
+{
+  "venvPath": "experiments/perception",
+  "venv": ".venv-referee",
+  "extraPaths": [
+    "apps/video-worker/src",
+    "packages/perception/src"
+  ],
+  "typeCheckingMode": "off"
+}

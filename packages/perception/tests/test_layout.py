@@ -9,14 +9,10 @@ ROOT = Path(__file__).resolve().parents[1]
 FOLDERS = ("src", "tests")
 # 실행 중 모듈을 불러오는 호출 이름
 LOADERS = {"__import__", "import_module"}
-# 대형 실행 환경과 선택 의존성 적재를 사용 시점으로 미루는 문서화한 함수 안 가져오기 위치
+# 대형 실행 환경과 오프라인 환경 변수 고정 뒤에만 읽어야 하는 문서화한 함수 안 가져오기 위치
 DEFERRED = {
     # 추론 시점에만 필요한 검출 모델 대형 실행 환경 분리
     ("src/replay_perception/detector.py", "runtimeBundle"),
-    # 운영체제에 따라 없는 자원 사용량 조회 도구의 부재 처리
-    ("src/replay_perception/runtime.py", "peakMemory"),
-    # 복호화 도구 없는 환경에서도 영상 모듈을 읽는 선택 복호화 도구
-    ("src/replay_perception/media.py", "VideoReader.__enter__"),
     # 추론 시점에만 필요한 자세 모델 대형 실행 환경 분리
     ("src/replay_perception/pose.py", "runtimeBundle"),
     # 자세 모델 실행 환경에 속한 처리기 좌표 변환 함수 분리

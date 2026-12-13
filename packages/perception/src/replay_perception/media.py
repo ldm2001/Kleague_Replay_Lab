@@ -10,6 +10,8 @@ import os
 from pathlib import Path
 # 입출력 자료형과 호출 규약 읽음
 from typing import Any, Iterator
+# 원본 표시 시각을 보존할 영상 복호화 도구 읽음
+import av
 # 영상과 모델 결과를 배열로 다룰 수치 도구 읽음
 import numpy as np
 
@@ -221,10 +223,6 @@ class VideoReader:
 
     # 처리 자원 준비
     def __enter__(self) -> VideoReader:
-        # 복호화 도구 없는 환경에서도 모듈을 읽도록 사용 시점에 지연 읽음
-        # 원본 표시 시각을 보존할 영상 복호화 도구 읽음
-        import av
-
         # 영상 읽기 객체 이미 사용한을 감지해 잘못된 입력의 후속 사용 차단
         if self._container is not None or self._iterated:
             # 영상 읽기 객체 이미 사용한 오류 알림

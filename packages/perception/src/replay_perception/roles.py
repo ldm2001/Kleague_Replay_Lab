@@ -22,6 +22,8 @@ from types import SimpleNamespace
 from typing import Any
 # 가중치 저장본 내부를 검사할 압축 자료 도구 읽음
 from zipfile import ZipFile
+# 색상과 선분 및 미리보기를 다룰 영상 처리 도구 읽음
+import cv2
 # 영상과 모델 결과를 배열로 다룰 수치 도구 읽음
 import numpy as np
 # 관측 목록 관련 함수와 자료형 읽음
@@ -103,8 +105,6 @@ def lockedRuntime() -> SimpleNamespace:
     os.environ["YOLO_AUTOINSTALL"] = "0"
     # 운영체제 도구의 환경 변수의 역할 모델 라이브러리 안전 검사 읽기를 지정 문자열 값으로 설정
     os.environ["ULTRALYTICS_SAFE_LOAD"] = "1"
-    # 색상과 선분 및 미리보기를 다룰 영상 처리 도구 읽음
-    import cv2
     # 검증된 모델의 텐서 추론 도구 읽음
     import torch
 

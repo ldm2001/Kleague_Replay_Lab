@@ -4,6 +4,8 @@ from __future__ import annotations
 import platform
 # 실패 사유 식별자 형식을 검사할 도구 읽음
 import re
+# 현재 프로세스의 자원 사용량 조회 도구 읽음
+import resource
 # 운영체제별 메모리 단위를 구분할 실행 환경 도구 읽음
 import sys
 # 설치 라이브러리 버전 조회 도구 읽음
@@ -53,14 +55,6 @@ def versions() -> dict[str, str | None]:
 
 # 현재 프로세스의 최대 메모리 사용량을 바이트로 반환
 def peakMemory() -> int | None:
-    # 실패 시 아래 예외 처리로 정리할 작업 시작
-    try:
-        # 현재 프로세스의 자원 사용량 조회 도구 읽음
-        import resource
-    # 발생한 예외를 받아 원인 보존과 후속 처리 수행
-    except ImportError:
-        # 없음 반환
-        return None
     # 최대에 프로세스 자원 사용량 처리 결과의 프로세스 자원 최대 상주 메모리 저장
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     # 조건에 따라 선택한 최대의 정수 변환 결과 반환
