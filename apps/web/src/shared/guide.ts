@@ -9,7 +9,15 @@ export type ReviewGuideTopicId =
     | "CORNER_RESTART";
 
 // 검토 보조 장면의 중립 관찰 구분 정의
-export type ReviewSceneKind = "CORNER_PATTERN" | "MOTION_REVIEW";
+export type ReviewSceneKind =
+    | "CORNER_PATTERN"
+    | "DUEL_CONTACT"
+    | "WHISTLE_STOP"
+    | "HOLDING_REVIEW"
+    | "PUSHING_REVIEW"
+    | "TACKLE_REVIEW"
+    | "HANDBALL_REVIEW"
+    | "MOTION_REVIEW";
 
 // 공식 판례의 판정 유형 구분 정의
 export type PrecedentCategory = "ARM_FOUL" | "HANDBALL" | "PUSHING_GOAL_CANCEL" | "HOLDING";

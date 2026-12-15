@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { agentSample } from "../fixtures/agent";
 import { interactionFixture } from "../fixtures/interaction";
 import { incidentBatch } from "../../src/application/use-cases/incidents/batch";
 import { incidentEvaluation } from "../../src/application/use-cases/incidents/admission";
@@ -116,5 +117,98 @@ describe("private incident batch", () => {
         if (kind === "interval") f.payload = { ...f.payload, evidence: f.payload.evidence!.map((item) => ({ ...item, endMs: 101 })) };
         if (kind === "missing") f.payload = { ...f.payload, evidence: [] };
         await expect(incidentBatch(f.archive, f.payload, f.context, f.storage)).rejects.toThrow(/INCIDENT_EVIDENCE/);
+    });
+
+    it("multi-frame raw holding trajectory hypothesis generation without admission", async () => {
+        // 잡기 동작 연속 구간 표본 시각 목록 정의
+        const times = [1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800];
+        // 공통 클립 해시 정의
+        const clipHash = "d".repeat(64);
+        // 다중 표본 원시 잡기 관측 목록 생성
+        const observations = times.map((timestampMs, i) => {
+            // 기본 표본 생성
+            const sample = agentSample({
+                timestampMs,
+                height: 1000,
+                values: {
+                    aLeftWristToBTorso: i >= 2 && i <= 6 ? 20 : 120,
+                    aRightWristToBTorso: i >= 2 && i <= 6 ? 70 : 170,
+                    bLeftWristToATorso: 400,
+                    bRightWristToATorso: 450,
+                    aLeftElbowAngle: 170 - i * 5,
+                    aRightElbowAngle: 165,
+                    participantBSpeed: i < 2 ? 800 : 200
+                }
+            });
+            // 검증 대상 클립 근거 연결
+            sample.evidence = [{
+                evidenceIndex: 0,
+                kind: "CLIP",
+                path: "clips/holding.mp4",
+                timestampMs,
+                startMs: 900,
+                endMs: 1900,
+                contentSha256: clipHash,
+                coversMeasurementWindow: true
+            }];
+            return sample;
+        });
+        // 분석 결과와 저장소와 보관 생성
+        const payload: AnalysisPayload = {
+            kind: "ANALYZED",
+            pipelineVersion: "video-local-observers-av-v1",
+            limitations: [],
+            shots: [],
+            candidates: [],
+            evidence: [{
+                candidateIndex: 0,
+                kind: "CLIP",
+                objectKey: `evidence/analysis/job/1/${clipHash}/holding.mp4`,
+                contentSha256: clipHash,
+                startMs: 900,
+                endMs: 1900,
+                width: null,
+                height: null
+            }]
+        };
+        const storage = {
+            head: vi.fn(async () => ({ sizeBytes: 4, contentSha256: Buffer.from(clipHash, "hex") }))
+        };
+        const archive = {
+            schemaVersion: "private-incidents-v1" as const,
+            sourceSha256: observations[0]!.sourceSha256,
+            artifactSha256: observations[0]!.upstream.artifactSha256,
+            observations,
+            truncated: false
+        };
+        // 비공개 사건 배치 실행
+        const batch = await incidentBatch(
+            archive,
+            payload,
+            { analysisId: "analysis", jobId: "job", jobRevision: 1 },
+            storage
+        );
+        // 모든 표본의 가설 보강과 사건 기록 생성 확인
+        expect(batch.rows).toHaveLength(times.length);
+        for (const row of batch.rows) {
+            expect(row.observation.actionType.state).toBe("HYPOTHESIS");
+            expect(row.observation.direction.value).toBe("A_TO_B");
+            expect(row.record).not.toBeNull();
+            expect(row.link).not.toBeNull();
+            expect(row.record!.match.verification).toBe("UNVERIFIED");
+            const action = row.record!.actions[0]!;
+            expect(action.type).toBe("HOLDING_MOTION");
+            expect(action.observations.actionObserved.state).toBe("UNKNOWN");
+            expect(action.observations.actionObserved.reasons).toEqual(["HYPOTHESIS_NOT_VERIFIED"]);
+        }
+        // 운영 승인 목록 봉쇄로 승인 사실과 공개 결과 없음 확인
+        const record = batch.rows[0]!.record!;
+        const evaluated = incidentEvaluation(
+            record,
+            new Map(record.evidence.map((item) => [item.id, item.contentSha256]))
+        );
+        expect([...evaluated.admission.factIds]).toEqual([]);
+        expect(evaluated.publicResults).toEqual([]);
+        expect(storage.head).toHaveBeenCalledOnce();
     });
 });

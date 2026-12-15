@@ -1,4 +1,5 @@
 from __future__ import annotations
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import replace
 import json
@@ -15,6 +16,7 @@ from ..domain.models import (
     Shot,
     VideoMetadata,
 )
+from .camera import CameraAdapter
 from .sounds import observations as source_audio_observations
 from .tracking import pointSummaries, summaries
 
@@ -33,6 +35,18 @@ WINDOW_PADDING_MS = 1_500
 WINDOW_MERGE_GAP_MS = 1_000
 # 후보 한정 정밀 관측의 기본 누적 시간 예산 정의
 DEFAULT_MAX_WINDOW_SECONDS = 60
+# 로컬 관측 기본 밀리초 표본 간격 정의
+DEFAULT_SAMPLE_INTERVAL_MS = 100
+# 경합·휘슬 집중 관측 밀리초 표본 간격 정의
+BURST_SAMPLE_INTERVAL_MS = 67
+# 로컬 관측 최소 밀리초 표본 간격 정의
+MIN_SAMPLE_INTERVAL_MS = 50
+# 로컬 관측 최대 밀리초 표본 간격 정의
+MAX_SAMPLE_INTERVAL_MS = 500
+# 휘슬 음향 단서 앞쪽 맥락 여유 시간 정의
+WHISTLE_LEAD_MS = 3_000
+# 휘슬 음향 단서 뒤쪽 맥락 여유 시간 정의
+WHISTLE_TRAIL_MS = 1_500
 # 진행률이 같을 때 진행 보고를 다시 보낼 최소 시간 간격 정의
 PROGRESS_REPORT_INTERVAL_SECONDS = 5.0
 # 프로세스 안 모델 재사용을 보호할 잠금 생성
@@ -73,6 +87,91 @@ def windowBudgetMs() -> int | None:
         raise ValueError("WORKER_PERCEPTION_MAX_SECONDS_INVALID")
     # 0은 누적 시간 제한 없음으로 해석
     return None if seconds == 0 else seconds * 1000
+
+# 환경에서 로컬 관측 표본 밀리초 간격 설정 확인
+def sampleIntervalMs() -> int:
+    # 환경 변수가 비어 있으면 기본 100밀리초 간격 사용
+    raw = os.environ.get("WORKER_PERCEPTION_INTERVAL_MS", "").strip()
+    if not raw:
+        return DEFAULT_SAMPLE_INTERVAL_MS
+    try:
+        interval = int(raw)
+    except ValueError as error:
+        raise ValueError("WORKER_PERCEPTION_INTERVAL_MS_INVALID") from error
+    # 허용 범위 밖의 표본 간격 설정 거부
+    if not MIN_SAMPLE_INTERVAL_MS <= interval <= MAX_SAMPLE_INTERVAL_MS:
+        raise ValueError("WORKER_PERCEPTION_INTERVAL_MS_INVALID")
+    # 검증한 밀리초 표본 간격 반환
+    return interval
+
+# 경합·휘슬 후보 구간과 집중 모드 여부에 따른 밀리초 표본 간격 반환
+def burstInterval(
+    candidate_windows: tuple[tuple[int, int], ...] | None,
+    default_ms: int | None = None,
+    *,
+    burst: bool = False,
+) -> int:
+    # 기본 표본 간격이 없으면 환경 설정 표본 간격 사용
+    base_ms = sampleIntervalMs() if default_ms is None else default_ms
+    # 기본 표본 간격의 정수 형식과 허용 범위 확인
+    if (
+        type(base_ms) is not int
+        or not MIN_SAMPLE_INTERVAL_MS <= base_ms <= MAX_SAMPLE_INTERVAL_MS
+    ):
+        # 허용 범위 밖의 기본 표본 간격 거부
+        raise ValueError("WORKER_PERCEPTION_INTERVAL_MS_INVALID")
+    # 집중 표본 모드가 켜지고 후보 구간이 있을 때만 15fps 간격 선택
+    if burst and candidate_windows:
+        # 집중 표본 간격과 기본 간격 중 더 촘촘한 간격 반환
+        return min(base_ms, BURST_SAMPLE_INTERVAL_MS)
+    # 기본 표본 간격 유지 반환
+    return base_ms
+
+# 환경에서 카메라 변환 관측 활성화 여부 확인
+def cameraEnabled() -> bool:
+    # 환경 변수가 비어 있으면 기본 활성화 상태 사용
+    raw = os.environ.get("WORKER_CAMERA_COMPENSATION", "1").strip().lower()
+    if not raw or raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    # 지원하지 않는 카메라 보정 설정 거부
+    raise ValueError("WORKER_CAMERA_COMPENSATION_INVALID")
+
+# 음향 단서가 휘슬 계열 단서인지 확인
+def whistleCue(cue: Mapping[str, Any]) -> bool:
+    kind = cue.get("kind")
+    if kind is None:
+        return True
+    return isinstance(kind, str) and "WHISTLE" in kind.upper()
+
+# 휘슬 음향 단서의 전후 맥락을 포함한 정밀 관측 구간 계산
+def whistleSpan(cue: Mapping[str, Any], duration_ms: int) -> tuple[int, int] | None:
+    start_raw = cue.get("startMs")
+    end_raw = cue.get("endMs")
+    if (
+        type(start_raw) is not int
+        or type(end_raw) is not int
+        or start_raw < 0
+        or end_raw <= start_raw
+        or start_raw >= duration_ms
+    ):
+        return None
+    start = max(0, start_raw - WHISTLE_LEAD_MS)
+    end = min(duration_ms, end_raw + WHISTLE_TRAIL_MS)
+    return (start, end) if start < end else None
+
+# 음향 입력 구조에서 후보 선별용 소리 단서 목록 추출
+def audioInputCues(value: Any) -> Sequence[Mapping[str, Any]] | None:
+    if not isinstance(value, Mapping):
+        return None
+    nested = value.get("observations")
+    if not isinstance(nested, Mapping):
+        return None
+    cues = nested.get("cues")
+    if not isinstance(cues, Sequence) or isinstance(cues, (str, bytes)):
+        return None
+    return cues
 
 # 후보 성격에 맞춰 정밀 관측 대상 핵심 시간 구간 계산
 def candidateSpan(
@@ -115,27 +214,31 @@ def candidateWindows(
     padding_ms: int = WINDOW_PADDING_MS,
     merge_gap_ms: int = WINDOW_MERGE_GAP_MS,
     max_total_ms: int | None = None,
+    audio_cues: Sequence[Mapping[str, Any]] | None = None,
 ) -> tuple[tuple[int, int], ...] | None:
-    # 후보가 없거나 영상 길이가 유효하지 않으면 전체 관측으로 위임
-    if not candidates or duration_ms <= 0:
+    # 후보와 음향 단서가 없거나 영상 길이가 유효하지 않으면 전체 관측으로 위임
+    if (not candidates and not audio_cues) or duration_ms <= 0:
         # 한정할 후보 구간이 없음을 반환
         return None
-    # 세트피스·득점 단서·높은 변화 점수 순으로 정밀 관측 우선순위 부여
-    prioritized = sorted(
-        candidates,
-        key=lambda item: (
-            0 if item.scene_event is not None else 1 if item.broadcast_cue is not None else 2,
-            -item.confidence,
-            item.start_ms,
-            item.index,
-        ),
-    )
-    # 예산 내에서 우선 후보 구간을 선택하며 병합
-    selected: list[tuple[int, int]] = []
-    for item in prioritized:
+    # 휘슬 음향 단서·세트피스·득점 단서·높은 변화 점수 순으로 정밀 관측 우선순위 부여
+    prioritized: list[tuple[tuple[int, float, int, int], tuple[int, int]]] = []
+    if audio_cues:
+        for index, cue in enumerate(audio_cues):
+            if not isinstance(cue, Mapping) or not whistleCue(cue):
+                continue
+            span = whistleSpan(cue, duration_ms)
+            if span is not None:
+                prioritized.append(((0, 0.0, span[0], index), span))
+    for item in candidates:
         span = candidateSpan(item, duration_ms, padding_ms)
         if span is None:
             continue
+        tier = 1 if item.scene_event is not None else 2 if item.broadcast_cue is not None else 3
+        prioritized.append(((tier, -item.confidence, item.start_ms, item.index), span))
+    prioritized.sort(key=lambda entry: entry[0])
+    # 예산 내에서 우선 후보 구간을 선택하며 병합
+    selected: list[tuple[int, int]] = []
+    for _, span in prioritized:
         trial = mergedSpans([*selected, span], merge_gap_ms)
         total_ms = sum(end - start for start, end in trial)
         if max_total_ms is not None and selected and total_ms > max_total_ms:
@@ -158,6 +261,7 @@ def localScan(
     progress=None,
     check_cancelled=None,
     audio_input=None,
+    burst: bool = False,
 ) -> dict[str, Any]:
     # 영상 검증과 일반 단위 테스트에서 모델 불러오기 분리
     try:
@@ -177,6 +281,9 @@ def localScan(
     if device not in ("cpu", "mps"):
         # 지원하지 않는 실행 장치 거부
         raise ValueError("WORKER_PERCEPTION_DEVICE_INVALID")
+    # 환경과 집중 표본 여부에 따른 표본 간격과 카메라 관측 활성화 설정 확인
+    interval_ms = burstInterval(windows, burst=burst)
+    camera_active = cameraEnabled()
 
     # 작업 취소 여부 확인
     def checkpoint():
@@ -222,6 +329,8 @@ def localScan(
             models = _MODEL_CACHE.setdefault(cache_key, loaded)
     # 관측 시작 전에 취소 여부 확인
     checkpoint()
+    # 카메라 보정 관측 활성화 시 표본 단위 화면 정합 어댑터 생성
+    frame_observer = CameraAdapter().update if camera_active else None
     # 승인된 세 모델로 원본 시간축의 비공개 관측 실행 결과 반환
     return observations(
         source,
@@ -232,6 +341,8 @@ def localScan(
         progress=progress,
         check_cancelled=check_cancelled,
         audio_input=audio_input,
+        sample_interval_ms=interval_ms,
+        frame_observer=frame_observer,
     )
 
 # 관측 요약의 후보와 비공개 증거 참조 변환
@@ -593,20 +704,16 @@ class PerceptionAdapter:
         if active_scope not in ("candidates", "full"):
             # 지원하지 않는 관측 범위 설정 거부
             raise ValueError("WORKER_PERCEPTION_SCOPE_INVALID")
+        # 후보 구간 한정 모드이면 누적 시간 예산 설정 먼저 확인
+        budget_ms = windowBudgetMs() if active_scope == "candidates" else None
         # 원본 길이와 진행·취소 함수를 관측 실행 인자로 구성
         kwargs: dict[str, Any] = {
             "duration_ms": metadata.duration_ms,
             "progress": progress,
             "check_cancelled": self.check_cancelled,
         }
-        # 후보 구간 한정 모드이면 예산 안에서 병합된 후보 구간 계산
-        if active_scope == "candidates":
-            windows = candidateWindows(
-                candidates, metadata.duration_ms, max_total_ms=windowBudgetMs()
-            )
-            # 유효한 후보 구간이 있을 때만 한정 구간 전달
-            if windows is not None:
-                kwargs["windows"] = windows
+        # 후보 선별에 활용할 음향 단서 초기화
+        audio_cues: Sequence[Mapping[str, Any]] | None = None
         # 음향 결합 실행이 활성화된 경우에만 음향 계약 처리
         if self.audio_enabled:
             # 외부 진행률 수신 함수 존재 여부 확인
@@ -621,6 +728,18 @@ class PerceptionAdapter:
                     Path(source), duration_ms=metadata.duration_ms, check_cancelled=self.check_cancelled
                 )
             )
+            audio_cues = audioInputCues(kwargs["audio_input"])
+        # 후보 구간 한정 모드이면 예산 안에서 병합된 후보 구간 계산
+        if active_scope == "candidates":
+            windows = candidateWindows(
+                candidates,
+                metadata.duration_ms,
+                max_total_ms=budget_ms,
+                audio_cues=audio_cues,
+            )
+            # 유효한 후보 구간이 있을 때만 한정 구간 전달
+            if windows is not None:
+                kwargs["windows"] = windows
         # 관측 전용 하위 경로에 원시 모델·음향 관측 실행
         raw = self.observationRun(Path(source), Path(root) / "perception", **kwargs)
         # 음향 결합 실행이 활성화된 경우에만 음향 계약 처리

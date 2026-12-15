@@ -1,5 +1,6 @@
 from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
+import errno
 import os
 import json
 import hashlib
@@ -83,6 +84,8 @@ MAX_DIAGNOSTIC_BYTES = 128 * 1024 * 1024
 MAX_GRANT_BYTES = 200 * 1024 * 1024
 # 작업과 분석 식별자의 허용 형식을 검사할 정규식 정의
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+# 재시도 대상 로컬 자원 고갈 운영체제 오류 번호 정의
+RESOURCE_ERRNOS = frozenset({errno.ENOSPC, errno.ENOMEM, errno.EMFILE, errno.ENFILE})
 
 # 전체 메모리 적재 없는 산출물 해시 계산
 def digest(path: Path) -> str:
@@ -277,6 +280,10 @@ class Pulse:
         except Exception as error:
             # 갱신 예외가 서버의 작업 없음 또는 임대 충돌인지 판별
             terminal = isinstance(error, HttpError) and str(error) in {"http-404", "http-409"}
+            # 소유권 상실과 갱신 통신 실패를 구별하는 분류 부호 선택
+            code = "WORKER_LEASE_LOST" if terminal else "WORKER_HEARTBEAT_FAILED"
+            # 로그에서 임대 상실과 일시 장애를 바로 구분할 사유 선택
+            reason = "lease-lost" if terminal else "transient"
             # 백그라운드 갱신과 공유하는 임대 상태를 잠금 안에서 접근
             with self.state_lock:
                 # 최종 수락 또는 이미 기록된 실패를 후속 응답으로 덮지 않음
@@ -284,15 +291,22 @@ class Pulse:
                     # 먼저 확정된 결과 수락 또는 실패를 보존하고 종료
                     return
                 # 소유권 상실과 갱신 통신 실패를 서로 다른 코드로 보존
-                self.failure = "WORKER_LEASE_LOST" if terminal else "WORKER_HEARTBEAT_FAILED"
+                self.failure = code
                 # 현재 임대 소유권 확인 상태 해제
                 self.confirmed = False
                 # 주기 임대 갱신의 후속 실행 중단 요청
                 self.stop.set()
-            # 민감한 요청 내용 대신 갱신 오류의 종류만 로그 기록
-            logger.warning("heartbeat-failed type=%s", type(error).__name__)
+            # 민감한 요청 내용 없이 갱신 실패 분류와 오류 종류만 로그 기록
+            logger.warning(
+                "heartbeat-failed code=%s reason=%s type=%s",
+                code,
+                reason,
+                type(error).__name__,
+            )
             # 갱신 실패 기록 후 현재 갱신 처리 종료
             return
+        # 비정상 갱신 응답 시 잠금 밖에서 기록할 분류 정보 초기화
+        detail: tuple[str, str, str] | None = None
         # 백그라운드 갱신과 공유하는 임대 상태를 잠금 안에서 접근
         with self.state_lock:
             # 최종 수락 또는 이미 기록된 실패를 후속 응답으로 덮지 않음
@@ -307,16 +321,36 @@ class Pulse:
                     "STALE_LEASE",
                     "ALREADY_FINISHED",
                 }
+                # 소유권 상실과 갱신 통신 실패를 구별하는 분류 부호 선택
+                code = "WORKER_LEASE_LOST" if terminal else "WORKER_HEARTBEAT_FAILED"
+                # 로그에서 임대 상실과 비정상 응답 실패를 구분할 사유 선택
+                reason = "lease-lost" if terminal else "transient"
+                # 허용된 종료 응답 종류 또는 응답 자료형만 로그 대상으로 선택
+                label = (
+                    str(response["kind"])
+                    if terminal and isinstance(response, dict)
+                    else type(response).__name__
+                )
                 # 소유권 상실과 갱신 통신 실패를 서로 다른 코드로 보존
-                self.failure = "WORKER_LEASE_LOST" if terminal else "WORKER_HEARTBEAT_FAILED"
+                self.failure = code
                 # 현재 임대 소유권 확인 상태 해제
                 self.confirmed = False
                 # 주기 임대 갱신의 후속 실행 중단 요청
                 self.stop.set()
-                # 갱신 미확인 상태를 기록한 뒤 현재 처리 종료
-                return
-            # 서버가 갱신한 현재 작업 소유권 확인 상태 기록
-            self.confirmed = True
+                # 잠금 해제 뒤 기록할 실패 분류 보관
+                detail = (code, reason, label)
+            else:
+                # 서버가 갱신한 현재 작업 소유권 확인 상태 기록
+                self.confirmed = True
+        # 갱신 미확인 응답이 발생했을 때만 민감 정보 없이 분류 로그 기록
+        if detail is not None:
+            # 임대 상실과 일시 응답 실패를 구분해 경고 기록
+            logger.warning(
+                "heartbeat-failed code=%s reason=%s response=%s",
+                detail[0],
+                detail[1],
+                detail[2],
+            )
 
     # 갱신 요청의 서버 저장 순서 직렬화
     def leaseRenewal(self, stage: str, percent: int, message: str | None) -> None:
@@ -868,6 +902,12 @@ def fault(error: BaseException) -> dict[str, object]:
     if isinstance(error, Transient):
         # 서버가 남은 시도 안에서 다시 대기시킬 일시 장애 결과 반환
         return {"kind": "FAILED", "failureCode": "WORKER_TRANSIENT_ERROR", "retryable": True}
+    # 디스크 공간과 메모리 및 파일 서술자 고갈의 일시 로컬 자원 오류 분기
+    if isinstance(error, MemoryError) or (
+        isinstance(error, OSError) and error.errno in RESOURCE_ERRNOS
+    ):
+        # 로컬 자원 회복 뒤 다시 시도할 자원 오류 결과 반환
+        return {"kind": "FAILED", "failureCode": "WORKER_RESOURCE_ERROR", "retryable": True}
     # 같은 입력으로 다시 실행해도 바뀌지 않는 처리 실패 결과 반환
     return {"kind": "FAILED", "failureCode": "WORKER_ERROR", "retryable": False}
 
@@ -1051,8 +1091,17 @@ def cycle(api: WorkerApi, kind: str, root: Path) -> bool:
                         raise
                     # 예외 분류에 맞는 실패 결과 생성
                     failure = fault(error)
+                    # 자원 고갈 오류는 예외 내용 대신 오류 종류와 번호만 기록
+                    if failure["failureCode"] == "WORKER_RESOURCE_ERROR":
+                        # 원본 주소나 경로 없이 분류와 자원 오류 번호만 기록
+                        logger.warning(
+                            "worker-failure code=%s type=%s errno=%s",
+                            failure["failureCode"],
+                            type(error).__name__,
+                            getattr(error, "errno", None),
+                        )
                     # 통신 계층이 고정 부호로 만든 결정적 거부와 일시 장애 분기
-                    if failure["failureCode"] != "WORKER_ERROR":
+                    elif failure["failureCode"] != "WORKER_ERROR":
                         # 원본 주소 없이 분류와 상태 부호만 기록
                         logger.warning("worker-failure code=%s %s", failure["failureCode"], error)
                     # 소유권이 확인된 작업에만 분류된 실패 결과 제출

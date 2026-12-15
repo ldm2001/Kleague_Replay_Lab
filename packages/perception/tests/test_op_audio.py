@@ -6,8 +6,8 @@ import subprocess
 import pytest
 # 시험에 필요한 인식 구현과 자료 계약 읽음
 from replay_perception import operational
-# 시험에 필요한 검증 도구와 의존성 읽음
-from test_operational import bundle, records, video
+# 공용 운영 관측 시험 도우미 읽음
+from fixtures.pipeline import bundle, records, video
 
 # 음향 포함 시험 영상 생성
 def audio_video(path):

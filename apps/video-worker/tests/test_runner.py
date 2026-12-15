@@ -1,4 +1,5 @@
 from __future__ import annotations
+import errno
 from pathlib import Path
 from functools import partial
 import hashlib
@@ -1141,3 +1142,174 @@ def test_pre_pulse_fault(
     assert cycle(api, "VALIDATE_VIDEO", tmp_path / "work") is True
     # 환경 오류를 재시도 없는 일반 처리 실패로 제출 확인
     assert api.results == [{"kind": "FAILED", "failureCode": "WORKER_ERROR", "retryable": False}]
+
+# 임대 갱신 예외의 임대 상실과 일시 장애 로그 분류 확인
+@pytest.mark.parametrize(
+    ("error", "code", "reason", "name"),
+    [
+        (HttpError("http-409"), "WORKER_LEASE_LOST", "lease-lost", "HttpError"),
+        (HttpError("http-404"), "WORKER_LEASE_LOST", "lease-lost", "HttpError"),
+        (Transient("http-503"), "WORKER_HEARTBEAT_FAILED", "transient", "Transient"),
+        (HttpError("http-unavailable"), "WORKER_HEARTBEAT_FAILED", "transient", "HttpError"),
+    ],
+)
+def test_heartbeat_exception_log(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    error: Exception,
+    code: str,
+    reason: str,
+    name: str,
+) -> None:
+    # 갱신 호출에서 지정 예외를 내는 서버 대역
+    class FaultApi(StubApi):
+
+        # 진행률 보고 모형
+        def progress(self, *_args, **_kwargs):
+            # 지정 갱신 예외 발생
+            raise error
+
+    # 갱신 실패를 재현할 통신 대역 생성
+    api = FaultApi(tmp_path / "unused.mp4")
+    # 민감 토큰을 포함한 작업 임대 구성
+    item = {**api.lease("ANALYZE_VIDEO"), "leaseToken": "secret-lease-token"}
+    # 갱신 관리 객체 생성
+    pulse = Pulse(api, item, "SEGMENTING")
+
+    # 경고 수준 로그 수집 범위에서 임대 갱신 실행
+    with caplog.at_level("WARNING", logger="replay_video.runner"):
+        # 단일 임대 갱신 실행
+        pulse.renewal("SEGMENTING", 10, "worker-heartbeat")
+
+    # 실패 부호와 분류 사유 및 예외 종류 기록 확인
+    assert f"heartbeat-failed code={code} reason={reason} type={name}" in caplog.text
+    # 비밀 토큰과 원본 주소의 로그 미노출 확인
+    assert "secret-lease-token" not in caplog.text
+    assert "http://storage/video" not in caplog.text
+    # 내부 실패 상태 일치 확인
+    assert pulse.failure == code
+
+# 갱신 미확인 응답의 임대 상실과 일시 실패 로그 분류 확인
+@pytest.mark.parametrize(
+    ("reply", "code", "reason", "label"),
+    [
+        (
+            {"kind": "STALE_LEASE", "leaseToken": "secret-reply-token"},
+            "WORKER_LEASE_LOST",
+            "lease-lost",
+            "STALE_LEASE",
+        ),
+        ({"kind": "NOT_FOUND"}, "WORKER_LEASE_LOST", "lease-lost", "NOT_FOUND"),
+        ({"kind": "ALREADY_FINISHED"}, "WORKER_LEASE_LOST", "lease-lost", "ALREADY_FINISHED"),
+        (
+            {"kind": "OTHER", "leaseToken": "secret-reply-token"},
+            "WORKER_HEARTBEAT_FAILED",
+            "transient",
+            "dict",
+        ),
+        (None, "WORKER_HEARTBEAT_FAILED", "transient", "NoneType"),
+    ],
+)
+def test_heartbeat_response_log(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    reply: dict[str, object] | None,
+    code: str,
+    reason: str,
+    label: str,
+) -> None:
+    # 갱신 호출에서 비정상 응답을 돌려주는 서버 대역
+    class ReplyApi(StubApi):
+
+        # 진행률 보고 모형
+        def progress(self, *_args, **_kwargs):
+            # 지정 응답 반환
+            return reply
+
+    # 비정상 갱신 응답을 재현할 통신 대역 생성
+    api = ReplyApi(tmp_path / "unused.mp4")
+    # 민감 토큰을 포함한 작업 임대 구성
+    item = {**api.lease("ANALYZE_VIDEO"), "leaseToken": "secret-lease-token"}
+    # 갱신 관리 객체 생성
+    pulse = Pulse(api, item, "SEGMENTING")
+
+    # 경고 수준 로그 수집 범위에서 임대 갱신 실행
+    with caplog.at_level("WARNING", logger="replay_video.runner"):
+        # 단일 임대 갱신 실행
+        pulse.renewal("SEGMENTING", 10, "worker-heartbeat")
+
+    # 실패 부호와 분류 사유 및 응답 구분 기록 확인
+    assert f"heartbeat-failed code={code} reason={reason} response={label}" in caplog.text
+    # 비밀 토큰과 원본 주소의 로그 미노출 확인
+    assert "secret-lease-token" not in caplog.text
+    assert "secret-reply-token" not in caplog.text
+    assert "http://storage/video" not in caplog.text
+    # 내부 실패 상태 일치 확인
+    assert pulse.failure == code
+
+# 로컬 자원 고갈 오류의 재시도 가능 자원 실패 분류 확인
+@pytest.mark.parametrize(
+    ("error", "code", "retryable"),
+    [
+        (MemoryError("oom"), "WORKER_RESOURCE_ERROR", True),
+        (OSError(errno.ENOSPC, "No space left on device"), "WORKER_RESOURCE_ERROR", True),
+        (OSError(errno.ENOMEM, "Cannot allocate memory"), "WORKER_RESOURCE_ERROR", True),
+        (OSError(errno.EMFILE, "Too many open files"), "WORKER_RESOURCE_ERROR", True),
+        (OSError(errno.ENFILE, "File table overflow"), "WORKER_RESOURCE_ERROR", True),
+        (OSError(errno.ENOENT, "No such file"), "WORKER_ERROR", False),
+    ],
+)
+def test_resource_fault_classification(
+    error: Exception,
+    code: str,
+    retryable: bool,
+) -> None:
+    # 로컬 자원 오류 분류와 재시도 여부 일치 확인
+    assert fault(error) == {"kind": "FAILED", "failureCode": code, "retryable": retryable}
+
+# 실행 중 로컬 자원 고갈 오류의 재시도 가능 실패 제출과 경로 미노출 로그 확인
+@pytest.mark.parametrize(
+    ("error", "name", "number"),
+    [
+        (
+            OSError(errno.ENOSPC, "No space left on device", "/tmp/secret-path"),
+            "OSError",
+            errno.ENOSPC,
+        ),
+        (MemoryError("out of memory"), "MemoryError", None),
+    ],
+)
+def test_resource_fault(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    error: Exception,
+    name: str,
+    number: int | None,
+) -> None:
+    # 로컬 자원 오류를 발생시키는 작업 모형
+    def resourceStub(*_args, **_kwargs):
+        # 지정 로컬 자원 고갈 예외 발생
+        raise error
+
+    # 입력 영상을 시험용 기준 경로에서 구성
+    source = tmp_path / "sample.mp4"
+    # 입력 영상에 시험 내용을 기록
+    source.write_bytes(b"video")
+    # 서버 호출을 이력에 남기는 가짜 통신 객체 생성
+    api = StubApi(source)
+    # 실행 중 로컬 자원 오류를 발생시키는 작업 대역 연결
+    monkeypatch.setattr("replay_video.runner.job", resourceStub)
+
+    # 경고 수준 로그 수집 범위에서 작업 한 건 실행
+    with caplog.at_level("WARNING", logger="replay_video.runner"):
+        # 작업 선점부터 실패 제출까지 한 차례 처리 확인
+        assert cycle(api, "VALIDATE_VIDEO", tmp_path / "work") is True
+
+    # 재시도 가능한 자원 오류 결과 한 건 제출 확인
+    assert api.results == [
+        {"kind": "FAILED", "failureCode": "WORKER_RESOURCE_ERROR", "retryable": True}
+    ]
+    # 오류 종류와 번호만 기록하고 로컬 파일 경로는 남기지 않음 확인
+    assert f"worker-failure code=WORKER_RESOURCE_ERROR type={name} errno={number}" in caplog.text
+    assert "/tmp/secret-path" not in caplog.text

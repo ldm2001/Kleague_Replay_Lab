@@ -56,7 +56,8 @@ describe("agent skill series", () => {
             actorWrists: ["aLeftWristToBTorso", "aRightWristToBTorso"],
             targetWrists: ["bLeftWristToATorso", "bRightWristToATorso"],
             actorElbows: ["aLeftElbowAngle", "aRightElbowAngle"],
-            targetSpeed: "participantBSpeed"
+            targetSpeed: "participantBSpeed",
+            targetCompensatedSpeed: "participantBCompensatedSpeed"
         });
     });
 
@@ -66,7 +67,8 @@ describe("agent skill series", () => {
             actorWrists: ["bLeftWristToATorso", "bRightWristToATorso"],
             targetWrists: ["aLeftWristToBTorso", "aRightWristToBTorso"],
             actorElbows: ["bLeftElbowAngle", "bRightElbowAngle"],
-            targetSpeed: "participantASpeed"
+            targetSpeed: "participantASpeed",
+            targetCompensatedSpeed: "participantACompensatedSpeed"
         });
     });
 
@@ -230,6 +232,34 @@ function track(
                 ...more
             }
         });
+    });
+}
+
+// 표본 목록에 카메라 보정 속도 측정값을 더한 사본 목록 생성
+function compensatedTrack(
+    samples: readonly InteractionObservationV1[],
+    key: string,
+    values: readonly (number | null)[]
+): InteractionObservationV1[] {
+    // 시각별 보정 속도 측정 추가 표본 반환
+    return samples.map((sample, i) => {
+        // 지정 보정 속도 참조
+        const value = values[i] ?? null;
+        // 보정 속도 측정을 포함한 사본 반환
+        return {
+            ...sample,
+            measurements: {
+                ...sample.measurements,
+                [key]: {
+                    state: value === null ? "UNKNOWN" : "MEASURED",
+                    value,
+                    unit: "px_per_s",
+                    startMs: sample.startMs,
+                    endMs: sample.endMs,
+                    reasons: value === null ? ["CAMERA_MOTION_UNCOMPENSATED"] : []
+                }
+            }
+        };
     });
 }
 
@@ -702,6 +732,80 @@ describe("impeded skill", () => {
         expect(impeded(view, RULES.impeded, touched(1300, 1700))).toEqual(
             pending("MEASUREMENT_COVERAGE_LOW")
         );
+    });
+
+    it("compensated speed preference over raw pan", () => {
+        // 원시 속도는 급감하고 보정 속도는 일정한 시점 생성
+        const raw = track(filled(20), filled(400), {
+            participantBSpeed: [1200, 1200, 1200, 200, 200, 200, 200, 200, 300, 300, 300]
+        });
+        const view = scene(compensatedTrack(raw, "participantBCompensatedSpeed", filled(800)));
+        // 보정 속도 우선 사용의 반박 칸 확인
+        expect(impeded(view, RULES.impeded, touched(1300, 1700))).toEqual({
+            state: "REFUTED",
+            reasons: [],
+            startMs: 1000,
+            endMs: 2000,
+            frames: TIMES,
+            measure: 0,
+            direction: null
+        });
+    });
+
+    it("compensated slow baseline blocks raw pan confirmation", () => {
+        // 정지 대상과 카메라 패닝 감속의 시점 생성
+        const raw = track(filled(20), filled(400), {
+            participantBSpeed: [800, 800, 800, 100, 100, 100, 100, 100, 200, 200, 200]
+        });
+        const view = scene(compensatedTrack(raw, "participantBCompensatedSpeed", filled(50)));
+        // 보정 기준 속도 미달의 미확인 반환 확인
+        expect(impeded(view, RULES.impeded, touched(1300, 1700))).toEqual(
+            pending("BASELINE_TOO_SLOW")
+        );
+    });
+
+    it("compensated deceleration confirmed despite flat raw speed", () => {
+        // 원시 속도는 일정하고 보정 속도는 급감한 시점 생성
+        const raw = track(filled(20), filled(400), { participantBSpeed: filled(800) });
+        const view = scene(
+            compensatedTrack(raw, "participantBCompensatedSpeed", [
+                800, 800, 800, 200, 200, null, 200, 200, 300, 300, 300
+            ])
+        );
+        // 보정 속도 감속의 확인 칸 확인
+        expect(impeded(view, RULES.impeded, touched(1300, 1700))).toEqual({
+            state: "CONFIRMED",
+            reasons: [],
+            startMs: 1300,
+            endMs: 1700,
+            frames: [1300, 1400, 1600, 1700],
+            measure: 0.75,
+            direction: null
+        });
+    });
+
+    it("low compensated coverage falls back to raw speed", () => {
+        // 접촉 구간 보정 속도 측정 부족과 원시 속도 감속 시점 생성
+        const raw = track(filled(20), filled(400), {
+            participantBSpeed: [800, 800, 800, 200, 200, 200, 200, 200, 300, 300, 300]
+        });
+        const view = scene(
+            compensatedTrack(
+                raw,
+                "participantBCompensatedSpeed",
+                TIMES.map((t) => (t >= 1300 && t <= 1500 ? null : 800))
+            )
+        );
+        // 원시 속도 폴백의 확인 칸 확인
+        expect(impeded(view, RULES.impeded, touched(1300, 1700))).toEqual({
+            state: "CONFIRMED",
+            reasons: [],
+            startMs: 1300,
+            endMs: 1700,
+            frames: range(1300, 1700),
+            measure: 0.75,
+            direction: null
+        });
     });
 });
 

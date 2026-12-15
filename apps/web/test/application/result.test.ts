@@ -7,11 +7,14 @@ import {
     type AnalysisView
 } from "@replay/application";
 import { analysis as fixture } from "../fixtures/result";
-import { competitionRules } from "@replay/rule-data";
+import { competitionRules, ruleSet } from "@replay/rule-data";
 import { scopeVerdict } from "@replay/rule-engine";
-import { videoSource } from "@replay/shared-types";
+import { videoSource, type PublicIncidentEvaluation } from "@replay/shared-types";
 import { automaticJudgment } from "../fixtures/automatic";
-import { publicAnalysis } from "../../src/application/use-cases/status/report";
+import {
+    completedIncidents,
+    publicAnalysis
+} from "../../src/application/use-cases/status/report";
 import { mediaSnapshot } from "../fixtures/status";
 
 // 세션 시험용 11111111 1111 4111 8111 111111111111 준비
@@ -498,5 +501,394 @@ describe("analysis result", () => {
         expect(scene).not.toHaveProperty("signalScore");
         expect(scene).not.toHaveProperty("judgment");
         expect(scene).not.toHaveProperty("facts");
+    });
+
+    it("neutral triage kinds without score leakage", () => {
+        // 중립 분류 검증용 후보 여섯 건 준비
+        const base = fixture(6);
+        // 휘슬·근접 경합·분류 코드·코너킥·미관측 사유가 섞인 후보 목록 구성
+        const candidates = [
+            { ...base.candidates[0]!, signalScore: 0.93, reasons: ["AUDIO_WHISTLE"] },
+            {
+                ...base.candidates[1]!,
+                signalScore: 0.88,
+                reasons: ["LOCAL_OBSERVER_EVIDENCE_REQUIRED"]
+            },
+            { ...base.candidates[2]!, signalScore: 0.82, reasons: ["CLOSE_INTERACTION"] },
+            {
+                ...base.candidates[3]!,
+                signalScore: 0.79,
+                reasons: ["motion_spike"],
+                category: "FOUL_CANDIDATE"
+            },
+            {
+                ...base.candidates[4]!,
+                signalScore: 0.74,
+                reasons: ["motion_spike"],
+                sceneEvent: {
+                    kind: "CORNER_KICK" as const,
+                    status: "OBSERVED" as const,
+                    method: "corner-geometry-motion-v1" as const,
+                    startMs: base.candidates[4]!.startMs,
+                    endMs: base.candidates[4]!.endMs,
+                    restartMs: base.candidates[4]!.anchorMs!,
+                    evidenceTimestampsMs: [base.candidates[4]!.startMs]
+                }
+            },
+            { ...base.candidates[5]!, signalScore: 0.65, reasons: ["WHISTLE_NOT_OBSERVED"] }
+        ] as AnalysisView["candidates"];
+        // 완료 평가가 없는 내부 분석 결과에 공개 정책 적용
+        const published = publicAnalysis({
+            ...base,
+            candidates,
+            diagnostics: {
+                rawProposalCount: 5,
+                invalidOutputCount: 0,
+                recognizedEventCount: 1,
+                supportedEventTypes: ["CORNER_KICK"],
+                reasons: []
+            }
+        });
+        // 완료 결과 정책과 공개 후보 비어 있음 확인
+        expect(published).toMatchObject({
+            resultPolicy: "COMPLETED_ONLY",
+            candidates: [],
+            evaluatedCount: 0,
+            judgmentStatus: "NOT_EVALUATED"
+        });
+        // 검토 보조 장면 여섯 건의 중립 구분과 제목 확인
+        const scenes = published.reviewAssist!.reviewScenes;
+        expect(scenes.map((item) => [item.kind, item.title])).toEqual([
+            ["WHISTLE_STOP", "휘슬·중단 전후 구간"],
+            ["DUEL_CONTACT", "근접 경합 검토 구간"],
+            ["DUEL_CONTACT", "근접 경합 검토 구간"],
+            ["DUEL_CONTACT", "근접 경합 검토 구간"],
+            ["CORNER_PATTERN", "코너킥 관찰 장면"],
+            ["MOTION_REVIEW", "주요 경합·변화 구간"]
+        ]);
+        // 휘슬과 근접 경합 장면의 중립 요약 및 추천 규정 주제 확인
+        expect(scenes[0]?.summary).toBe(
+            "휘슬 또는 경기 중단 단서가 포착된 구간입니다. 자동 반칙 판정이 아니므로 영상을 보며 직접 확인하세요"
+        );
+        expect(scenes[0]?.recommendedTopics).toEqual([
+            "FOUL_JUDGMENT",
+            "RESTART_DECISION",
+            "VAR_INTERVENTION"
+        ]);
+        expect(scenes[1]?.summary).toBe(
+            "선수 간 근접 경합이나 접촉 가능성이 포착된 구간입니다. 자동 반칙 판정이 아니므로 규정 기준으로 직접 확인하세요"
+        );
+        expect(scenes[1]?.recommendedTopics).toEqual([
+            "FOUL_JUDGMENT",
+            "RESTART_DECISION",
+            "VAR_INTERVENTION"
+        ]);
+        // 검토 보조 장면과 전체 공개 응답의 내부 점수·사유 미노출 확인
+        for (const item of scenes) {
+            expect(item).not.toHaveProperty("signalScore");
+            expect(item).not.toHaveProperty("reasons");
+            expect(item).not.toHaveProperty("judgment");
+            expect(item).not.toHaveProperty("facts");
+            expect(item).not.toHaveProperty("category");
+        }
+        const serialized = JSON.stringify(published);
+        expect(serialized).not.toContain("LOCAL_OBSERVER_EVIDENCE_REQUIRED");
+        expect(serialized).not.toContain("AUDIO_WHISTLE");
+        expect(serialized).not.toContain("0.93");
+    });
+
+    it("priority triage chronological ordering cap", () => {
+        // 상한 초과 후보 열다섯 건 준비
+        const base = fixture(15);
+        // 후반 시각에 경합·휘슬·코너 관찰 후보를 배치한 목록 구성
+        const candidates = base.candidates.map((item, index) => {
+            if (index === 12) {
+                return { ...item, reasons: ["LOCAL_OBSERVER_EVIDENCE_REQUIRED"] };
+            }
+            if (index === 13) {
+                return { ...item, reasons: ["WHISTLE_CUE"] };
+            }
+            if (index === 14) {
+                return {
+                    ...item,
+                    sceneEvent: {
+                        kind: "CORNER_KICK" as const,
+                        status: "OBSERVED" as const,
+                        method: "corner-geometry-motion-v1" as const,
+                        startMs: item.startMs,
+                        endMs: item.endMs,
+                        restartMs: item.anchorMs!,
+                        evidenceTimestampsMs: [item.startMs]
+                    }
+                };
+            }
+            return { ...item, reasons: ["motion_spike"] };
+        });
+        // 공개 정책 적용 결과 생성
+        const published = publicAnalysis({
+            ...base,
+            candidates,
+            diagnostics: {
+                rawProposalCount: 14,
+                invalidOutputCount: 0,
+                recognizedEventCount: 1,
+                supportedEventTypes: ["CORNER_KICK"],
+                reasons: []
+            }
+        });
+        // 완료 후보 비어 있음과 검토 장면 최대 개수 유지 확인
+        expect(published.candidates).toEqual([]);
+        const scenes = published.reviewAssist!.reviewScenes;
+        expect(scenes).toHaveLength(12);
+        // 후반의 경합·휘슬·코너 구간이 일반 변화 구간보다 우선 선별되고 시각순 정렬됨 확인
+        expect(scenes.map((item) => item.startMs)).toEqual([
+            0, 1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 12000, 13000, 14000
+        ]);
+        expect(scenes.slice(9).map((item) => item.kind)).toEqual([
+            "DUEL_CONTACT",
+            "WHISTLE_STOP",
+            "CORNER_PATTERN"
+        ]);
+    });
+
+    it("public incident evaluations strip diagnostics and reject malformed entries", () => {
+        // 네 가지 반칙 유형의 완료 사건 평가와 비공개 진단 필드 오염 표본 준비
+        const rules = ruleSet("ifab-2026-27")!;
+        const base = fixture(4);
+        const specs = [
+            {
+                evaluatorVersion: "holding-criteria-v2" as const,
+                scope: "HOLDING_ONLY" as const,
+                value: "HOLDING_OFFENCE" as const,
+                citations: rules.citations("LAW_12_HOLDING_OFFENCE")
+            },
+            {
+                evaluatorVersion: "pushing-criteria-v1" as const,
+                scope: "PUSHING_ONLY" as const,
+                value: "NO_PUSHING_OFFENCE" as const,
+                citations: rules.citations("LAW_12_DIRECT_FREE_KICK")
+            },
+            {
+                evaluatorVersion: "tackle-criteria-v1" as const,
+                scope: "TACKLE_ONLY" as const,
+                value: "TACKLE_OFFENCE" as const,
+                citations: rules.citations("LAW_12_DANGEROUS_PLAY")
+            },
+            {
+                evaluatorVersion: "handball-criteria-v1" as const,
+                scope: "HANDBALL_ONLY" as const,
+                value: "HANDBALL_OFFENCE" as const,
+                citations: rules.citations("LAW_12_HANDBALL")
+            }
+        ];
+        const taintedCandidates = base.candidates.map((item, idx) => {
+            const spec = specs[idx]!;
+            const tainted = {
+                schemaVersion: "incident-evaluation-v1",
+                evaluatorVersion: spec.evaluatorVersion,
+                scope: spec.scope,
+                incidentId: `inc-${idx + 1}`,
+                actionId: `act-${idx + 1}`,
+                ruleVersionId: "ifab-2026-27",
+                sourceSha256: "a".repeat(64),
+                recordSha256: "b".repeat(64),
+                factDiagnostics: [{ factId: "secret-fact", state: "UNKNOWN", reasons: ["HIDDEN"] }],
+                rawScore: 0.99,
+                hypothesis: "UNVERIFIED_HYPOTHESIS",
+                conclusions: [
+                    {
+                        question: "offence",
+                        value: spec.value,
+                        evidenceIds: [`ev-${idx + 1}`],
+                        citations: spec.citations,
+                        status: "COMPLETED",
+                        factIds: ["internal-fact-id"],
+                        privateScore: 0.87
+                    }
+                ],
+                notAssessed: [
+                    "risk",
+                    "restart",
+                    "disciplinary",
+                    "originalDecisionComparison",
+                    "varIntervention"
+                ]
+            } as unknown as PublicIncidentEvaluation;
+            return {
+                ...item,
+                incidentEvaluations: [tainted]
+            };
+        });
+        const published = publicAnalysis({
+            ...base,
+            resultPolicy: "COMPLETED_ONLY",
+            candidates: taintedCandidates,
+            diagnostics: {
+                rawProposalCount: 4,
+                invalidOutputCount: 0,
+                recognizedEventCount: 0,
+                supportedEventTypes: [],
+                reasons: []
+            }
+        });
+        // 네 후보의 완료 사건 평가 공개와 비공개 진단 제거 확인
+        expect(published).toMatchObject({
+            resultPolicy: "COMPLETED_ONLY",
+            mode: "ADJUDICATED",
+            judgmentStatus: "PARTIAL",
+            evaluatedCount: 4,
+            completedScopeCount: 0
+        });
+        expect(published.candidates).toHaveLength(4);
+        const serialized = JSON.stringify(published);
+        expect(serialized).not.toContain("factDiagnostics");
+        expect(serialized).not.toContain("secret-fact");
+        expect(serialized).not.toContain("rawScore");
+        expect(serialized).not.toContain("UNVERIFIED_HYPOTHESIS");
+        expect(serialized).not.toContain("internal-fact-id");
+        expect(serialized).not.toContain("privateScore");
+        expect(serialized).not.toContain("sourceSha256");
+        expect(serialized).not.toContain("recordSha256");
+        for (const item of published.candidates) {
+            const evaluation = item.incidentEvaluations![0]!;
+            expect(Object.keys(evaluation).sort()).toEqual([
+                "actionId",
+                "conclusions",
+                "evaluatorVersion",
+                "incidentId",
+                "notAssessed",
+                "ruleVersionId",
+                "schemaVersion",
+                "scope"
+            ]);
+            expect(Object.keys(evaluation.conclusions[0]!).sort()).toEqual([
+                "citations",
+                "evidenceIds",
+                "question",
+                "value"
+            ]);
+        }
+
+        // 제외 후보와 비어 있거나 형식이 잘못된 사건 평가의 엄격한 차단 확인
+        const valid = published.candidates[0]!.incidentEvaluations![0]!;
+        const sample = base.candidates[0]!;
+        expect(
+            completedIncidents({
+                ...sample,
+                filter: {
+                    filterVersion: "pipeline-rules-v3",
+                    status: "EXCLUDED",
+                    reasonCodes: ["INVALID_INTERVAL"],
+                    missingFields: [],
+                    ruleReferences: [],
+                    evidenceIds: []
+                },
+                incidentEvaluations: [valid]
+            })
+        ).toEqual([]);
+        const invalidEntries: readonly unknown[] = [
+            { ...valid, schemaVersion: "incident-evaluation-v0" },
+            { ...valid, evaluatorVersion: "unknown-v1" },
+            { ...valid, scope: "OFFSIDE_ONLY" },
+            { ...valid, conclusions: [] },
+            { ...valid, conclusions: [{ ...valid.conclusions[0]!, question: "unknown" }] },
+            { ...valid, conclusions: [{ ...valid.conclusions[0]!, value: null }] },
+            { ...valid, conclusions: [{ ...valid.conclusions[0]!, evidenceIds: [] }] },
+            { ...valid, conclusions: [{ ...valid.conclusions[0]!, citations: [] }] }
+        ];
+        for (const bad of invalidEntries) {
+            const rejected = publicAnalysis({
+                ...base,
+                resultPolicy: "COMPLETED_ONLY",
+                candidates: [
+                    {
+                        ...sample,
+                        incidentEvaluations: [bad as PublicIncidentEvaluation]
+                    }
+                ]
+            });
+            expect(rejected).toMatchObject({
+                candidates: [],
+                evaluatedCount: 0,
+                judgmentStatus: "NOT_EVALUATED"
+            });
+        }
+    });
+
+    it("four foul episode reasons map to dedicated review scene kinds without leakage", () => {
+        // 잡기 밀기 태클 핸드볼 에피소드 감지 사유와 기존 중립 분류 후보 준비
+        const base = fixture(6);
+        const candidates = [
+            {
+                ...base.candidates[0]!,
+                signalScore: 0.94,
+                reasons: ["HOLDING_EPISODE_DETECTED"]
+            },
+            {
+                ...base.candidates[1]!,
+                signalScore: 0.91,
+                reasons: ["motion_spike"],
+                filter: {
+                    filterVersion: "pipeline-rules-v3",
+                    status: "UNDETERMINED",
+                    reasonCodes: ["CONTACT_UNOBSERVED"],
+                    reasons: ["PUSHING_EPISODE_DETECTED"],
+                    missingFields: ["contact"],
+                    ruleReferences: [],
+                    evidenceIds: []
+                }
+            },
+            {
+                ...base.candidates[2]!,
+                signalScore: 0.89,
+                reasons: ["motion_spike"],
+                category: "TACKLE_EPISODE_DETECTED"
+            },
+            {
+                ...base.candidates[3]!,
+                signalScore: 0.87,
+                reasons: ["HANDBALL_EPISODE_DETECTED", "CLOSE_INTERACTION"]
+            },
+            {
+                ...base.candidates[4]!,
+                signalScore: 0.72,
+                reasons: ["WHISTLE_CUE"]
+            },
+            {
+                ...base.candidates[5]!,
+                signalScore: 0.61,
+                reasons: ["motion_spike"]
+            }
+        ] as unknown as AnalysisView["candidates"];
+        const published = publicAnalysis({
+            ...base,
+            resultPolicy: "COMPLETED_ONLY",
+            candidates,
+            diagnostics: {
+                rawProposalCount: 6,
+                invalidOutputCount: 0,
+                recognizedEventCount: 0,
+                supportedEventTypes: [],
+                reasons: []
+            }
+        });
+        // 완료 후보와 검토 보조 장면의 분리와 네 가지 반칙 유형 검토 구분 확인
+        expect(published.candidates).toEqual([]);
+        const scenes = published.reviewAssist!.reviewScenes;
+        expect(scenes.map((item) => [item.kind, item.title])).toEqual([
+            ["HOLDING_REVIEW", "잡기 경합 검토 후보"],
+            ["PUSHING_REVIEW", "밀기 경합 검토 후보"],
+            ["TACKLE_REVIEW", "태클 경합 검토 후보"],
+            ["HANDBALL_REVIEW", "핸드볼 검토 후보"],
+            ["WHISTLE_STOP", "휘슬·중단 전후 구간"],
+            ["MOTION_REVIEW", "주요 경합·변화 구간"]
+        ]);
+        // 원시 에피소드 사유 코드와 내부 점수의 공개 응답 미노출 확인
+        const serialized = JSON.stringify(published);
+        expect(serialized).not.toContain("HOLDING_EPISODE_DETECTED");
+        expect(serialized).not.toContain("PUSHING_EPISODE_DETECTED");
+        expect(serialized).not.toContain("TACKLE_EPISODE_DETECTED");
+        expect(serialized).not.toContain("HANDBALL_EPISODE_DETECTED");
+        expect(serialized).not.toContain("0.94");
     });
 });

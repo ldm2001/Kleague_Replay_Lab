@@ -71,6 +71,8 @@ class RecordedFrame:
     continuity_id: int
     # 기록 순번을 보관할 자료형 선언
     record_index: int
+    # 선택 카메라 변환 관측 기록을 보관할 자료형 선언
+    camera: dict[str, Any] | None = None
 
     # 초기 상태·입력 계약 구성
     def __post_init__(self) -> None:
@@ -92,6 +94,10 @@ class RecordedFrame:
         if type(self.record_index) is not int or self.record_index < 0:
             # 기록 순번 유효하지 않음 오류 알림
             raise ValueError("RECORD_INDEX_INVALID")
+        # 카메라 변환 관측 기록의 자료 형식 확인
+        if self.camera is not None and not isinstance(self.camera, dict):
+            # 카메라 변환 관측 기록 유효하지 않음 오류 알림
+            raise TypeError("RECORDED_CAMERA_INVALID")
 
 
 # 파일 상태 지문의 필드와 동작을 묶을 자료형 선언

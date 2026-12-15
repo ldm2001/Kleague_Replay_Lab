@@ -1,17 +1,15 @@
 # 원본과 가중치의 해시 계산 도구 읽음
 import hashlib
-# 메모리 바이트 입출력 도구 읽음
-import io
 # 파일 핸들을 다룰 운영체제 도구 읽음
 import os
 # 시험 파일 경로 도구 읽음
 from pathlib import Path
-# 다운로드 요청 도구 읽음
-from urllib.request import Request
 # 예외 기대와 반복 사례 검증 도구 읽음
 import pytest
+# 공용 전송 응답 대역과 제어 전송 도우미 읽음
+from fixtures.transfer import StubResponse, transfer
 # 시험에 필요한 인식 구현과 자료 계약 읽음
-from replay_perception import assets, catalog, transport, weights
+from replay_perception import assets, catalog, weights
 
 
 # 고정 모델 판본 준비
@@ -68,78 +66,25 @@ def _manifest(*entries: dict[str, object]) -> dict[str, object]:
         "files": list(entries),
     }
 
+# 검출 모델 명세 항목 조회
+def _detector_entry(model_key: str, filename: str) -> dict[str, object]:
+    # 검출 모델 키로 전송을 요청했는지 확인
+    assert model_key == "detector"
+    # 검출 모델에 고정된 자산 명세 읽음
+    manifest = assets.detectorManifest()
+    # 파일 이름과 일치하는 명세 항목 반환
+    return next(item for item in manifest["files"] if item["name"] == filename)
 
-# 실제 외부 실행을 대신할 시험 객체 정의
-class StubResponse:
-
-    # 초기 상태와 입력 계약 구성
-    def __init__(self, payload: bytes, *, content_length: int | None = None):
-        # 메모리에서 읽고 쓸 바이트 저장소 읽음
-        self._stream = io.BytesIO(payload)
-        # 전송 응답 헤더의 빈 누적 공간 생성
-        self.headers = {}
-        # 선언한 전송 바이트 수의 비교 결과별 분기
-        if content_length is not None:
-            # 문자열로 변환한 값 생성
-            self.headers["Content-Length"] = str(content_length)
-
-    # 처리 자원 준비
-    def __enter__(self):
-        # 상태를 기록한 현재 모의 객체 반환
-        return self
-
-    # 처리 자원 정리
-    def __exit__(self, *_args):
-        # 처리 자원 정리 결과 반환
-        return False
-
-    # 자료 읽음
-    def read(self, amount: int) -> bytes:
-        # 요청한 분량의 바이트 자료 반환
-        return self._stream.read(amount)
-
-# 제한된 자식을 실제 크기와 해시 검증 코드를 거치는 제어된 전송으로 대체
+# 제한된 자식을 실제 전송 검증을 거치는 제어된 전송으로 대체
 @pytest.fixture(autouse=True)
 def _transport_fixture(monkeypatch):
-    # 제한된 자식을 제어된 전송으로 대체 의존성의 시험 대역 주입
+    # 제어된 전송 주입 지점 초기화
     monkeypatch.setattr(assets, "_urlopen", None, raising=False)
-
-    # 제어된 전송 실행
-    def stream_stub(model_key, filename, descriptor, timeout_seconds):
-        # 검출 모델 키로 전송을 요청했는지 확인
-        assert model_key == "detector"
-        # 검출 모델에 고정된 자산 명세 읽음
-        manifest = assets.detectorManifest()
-        # 조건에 맞는 다음 항목 생성
-        entry = next(item for item in manifest["files"] if item["name"] == filename)
-        # 제어된 전송 입력의 비교 결과별 분기
-        if assets._urlopen is None:
-            # 제어된 전송의 예외 상황 재현
-            raise AssertionError("test must provide controlled transport")
-        # 자산 다운로드 요청 준비
-        request = Request(
-            entry["url"],
-            # 전송 응답 헤더의 호출 조건 지정
-            headers={"User-Agent": "Replay-Lab-Perception/0.1"},
-            # 관측 방법의 호출 조건 지정
-            method="GET",
-        )
-        # 제어된 전송 처리 자원의 사용 구간 시작
-        with assets._urlopen(
-            request,
-            # 제한 시간의 호출 조건 지정
-            timeout=min(transport.READ_TIMEOUT_SECONDS, timeout_seconds),
-        ) as response:
-            # 부모가 닫는 핸들과 분리한 복제 핸들로 출력 스트림 연결
-            with os.fdopen(os.dup(descriptor), "wb") as output:
-                # 실제 크기와 해시 검증 코드로 응답을 출력에 기록
-                transport.responseStream(response, entry, output, model_key)
-
-    # 제한된 자식을 제어된 전송으로 대체 의존성의 시험 대역 주입
+    # 제한된 자식을 공용 제어 전송 대역으로 대체
     monkeypatch.setattr(
         weights,
-        'boundedStream',
-        stream_stub,
+        "boundedStream",
+        transfer(monkeypatch, assets, _detector_entry),
     )
 
 # 승인된 모델 자산만 고정한 명세 확인

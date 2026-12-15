@@ -15,6 +15,8 @@ import { automaticContext } from "../context";
 import { liveJob } from "../visibility";
 // 저장소 연결과 시계 계약 가져옴
 import type { DatabaseHandle, WallClock } from "./connection";
+// 작업 임대 보유 조건과 기한 조각 및 거절 분류 가져옴
+import { heldLease, openLease, refusal } from "./lease";
 
 // 경기 연결이 없는 등록 원본을 잠금 안에서 검증된 경기와 규정 문맥에 연결하고 연결 여부 반환
 async function link(
@@ -34,9 +36,7 @@ async function link(
             join video_assets as video on video.id = analysis.video_asset_id
             where job.id = ${command.jobId}
               and job.job_type in ('ANALYZE_VIDEO', 'ENRICH_PERCEPTION')
-              and job.status = 'PROCESSING'
-              and job.job_revision = ${command.jobRevision} and job.lease_owner = ${command.workerId}
-              and job.lease_token_hash = ${Buffer.from(command.leaseTokenHash)} and job.lease_until > ${now}
+              and ${heldLease(command, now)}
               and ${liveJob(now)}
               and analysis.match_id is null and analysis.applied_rule_version_id is null
               and analysis.source_fingerprint = video.content_sha256
@@ -69,7 +69,7 @@ async function link(
             where id = ${target.id}
               and exists(
                 select 1 from processing_jobs as job
-                where job.id = ${command.jobId} and job.lease_until > ${saveNow} and ${liveJob(saveNow)}
+                where job.id = ${command.jobId} and ${openLease(saveNow)} and ${liveJob(saveNow)}
               )
             returning id
           `);
@@ -97,11 +97,7 @@ export async function preflight(
       left join matches as fixture on fixture.id = analysis.match_id
       where job.id = ${command.jobId}
         and job.job_type in ('ANALYZE_VIDEO', 'ENRICH_PERCEPTION')
-        and job.status = 'PROCESSING'
-        and job.job_revision = ${command.jobRevision}
-        and job.lease_owner = ${command.workerId}
-        and job.lease_token_hash = ${Buffer.from(command.leaseTokenHash)}
-        and job.lease_until > ${command.now}
+        and ${heldLease(command, command.now)}
       limit 1
     `);
     // 저장소 조회 목록에서 필요한 첫 번째 행 읽음
@@ -238,14 +234,6 @@ export async function preflight(
                     : null
         };
     }
-    // 현재 작업의 존재 여부와 처리 상태 조회
-    const jobs = await client.db.execute(
-        sql`select status from processing_jobs where id = ${command.jobId} limit 1`
-    );
-    // 저장소 조회 목록에서 필요한 첫 번째 행 읽음
-    const [job] = jobs as unknown as Array<{ status: string }>;
-    // 작업 자체가 없으면 부재 결과 반환
-    if (!job) return { kind: "NOT_FOUND" };
-    // 진행 중 임대 불일치와 이미 종료된 작업을 구분하여 반환
-    return job.status === "PROCESSING" ? { kind: "STALE_LEASE" } : { kind: "ALREADY_FINISHED" };
+    // 작업 상태에 따른 임대 불일치 거절 분류 반환
+    return refusal(client.db, command.jobId);
 }

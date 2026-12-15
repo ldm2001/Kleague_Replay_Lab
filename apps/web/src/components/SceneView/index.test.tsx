@@ -1,12 +1,21 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import * as React from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { pipelineFilter } from "@replay/rule-engine";
-import { ruleSet } from "@replay/rule-data";
+import {
+    DUAL_EDITION_NOTICE,
+    officialPrecedents,
+    reviewRuleGuides,
+    ruleSet
+} from "@replay/rule-data";
 import type { AnalysisView } from "@replay/application";
-import type { VarScopeEvaluation } from "@replay/shared-types";
+import type {
+    ReviewAssistView,
+    ReviewSceneView,
+    VarScopeEvaluation
+} from "@replay/shared-types";
 import { analysis } from "../../../test/fixtures/result";
 import { SceneView } from "./index";
 import { automaticJudgment } from "../../../test/fixtures/automatic";
@@ -498,5 +507,224 @@ describe("SceneView", () => {
         expect(screen.getByText("01 / 02")).toBeInTheDocument();
         // 화면컨테이너 요소조회 결과의 영상 근거 제공 불가 문구 표시 확인
         expect(container.querySelector(".scene-media")).toHaveTextContent("영상 근거 제공 불가");
+    });
+
+    it("triage review switcher playback navigation and guide shortcut", () => {
+        // 완료 분석 결과와 미확정 경합 검토 후보 묶음 준비
+        const base = analysis(2);
+        const reviewScenes: readonly ReviewSceneView[] = [
+            {
+                id: "review-1",
+                index: 1,
+                kind: "DUEL_CONTACT" as ReviewSceneView["kind"],
+                title: "근접 경합 후보",
+                summary: "두 선수가 가까이 붙은 구간이며 실제 접촉이나 반칙 여부는 확정되지 않았습니다",
+                startMs: 12000,
+                endMs: 16000,
+                recommendedTopics: ["FOUL_JUDGMENT", "RESTART_DECISION"],
+                evidence: [
+                    { evidenceId: "rev-frame-1", kind: "FRAME" },
+                    { evidenceId: "rev-clip-1", kind: "CLIP" }
+                ]
+            },
+            {
+                id: "review-2",
+                index: 2,
+                kind: "CORNER_PATTERN",
+                title: "코너킥 구간 후보",
+                summary: "코너 부근 재개 패턴이 관찰된 미확정 구간입니다",
+                startMs: 31000,
+                endMs: 36000,
+                recommendedTopics: ["CORNER_RESTART", "VAR_INTERVENTION"],
+                evidence: [
+                    { evidenceId: "rev-frame-2", kind: "FRAME" },
+                    { evidenceId: "rev-clip-2", kind: "CLIP" }
+                ]
+            },
+            {
+                id: "review-3",
+                index: 3,
+                kind: "WHISTLE_STOP" as ReviewSceneView["kind"],
+                title: "휘슬 중단 후보",
+                summary: "휘슬 음향 신호가 포착된 미확정 검토 구간입니다",
+                startMs: 50000,
+                endMs: 54000,
+                recommendedTopics: ["VAR_INTERVENTION"],
+                evidence: [{ evidenceId: "rev-frame-3", kind: "FRAME" }]
+            }
+        ];
+        const reviewAssist: ReviewAssistView = {
+            editionNotice: DUAL_EDITION_NOTICE,
+            matchedMatchKey: null,
+            ruleGuides: reviewRuleGuides(),
+            reviewScenes,
+            precedents: officialPrecedents()
+        };
+        const { container } = render(<SceneView analysis={base} assist={reviewAssist} />);
+
+        // 기본 탭은 확정 분석 장면으로 유지되어 기존 동작 보존 확인
+        const completedTab = screen.getByRole("tab", { name: "확정 분석 장면 (2)" });
+        const reviewTab = screen.getByRole("tab", { name: "경합·문제 후보 (3 · 미확정)" });
+        expect(completedTab).toHaveAttribute("aria-selected", "true");
+        expect(reviewTab).toHaveAttribute("aria-selected", "false");
+        expect(screen.getByText("01 / 02")).toBeInTheDocument();
+
+        // 경합 문제 후보 탭 전환 시 메인 재생기와 하단 목록이 미확정 후보로 교체됨 확인
+        fireEvent.click(reviewTab);
+        expect(reviewTab).toHaveAttribute("aria-selected", "true");
+        expect(screen.getByText("01 / 03")).toBeInTheDocument();
+        expect(container.querySelector("video")).toHaveAttribute(
+            "src",
+            `/api/analyses/${base.analysisId}/evidence/rev-clip-1`
+        );
+        expect(container.querySelector(".scene-caption")).toHaveTextContent("근접 경합 후보 01");
+
+        // 우측 미확정 검토 후보 카드의 배지와 경계 문구 및 반칙 주장 부재 확인
+        const reviewCard = screen.getByRole("region", { name: "미확정 검토 후보" });
+        expect(reviewCard).toHaveTextContent("근접 경합 · 미확정");
+        expect(reviewCard).toHaveTextContent(reviewScenes[0]!.summary);
+        expect(reviewCard).toHaveTextContent(
+            "자동으로 포착된 검토 후보이며 반칙 확정이나 VAR 개입 판정이 아닙니다"
+        );
+        expect(reviewCard).not.toHaveTextContent(/파울 가능성 있음|잡기 반칙 성립|밀기 반칙 성립/);
+
+        // 하단 검토 후보 목록의 미확정 후보 배지 표시 확인
+        const reviewRail = screen.getByRole("complementary", { name: "미확정 검토 후보 목록" });
+        expect(within(reviewRail).getAllByText("미확정 후보")).toHaveLength(3);
+
+        // 버튼 이동과 키보드 이동으로 검토 후보 클립과 프레임 대체 표시 전환 확인
+        fireEvent.click(screen.getByRole("button", { name: "다음 장면" }));
+        expect(screen.getByText("02 / 03")).toBeInTheDocument();
+        expect(container.querySelector("video")).toHaveAttribute(
+            "src",
+            `/api/analyses/${base.analysisId}/evidence/rev-clip-2`
+        );
+        expect(screen.getByRole("region", { name: "미확정 검토 후보" })).toHaveTextContent(
+            "코너킥 관찰 · 미확정"
+        );
+
+        fireEvent.keyDown(screen.getByLabelText("장면 캐러셀"), { key: "ArrowRight" });
+        expect(screen.getByText("03 / 03")).toBeInTheDocument();
+        expect(
+            screen.getByRole("img", { name: "휘슬 중단 후보 03 핵심 프레임" })
+        ).toBeInTheDocument();
+        expect(screen.getByRole("region", { name: "미확정 검토 후보" })).toHaveTextContent(
+            "휘슬 중단 · 미확정"
+        );
+        expect(screen.getByRole("button", { name: "다음 장면" })).toBeDisabled();
+
+        fireEvent.keyDown(screen.getByLabelText("장면 캐러셀"), { key: "ArrowLeft" });
+        expect(screen.getByText("02 / 03")).toBeInTheDocument();
+
+        // 추천 규정 바로가기 버튼 클릭 시 우측 패널이 쉬운 규정 기준 해당 주제로 바로 전환됨 확인
+        fireEvent.click(screen.getByRole("button", { name: "코너킥 기준 보기 →" }));
+        expect(screen.getByRole("tab", { name: "쉬운 규정 기준" })).toHaveAttribute(
+            "aria-selected",
+            "true"
+        );
+        expect(screen.getByRole("button", { name: "코너킥" })).toHaveAttribute(
+            "aria-pressed",
+            "true"
+        );
+
+        // 확정 분석 장면 탭 복귀 시 기존 후보 재생과 설명 패널 복원 확인
+        fireEvent.click(completedTab);
+        expect(completedTab).toHaveAttribute("aria-selected", "true");
+        expect(screen.getByText("01 / 02")).toBeInTheDocument();
+        expect(screen.queryByRole("region", { name: "미확정 검토 후보" })).not.toBeInTheDocument();
+    });
+
+    it("four foul-type review triage cards show non-final disclaimer and guide jump", () => {
+        // 네 가지 반칙 유형 검토 후보 묶음 준비
+        const base = analysis(1);
+        const reviewScenes: readonly ReviewSceneView[] = [
+            {
+                id: "hold-1",
+                index: 1,
+                kind: "HOLDING_REVIEW",
+                title: "잡기 경합 검토 후보",
+                summary:
+                    "잡기 동작 가능성이 감지된 검토 후보 구간입니다. 자동 반칙 확정이 아니므로 규정 기준으로 직접 확인하세요",
+                startMs: 10000,
+                endMs: 13000,
+                recommendedTopics: ["FOUL_JUDGMENT", "RESTART_DECISION"],
+                evidence: [{ evidenceId: "hold-clip", kind: "CLIP" }]
+            },
+            {
+                id: "push-2",
+                index: 2,
+                kind: "PUSHING_REVIEW",
+                title: "밀기 경합 검토 후보",
+                summary:
+                    "밀기 동작 가능성이 감지된 검토 후보 구간입니다. 자동 반칙 확정이 아니므로 정상 속도와 규정 기준으로 직접 확인하세요",
+                startMs: 20000,
+                endMs: 23000,
+                recommendedTopics: ["FOUL_JUDGMENT", "RESTART_DECISION"],
+                evidence: [{ evidenceId: "push-clip", kind: "CLIP" }]
+            },
+            {
+                id: "tackle-3",
+                index: 3,
+                kind: "TACKLE_REVIEW",
+                title: "태클 경합 검토 후보",
+                summary:
+                    "태클 동작 가능성이 감지된 검토 후보 구간입니다. 자동 반칙 확정이 아니므로 공 접촉 순서와 위험성을 직접 확인하세요",
+                startMs: 30000,
+                endMs: 33000,
+                recommendedTopics: ["FOUL_JUDGMENT", "VAR_INTERVENTION"],
+                evidence: [{ evidenceId: "tackle-clip", kind: "CLIP" }]
+            },
+            {
+                id: "handball-4",
+                index: 4,
+                kind: "HANDBALL_REVIEW",
+                title: "핸드볼 검토 후보",
+                summary:
+                    "공과 팔의 근접 및 궤적 변화가 감지된 검토 후보 구간입니다. 자동 반칙 확정이 아니므로 고의성과 팔 위치를 직접 확인하세요",
+                startMs: 40000,
+                endMs: 43000,
+                recommendedTopics: ["FOUL_JUDGMENT", "VAR_INTERVENTION"],
+                evidence: [{ evidenceId: "handball-clip", kind: "CLIP" }]
+            }
+        ];
+        const reviewAssist: ReviewAssistView = {
+            editionNotice: DUAL_EDITION_NOTICE,
+            matchedMatchKey: null,
+            ruleGuides: reviewRuleGuides(),
+            reviewScenes,
+            precedents: officialPrecedents()
+        };
+        render(<SceneView analysis={base} assist={reviewAssist} />);
+
+        // 검토 후보 탭 전환 확인
+        fireEvent.click(screen.getByRole("tab", { name: "경합·문제 후보 (4 · 미확정)" }));
+        const expectedBadges = [
+            "잡기 검토 후보",
+            "밀기 검토 후보",
+            "태클 검토 후보",
+            "핸드볼 검토 후보"
+        ] as const;
+        expectedBadges.forEach((badgeLabel, step) => {
+            if (step > 0) {
+                fireEvent.click(screen.getByRole("button", { name: "다음 장면" }));
+            }
+            const card = screen.getByRole("region", { name: "미확정 검토 후보" });
+            // 유형별 검토 후보 배지와 반칙 확정 아님 명시 확인
+            expect(within(card).getByText(badgeLabel)).toBeInTheDocument();
+            expect(within(card).getByText("반칙 확정 아님")).toBeInTheDocument();
+            // 완료 반칙 결론 문구 미노출 확인
+            expect(card).not.toHaveTextContent(
+                /잡기 반칙 성립|밀기 반칙 성립|태클 반칙 성립|핸드볼 반칙 성립/
+            );
+        });
+
+        // 쉬운 규정 기준 바로가기 클릭 시 태클과 핸드볼 기준 표시 확인
+        fireEvent.click(screen.getByRole("button", { name: "반칙 여부 기준 보기 →" }));
+        expect(screen.getByRole("tab", { name: "쉬운 규정 기준" })).toHaveAttribute(
+            "aria-selected",
+            "true"
+        );
+        expect(screen.getByText(/태클 시 공 먼저 터치/)).toBeInTheDocument();
+        expect(screen.getByText(/핸드볼 \(겨드랑이 아래 팔·손\)/)).toBeInTheDocument();
     });
 });

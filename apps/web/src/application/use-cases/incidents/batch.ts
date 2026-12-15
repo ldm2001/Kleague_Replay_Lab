@@ -4,6 +4,8 @@ import type { CompletionStorage } from "../../ports/storage/upload";
 import type { IncidentArchive } from "./archive";
 import { incidentDigest } from "@replay/rule-engine";
 import type { IncidentMatch, PrivateIncidentBatch, PrivateIncidentRow } from "@replay/shared-types";
+import { agentCalibration } from "../agent/calibration";
+import { annotatedObservations } from "../agent/detect";
 import { incidentRecord } from "./record";
 import { incidentReasons } from "./admission";
 
@@ -26,7 +28,12 @@ export async function incidentBatch(
 ): Promise<PrivateIncidentBatch> {
     const verified = new Set<number>();
     const rows: PrivateIncidentRow[] = [];
-    for (const observation of archive.observations) {
+    // 다중 표본 후보 궤적이 있을 때만 자동 잡기 가설 보강 적용
+    const observations =
+        archive.observations.length > 1
+            ? annotatedObservations(archive.observations, agentCalibration)
+            : archive.observations;
+    for (const observation of observations) {
         for (const reference of observation.evidence) {
             const entry = payload.evidence?.[reference.evidenceIndex];
             if (

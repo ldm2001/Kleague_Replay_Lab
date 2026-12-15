@@ -24,6 +24,8 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request
 # 예외 기대와 반복 사례 검증 도구 읽음
 import pytest
+# 공용 전송 응답 대역 읽음
+from fixtures.transfer import StubResponse
 # 시험에 필요한 인식 구현과 자료 계약 읽음
 from replay_perception import transport
 
@@ -80,52 +82,20 @@ def _entry(payload: bytes) -> dict[str, object]:
         "url": "https://huggingface.co/approved/model/resolve/revision/weights.bin",
     }
 
-
-# 실제 외부 실행을 대신할 시험 객체 정의
-class StubResponse:
-
-    # 초기 상태와 입력 계약 구성
-    def __init__(
-        self,
-        status: int,
-        *,
-        payload: bytes = b"",
-        location: str | None = None,
-    ):
-        # 처리 상태 준비
-        self.status = status
-        # 전송 응답 헤더의 시험 항목 구성
-        self.headers: dict[str, str] = {"Content-Length": str(len(payload))}
-        # 리디렉션 대상 주소의 비교 결과별 분기
-        if location is not None:
-            # 리디렉션 대상 주소 준비
-            self.headers["Location"] = location
-        # 메모리에서 읽고 쓸 바이트 저장소 읽음
-        self._payload = io.BytesIO(payload)
-        # 응답 본문 읽기 호출 수의 0 설정
-        self.read_calls = 0
-        # 자원 종료 여부의 거짓 설정
-        self.closed = False
-
-    # 자료 읽음
-    def read(self, amount: int = -1) -> bytes:
-        # 응답 본문 읽기 호출 수 갱신
-        self.read_calls += 1
-        # 요청한 분량의 바이트 자료 반환
-        return self._payload.read(amount)
-
-    # 가용 자료 읽음
-    def read1(self, amount: int = -1) -> bytes:
-        # 응답 본문 읽기 호출 수 갱신
-        self.read_calls += 1
-        # 요청한 분량의 바이트 자료 반환
-        return self._payload.read(amount)
-
-    # 자원 닫기
-    def close(self) -> None:
-        # 자원 종료 여부의 참 설정
-        self.closed = True
-
+# 상태 코드와 크기 헤더를 갖춘 전송 응답 대역 생성
+def _response(
+    status: int,
+    *,
+    payload: bytes = b"",
+    location: str | None = None,
+) -> StubResponse:
+    # 공용 전송 응답 대역에 상태와 크기 헤더 설정 후 반환
+    return StubResponse(
+        payload,
+        status=status,
+        content_length=len(payload),
+        location=location,
+    )
 
 # 실제 외부 실행을 대신할 시험 객체 정의
 class StubOpener:
@@ -148,11 +118,11 @@ class StubOpener:
 def _chain(count: int, payload: bytes) -> tuple[list[StubResponse], StubResponse]:
     # 이동 응답 사슬 생성
     redirects = [
-        StubResponse(302, location=f"https://cdn{number}.example.invalid/weights.bin")
+        _response(302, location=f"https://cdn{number}.example.invalid/weights.bin")
         for number in range(count)
     ]
     # 최종 성공 응답 생성
-    final = StubResponse(200, payload=payload)
+    final = _response(200, payload=payload)
     # 이동 응답 사슬과 최종 응답 반환
     return redirects, final
 
@@ -175,7 +145,7 @@ def test_http_redirect(
     monkeypatch,
 ):
     # 다운로드 본문과 헤더를 가진 모의 응답 생성
-    redirect = StubResponse(
+    redirect = _response(
         302,
         # 전송 본문의 호출 조건 지정
         payload=b"body that must never be drained",
@@ -205,14 +175,14 @@ def test_https_redirect(
     # 전송 본문 준비
     payload = b"weights"
     # 다운로드 본문과 헤더를 가진 모의 응답 생성
-    redirect = StubResponse(
+    redirect = _response(
         302,
         # 전송 본문의 호출 조건 지정
         payload=b"redirect body that must never be drained",
         location="https://cdn-lfs.huggingface.co/approved/weights.bin",
     )
     # 다운로드 본문과 헤더를 가진 모의 응답 생성
-    final = StubResponse(200, payload=payload)
+    final = _response(200, payload=payload)
     # 정해진 응답을 차례대로 반환할 모의 연결 생성
     opener = StubOpener(redirect, final)
     # 보안 콘텐츠 배포 리디렉션 허용과 소진 없는 응답 닫기 의존성의 시험 대역 주입
@@ -386,7 +356,7 @@ def test_unsafe_redirect(
     target,
 ):
     # 안전하지 않은 위치로 이동시키는 응답 생성
-    redirect = StubResponse(
+    redirect = _response(
         307,
         # 전송 본문의 호출 조건 지정
         payload=b"body that must never be drained",
@@ -453,9 +423,9 @@ def test_redirect_codes(monkeypatch, status):
     # 전송 본문 준비
     payload = b"weights"
     # 보안 대상으로 이동시키는 응답 생성
-    redirect = StubResponse(status, location="https://cdn.example.invalid/weights.bin")
+    redirect = _response(status, location="https://cdn.example.invalid/weights.bin")
     # 최종 성공 응답 생성
-    final = StubResponse(200, payload=payload)
+    final = _response(200, payload=payload)
     # 두 응답을 차례대로 반환하는 모의 연결 주입
     opener = _opener(monkeypatch, redirect, final)
     # 메모리에서 읽고 쓸 바이트 저장소 읽음
@@ -483,7 +453,7 @@ def test_status_error(
     status,
 ):
     # 크기와 해시가 맞는 본문을 가진 응답 생성
-    response = StubResponse(status, payload=b"weights")
+    response = _response(status, payload=b"weights")
     # 응답 하나를 반환하는 모의 연결 주입
     _opener(monkeypatch, response)
     # 메모리에서 읽고 쓸 바이트 저장소 읽음
@@ -584,9 +554,9 @@ def test_relative_redirect(
     # 전송 본문 준비
     payload = b"weights"
     # 상대 위치로 이동시키는 응답 생성
-    redirect = StubResponse(302, location=location)
+    redirect = _response(302, location=location)
     # 최종 성공 응답 생성
-    final = StubResponse(200, payload=payload)
+    final = _response(200, payload=payload)
     # 두 응답을 차례대로 반환하는 모의 연결 주입
     opener = _opener(monkeypatch, redirect, final)
 
@@ -600,7 +570,7 @@ def test_relative_redirect(
 @pytest.mark.parametrize("location", [None, ""])
 def test_blank_redirect(monkeypatch, location):
     # 이동 위치가 없거나 비어 있는 응답 생성
-    redirect = StubResponse(302, payload=b"body", location=location)
+    redirect = _response(302, payload=b"body", location=location)
     # 이동 응답 하나를 반환하는 모의 연결 주입
     opener = _opener(monkeypatch, redirect)
 
@@ -624,7 +594,7 @@ def test_stream_prefix(
     prefix,
 ):
     # 비보안 위치로 이동시키는 응답을 반환하는 모의 연결 주입
-    _opener(monkeypatch, StubResponse(302, location="http://example.invalid/weights.bin"))
+    _opener(monkeypatch, _response(302, location="http://example.invalid/weights.bin"))
 
     # 모델 계약 오류 발생 기대
     with pytest.raises(HTTPError) as caught:
@@ -704,7 +674,7 @@ def test_chunk_stream(monkeypatch):
     # 전송 본문 준비
     payload = b"0123456789"
     # 본문을 가진 모의 응답 생성
-    response = StubResponse(200, payload=payload)
+    response = _response(200, payload=payload)
     # 메모리에서 읽고 쓸 바이트 저장소 읽음
     output = io.BytesIO()
 
@@ -721,7 +691,7 @@ def test_unsized_body():
     # 전송 본문 준비
     payload = b"weights"
     # 본문을 가진 모의 응답 생성
-    response = StubResponse(200, payload=payload)
+    response = _response(200, payload=payload)
     # 서버가 크기를 선언하지 않은 상황 재현
     del response.headers["Content-Length"]
     # 메모리에서 읽고 쓸 바이트 저장소 읽음
@@ -736,7 +706,7 @@ def test_unsized_body():
 # 선언 크기 불일치의 읽기 전 거부 확인
 def test_header_size():
     # 기대보다 큰 본문을 선언하는 응답 생성
-    response = StubResponse(200, payload=b"weights!")
+    response = _response(200, payload=b"weights!")
     # 메모리에서 읽고 쓸 바이트 저장소 읽음
     output = io.BytesIO()
 
@@ -755,7 +725,7 @@ def test_header_size():
 # 정수가 아닌 선언 크기의 거부 확인
 def test_bad_length():
     # 본문을 가진 모의 응답 생성
-    response = StubResponse(200, payload=b"weights")
+    response = _response(200, payload=b"weights")
     # 정수로 읽을 수 없는 크기 선언 재현
     response.headers["Content-Length"] = "seven"
 
@@ -778,7 +748,7 @@ def test_size_cap(
     # 읽기 묶음 크기를 기대 크기보다 작게 조정
     monkeypatch.setattr(transport, "CHUNK_SIZE", 4)
     # 기대 크기를 넘는 본문을 가진 모의 응답 생성
-    response = StubResponse(200, payload=b"weights-and-more")
+    response = _response(200, payload=b"weights-and-more")
     # 서버가 크기를 선언하지 않은 상황 재현
     del response.headers["Content-Length"]
     # 메모리에서 읽고 쓸 바이트 저장소 읽음
@@ -799,7 +769,7 @@ def test_size_cap(
 # 선언과 달리 짧게 끝난 본문의 거부 확인
 def test_short_body():
     # 본문이 한 바이트 모자란 모의 응답 생성
-    response = StubResponse(200, payload=b"weight")
+    response = _response(200, payload=b"weight")
     # 기대 크기를 선언했지만 본문이 중간에 끊긴 상황 재현
     response.headers["Content-Length"] = "7"
 
@@ -815,7 +785,7 @@ def test_short_body():
 @pytest.mark.parametrize("model_key, prefix", PREFIXES)
 def test_digest_mismatch(model_key, prefix):
     # 길이는 같고 내용이 다른 본문을 가진 모의 응답 생성
-    response = StubResponse(200, payload=b"weighTs")
+    response = _response(200, payload=b"weighTs")
 
     # 해시 불일치 오류 발생 기대
     with pytest.raises(ValueError) as caught:
@@ -1613,7 +1583,7 @@ def test_tls_opener(monkeypatch):
     # 주소 이동 상태 코드를 하나씩 확인
     for code in REDIRECTS:
         # 이동 위치를 가진 모의 응답 생성
-        response = StubResponse(code, location="https://cdn.example.invalid/weights.bin")
+        response = _response(code, location="https://cdn.example.invalid/weights.bin")
         # 열기 도구의 오류 처리 사슬에 응답 전달
         handled = opener.error(
             "http",
@@ -1629,7 +1599,7 @@ def test_tls_opener(monkeypatch):
         assert (response.read_calls, response.closed) == (0, False)
 
     # 주소 이동이 아닌 상태 코드의 모의 응답 생성
-    other = StubResponse(304)
+    other = _response(304)
     # 주소 이동이 아닌 상태 코드의 주소 오류 기대
     with pytest.raises(HTTPError) as caught:
         # 열기 도구의 오류 처리 사슬에 응답 전달

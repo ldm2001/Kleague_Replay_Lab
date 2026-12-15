@@ -20,6 +20,8 @@ import { pinnedModels } from "@replay/rule-engine";
 import { liveJob } from "../visibility";
 // 저장소 연결과 트랜잭션 질의 실행 및 시계 계약 가져옴
 import type { DatabaseHandle, Executor, WallClock } from "./connection";
+// 작업 임대 보유 판정과 거절 분류 가져옴
+import { mismatch, refusal, validLease } from "./lease";
 // 분석 결과 쓰기 문장과 쓰기 문맥 및 비공개 요약 용량 상한 가져옴
 import {
     automaticReview,
@@ -200,22 +202,16 @@ function preparation(command: JobResultCommand, payload: AnalysisPayload): Prepa
 }
 
 // 기준 시각에 현재 작업자의 분석 또는 보강 작업 임대가 유효한지 확인
-function validLease(
+function leasedTarget(
     target: Target,
     command: JobResultCommand,
-    lease: Buffer,
-    now: string
+    now: string | number
 ): target is LeasedTarget {
-    // 작업 종류와 판본 및 임대 소유자와 토큰과 기한의 일치 여부 반환
+    // 작업 종류와 분석 연결 및 공용 임대 보유 판정 결과 반환
     return (
         (target.job_type === "ANALYZE_VIDEO" || target.job_type === "ENRICH_PERCEPTION") &&
         target.analysis_id !== null &&
-        target.job_revision === command.jobRevision &&
-        target.lease_owner === command.workerId &&
-        target.lease_token_hash !== null &&
-        Buffer.compare(target.lease_token_hash, lease) === 0 &&
-        target.lease_until !== null &&
-        new Date(target.lease_until).getTime() > new Date(now).getTime()
+        validLease(target, command, now)
     );
 }
 
@@ -396,8 +392,8 @@ function validReview(
 
 // 검사 시각에 작업 임대와 분석 보존 기한 및 비공개 원본 보존 기한을 확인하고 실패 결과 반환
 function expiry(target: LeasedTarget, command: JobResultCommand, now: number): JobResult | null {
-    // 검사 시각의 작업 임대 만료 여부 확인
-    if (new Date(target.lease_until).getTime() <= now) return { kind: "STALE_LEASE" };
+    // 검사 시각의 작업 임대 유효 여부 재확인
+    if (!validLease(target, command, now)) return mismatch(target.status);
     // 검사 시각의 분석 보존 기한 만료 여부 확인
     if (!target.expires_at || new Date(target.expires_at).getTime() <= now) {
         // 만료된 원본을 사용하는 결과 저장 거부 반환
@@ -429,8 +425,6 @@ export async function analysis(
     const automatic = command.automaticReview;
     // 관측이나 자동 평가가 있어 잠금 이후 실제 시각으로 기한을 다시 확인하는 경로 여부
     const clocked = Boolean(observation || automatic);
-    // 작업 임대 권한 비교용 토큰 해시 변환
-    const lease = Buffer.from(command.leaseTokenHash);
     // 작업 원본과 평가를 잠금 안에서 다시 확인한 뒤 한 묶음으로 저장
     return client.db
         .transaction(async (transaction): Promise<JobResult> => {
@@ -449,14 +443,14 @@ export async function analysis(
         `);
             // 저장소 조회 목록에서 필요한 첫 번째 행 읽음
             const [target] = selected as unknown as Target[];
-            // 작업 대상이 없으면 결과 저장 중단
-            if (!target) return { kind: "NOT_FOUND" };
+            // 분석 결합 대상이 없으면 실제 작업 상태에 따른 거절 분류 반환
+            if (!target) return refusal(transaction, command.jobId);
             // 완료된 작업은 중복 결과 차단
-            if (target.status !== "PROCESSING") return { kind: "ALREADY_FINISHED" };
+            if (target.status !== "PROCESSING") return mismatch(target.status);
             // 새 관측 경로는 행 잠금 대기 이후의 실제 벽시계로 작업 임대와 보존 기한을 다시 확인
             const lockedNow = clocked ? wallClock().toISOString() : command.now;
             // 기준 시각에 임대 권한이 유효하지 않으면 결과 저장 차단
-            if (!validLease(target, command, lease, lockedNow)) return { kind: "STALE_LEASE" };
+            if (!leasedTarget(target, command, lockedNow)) return mismatch(target.status);
             // 잠금 이후 기준 시각에 작업 대상과 소유 세션이 보존 규칙 안에 있는지 조회
             const [state] = (await transaction.execute(sql`
             select ${liveJob(lockedNow)} as live from processing_jobs as job where job.id = ${target.id}

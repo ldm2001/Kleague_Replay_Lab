@@ -208,6 +208,78 @@ describe("job lease API", () => {
         expect(await response.json()).toEqual({ kind: "INVALID_RESULT", reason: "SOURCE" });
     });
 
+    it("transient storage result 503", async () => {
+        // 일시 저장소 장애 응답 의존성 모형 생성
+        const deps = {
+            ...dependencies(),
+            result: async () => ({ kind: "INVALID_RESULT", reason: "STORAGE" }) as const
+        };
+        // 작업 결과 제출 요청 실행
+        const response = await jobResult(
+            new Request("http://localhost/internal/jobs/job-1/result", {
+                method: "POST",
+                headers: {
+                    "content-type": "application/json",
+                    "x-worker-key": "worker-secret",
+                    "x-worker-protocol": WORKER_PROTOCOL
+                },
+                body: JSON.stringify({
+                    workerId: "video-worker-1",
+                    jobRevision: 2,
+                    leaseToken: "lease-token",
+                    payload: { kind: "VALIDATED", durationMs: 90_000, width: 1_920, height: 1_080 }
+                })
+            }),
+            { jobId: "11111111-1111-4111-8111-111111111111" },
+            deps
+        );
+
+        // 일시 저장소 검증 실패의 503 응답 상태 확인
+        expect(response.status).toBe(503);
+        // 일시 저장소 검증 실패 응답 본문 일치 확인
+        expect(await response.json()).toEqual({ kind: "INVALID_RESULT", reason: "STORAGE" });
+    });
+
+    it.each(["ARTIFACT", "REFERENCE", "CONTEXT", "VERIFICATION_UNAVAILABLE"] as const)(
+        "deterministic result 400 %s",
+        async (reason) => {
+            // 결정적 검증 실패 응답 의존성 모형 생성
+            const deps = {
+                ...dependencies(),
+                result: async () => ({ kind: "INVALID_RESULT", reason }) as const
+            };
+            // 작업 결과 제출 요청 실행
+            const response = await jobResult(
+                new Request("http://localhost/internal/jobs/job-1/result", {
+                    method: "POST",
+                    headers: {
+                        "content-type": "application/json",
+                        "x-worker-key": "worker-secret",
+                        "x-worker-protocol": WORKER_PROTOCOL
+                    },
+                    body: JSON.stringify({
+                        workerId: "video-worker-1",
+                        jobRevision: 2,
+                        leaseToken: "lease-token",
+                        payload: {
+                            kind: "VALIDATED",
+                            durationMs: 90_000,
+                            width: 1_920,
+                            height: 1_080
+                        }
+                    })
+                }),
+                { jobId: "11111111-1111-4111-8111-111111111111" },
+                deps
+            );
+
+            // 결정적 결과 거부의 400 응답 상태 유지 확인
+            expect(response.status).toBe(400);
+            // 결정적 결과 거부 응답 본문 일치 확인
+            expect(await response.json()).toEqual({ kind: "INVALID_RESULT", reason });
+        }
+    );
+
     it("scoped evidence upload grants", async () => {
         // 증거 권한 요청 구성
         const response = await jobEvidence(

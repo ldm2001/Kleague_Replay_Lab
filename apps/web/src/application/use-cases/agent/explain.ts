@@ -32,7 +32,13 @@ const LABELS: Readonly<Partial<Record<IncidentAssertion["state"], string>>> = {
 // 완료 성립 결론 값별 요약 문장 정의
 const VERDICTS = {
     HOLDING_OFFENCE: "잡기 반칙이 성립한다고 평가했습니다",
-    NO_HOLDING_OFFENCE: "잡기 반칙이 성립하지 않는다고 평가했습니다"
+    NO_HOLDING_OFFENCE: "잡기 반칙이 성립하지 않는다고 평가했습니다",
+    PUSHING_OFFENCE: "밀기 반칙이 성립한다고 평가했습니다",
+    NO_PUSHING_OFFENCE: "밀기 반칙이 성립하지 않는다고 평가했습니다",
+    TACKLE_OFFENCE: "태클 반칙이 성립한다고 평가했습니다",
+    NO_TACKLE_OFFENCE: "태클 반칙이 성립하지 않는다고 평가했습니다",
+    HANDBALL_OFFENCE: "핸드볼 반칙이 성립한다고 평가했습니다",
+    NO_HANDBALL_OFFENCE: "핸드볼 반칙이 성립하지 않는다고 평가했습니다"
 } as const;
 
 // 규정 인용 수집 순서의 질문 목록 정의

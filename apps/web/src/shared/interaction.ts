@@ -52,7 +52,10 @@ export interface InteractionObservationV1 {
     // 결과 종류
     kind: "INTERACTION_OBSERVATION";
     // 전송 자료의 구조 버전
-    schemaVersion: "interaction-observation-v1";
+    schemaVersion:
+        | "interaction-observation-v1"
+        | "interaction-observation-v2"
+        | "interaction-observation-v3";
     // 일반 후보 식별자
     candidateId: string;
     // 시각별 관측 식별자
@@ -70,7 +73,9 @@ export interface InteractionObservationV1 {
     // 행위 방향과 구분된 참여자 정렬 기준
     pairOrder: "LEXICAL_NOT_DIRECTIONAL";
     // 측정 좌표계와 카메라 보정 여부
-    coordinateSpace: "SOURCE_IMAGE_PIXELS_UNCOMPENSATED";
+    coordinateSpace:
+        | "SOURCE_IMAGE_PIXELS_UNCOMPENSATED"
+        | "SOURCE_IMAGE_PIXELS_WITH_CAMERA_COMPENSATION";
     // 해당 관측의 원본 프레임 정보
     frame: { timestampMs: number; width: number; height: number; [key: string]: unknown };
     // 화면 좌표에서 계산한 측정값
@@ -88,7 +93,10 @@ export interface InteractionObservationV1 {
     // 관측 또는 검사 방법
     method: {
         // 고유 식별자
-        id: "interaction-image-measurements-v1";
+        id:
+            | "interaction-image-measurements-v1"
+            | "interaction-image-measurements-v2"
+            | "interaction-image-measurements-v3";
         // 좌표 측정에 사용할 관절 점수의 최소값
         keypointScoreMinimum: number;
         // 같은 연속 관측으로 연결할 최대 시간 간격
@@ -123,8 +131,8 @@ export interface InteractionObservationV1 {
     recordLinks: readonly InteractionRecordLink[];
 }
 
-// 측정 종류별 허용 단위 구성
-const units: Record<string, Measurement["unit"]> = {
+// 판본 1 측정 종류별 허용 단위 구성
+const unitsV1: Record<string, Measurement["unit"]> = {
     // 두 인물 상자 중심 사이의 화면 거리 기록
     centerDistance: "px",
     // 두 인물 상자 사이의 화면 간격 기록
@@ -155,6 +163,117 @@ const units: Record<string, Measurement["unit"]> = {
     bLeftElbowAngle: "deg",
     // 둘째 참여자의 오른쪽 팔꿈치 각도 기록
     bRightElbowAngle: "deg"
+};
+// 판본 2 측정 종류별 허용 단위 구성
+const unitsV2: Record<string, Measurement["unit"]> = {
+    ...unitsV1,
+    // 첫 참여자의 카메라 보정 화면 이동량 기록
+    participantACompensatedDisplacement: "px",
+    // 첫 참여자의 카메라 보정 화면 속도 기록
+    participantACompensatedSpeed: "px_per_s",
+    // 둘째 참여자의 카메라 보정 화면 이동량 기록
+    participantBCompensatedDisplacement: "px",
+    // 둘째 참여자의 카메라 보정 화면 속도 기록
+    participantBCompensatedSpeed: "px_per_s"
+};
+// 판본 3 측정 종류별 허용 단위 구성
+const unitsV3: Record<string, Measurement["unit"]> = {
+    ...unitsV2,
+    // 첫 참여자 검출 상자 높이 기록
+    aBoxHeight: "px",
+    // 둘째 참여자 검출 상자 높이 기록
+    bBoxHeight: "px",
+    // 첫 참여자 왼팔 신전 거리 기록
+    aLeftArmReach: "px",
+    // 첫 참여자 오른팔 신전 거리 기록
+    aRightArmReach: "px",
+    // 둘째 참여자 왼팔 신전 거리 기록
+    bLeftArmReach: "px",
+    // 둘째 참여자 오른팔 신전 거리 기록
+    bRightArmReach: "px",
+    // 첫 참여자 몸통 수직 기울기 각도 기록
+    aTorsoTiltAngle: "deg",
+    // 둘째 참여자 몸통 수직 기울기 각도 기록
+    bTorsoTiltAngle: "deg",
+    // 첫 참여자의 둘째 방향 카메라 보정 속도 투영 기록
+    aCompensatedRadialSpeedTowardB: "px_per_s",
+    // 둘째 참여자의 첫째 방향 카메라 보정 속도 투영 기록
+    bCompensatedRadialSpeedTowardA: "px_per_s",
+    // 첫 참여자 왼손목의 둘째 방향 카메라 보정 속도 투영 기록
+    aLeftWristRadialSpeedTowardB: "px_per_s",
+    // 첫 참여자 오른손목의 둘째 방향 카메라 보정 속도 투영 기록
+    aRightWristRadialSpeedTowardB: "px_per_s",
+    // 둘째 참여자 왼손목의 첫째 방향 카메라 보정 속도 투영 기록
+    bLeftWristRadialSpeedTowardA: "px_per_s",
+    // 둘째 참여자 오른손목의 첫째 방향 카메라 보정 속도 투영 기록
+    bRightWristRadialSpeedTowardA: "px_per_s",
+    // 첫 참여자 하체와 둘째 하체 최소 거리 기록
+    aLowerLimbToBGap: "px",
+    // 둘째 참여자 하체와 첫째 하체 최소 거리 기록
+    bLowerLimbToAGap: "px",
+    // 첫 참여자 왼쪽 무릎 각도 기록
+    aLeftKneeAngle: "deg",
+    // 첫 참여자 오른쪽 무릎 각도 기록
+    aRightKneeAngle: "deg",
+    // 둘째 참여자 왼쪽 무릎 각도 기록
+    bLeftKneeAngle: "deg",
+    // 둘째 참여자 오른쪽 무릎 각도 기록
+    bRightKneeAngle: "deg",
+    // 첫 참여자 높은 발목 상승 높이 기록
+    aMaxAnkleHeight: "px",
+    // 둘째 참여자 높은 발목 상승 높이 기록
+    bMaxAnkleHeight: "px",
+    // 첫 참여자 발목과 공 중심 최소 거리 기록
+    aFootToBallDistance: "px",
+    // 둘째 참여자 발목과 공 중심 최소 거리 기록
+    bFootToBallDistance: "px",
+    // 공의 카메라 보정 화면 속력 기록
+    ballSpeed: "px_per_s",
+    // 공의 카메라 보정 이동 방향 꺾임 각도 기록
+    ballDirectionChange: "deg",
+    // 첫 참여자 발목의 공 방향 접근 속도 기록
+    aFootApproachSpeedToBall: "px_per_s",
+    // 둘째 참여자 발목의 공 방향 접근 속도 기록
+    bFootApproachSpeedToBall: "px_per_s"
+};
+// 음수 값을 허용하는 부호 있는 측정 이름 집합 정의
+const SIGNED_MEASUREMENTS: ReadonlySet<string> = new Set([
+    "centerDistanceChange",
+    "aCompensatedRadialSpeedTowardB",
+    "bCompensatedRadialSpeedTowardA",
+    "aLeftWristRadialSpeedTowardB",
+    "aRightWristRadialSpeedTowardB",
+    "bLeftWristRadialSpeedTowardA",
+    "bRightWristRadialSpeedTowardA",
+    "aFootApproachSpeedToBall",
+    "bFootApproachSpeedToBall"
+]);
+// 판본별 좌표계·방법·측정 단위 계약의 자료 구조 정의
+type SchemaSpec = Readonly<{
+    // 측정 좌표계와 카메라 보정 여부
+    coordinateSpace: InteractionObservationV1["coordinateSpace"];
+    // 관측 방법 고유 식별자
+    methodId: InteractionObservationV1["method"]["id"];
+    // 판본별 허용 측정 단위표
+    units: Readonly<Record<string, Measurement["unit"]>>;
+}>;
+// 지원하는 관측 판본별 엄격한 계약 표 정의
+const schemas: Readonly<Record<string, SchemaSpec>> = {
+    "interaction-observation-v1": {
+        coordinateSpace: "SOURCE_IMAGE_PIXELS_UNCOMPENSATED",
+        methodId: "interaction-image-measurements-v1",
+        units: unitsV1
+    },
+    "interaction-observation-v2": {
+        coordinateSpace: "SOURCE_IMAGE_PIXELS_WITH_CAMERA_COMPENSATION",
+        methodId: "interaction-image-measurements-v2",
+        units: unitsV2
+    },
+    "interaction-observation-v3": {
+        coordinateSpace: "SOURCE_IMAGE_PIXELS_WITH_CAMERA_COMPENSATION",
+        methodId: "interaction-image-measurements-v3",
+        units: unitsV3
+    }
 };
 // 검사 전 임의 객체의 자료 구조 정의
 type Data = Record<string, unknown>;
@@ -319,10 +438,15 @@ export function interactionData(value: unknown): value is InteractionObservation
         }
         // 검사 대상 값 참조
         const v = value;
-        // 결과 종류 및 전송 자료의 구조 버전의 조건에 따라 처리 분기
+        // 지원하는 판본 계약 조회
+        const spec =
+            typeof v.schemaVersion === "string" && Object.hasOwn(schemas, v.schemaVersion)
+                ? schemas[v.schemaVersion]
+                : undefined;
+        // 결과 종류 및 전송 자료의 구조 버전과 판본별 계약 일치 확인
         if (
+            !spec ||
             v.kind !== "INTERACTION_OBSERVATION" ||
-            v.schemaVersion !== "interaction-observation-v1" ||
             !text(v.candidateId) ||
             !/^candidate-[a-f0-9]{64}$/.test(v.candidateId) ||
             !text(v.observationId) ||
@@ -337,13 +461,13 @@ export function interactionData(value: unknown): value is InteractionObservation
             v.participantA.segmentId !== v.participantB.segmentId ||
             v.participantA.continuityId !== v.participantB.continuityId ||
             v.pairOrder !== "LEXICAL_NOT_DIRECTIONAL" ||
-            v.coordinateSpace !== "SOURCE_IMAGE_PIXELS_UNCOMPENSATED" ||
+            v.coordinateSpace !== spec.coordinateSpace ||
             !frameData(v.frame, v.endMs) ||
             !hypothesis(v.actionType, Object.keys(INCIDENT_OBSERVATION_KEYS), v.observationId) ||
             !hypothesis(v.direction, ["A_TO_B", "B_TO_A"], v.observationId) ||
             ![v.teamRelation, v.contact, v.movementImpeded].every(unknownClaim) ||
             !keys(v.method, ["id", "keypointScoreMinimum", "maxGapMs"]) ||
-            v.method.id !== "interaction-image-measurements-v1" ||
+            v.method.id !== spec.methodId ||
             v.method.keypointScoreMinimum !== 0.3 ||
             v.method.maxGapMs !== 250 ||
             !texts(v.upstreamInteractionIds) ||
@@ -353,7 +477,7 @@ export function interactionData(value: unknown): value is InteractionObservation
             !sha(v.upstream.rowSha256) ||
             !time(v.upstream.lineNumber) ||
             v.upstream.lineNumber === 0 ||
-            !keys(v.measurements, Object.keys(units)) ||
+            !keys(v.measurements, Object.keys(spec.units)) ||
             !list(v.evidence) ||
             !texts(v.evidenceReasons) ||
             !list(v.recordLinks)
@@ -366,7 +490,7 @@ export function interactionData(value: unknown): value is InteractionObservation
             // 경기 정보 및 측정값의 단위의 조건에 따라 처리 분기
             if (
                 !keys(m, ["state", "value", "unit", "startMs", "endMs", "reasons"]) ||
-                m.unit !== units[name] ||
+                m.unit !== spec.units[name] ||
                 !texts(m.reasons) ||
                 !time(m.startMs) ||
                 !time(m.endMs) ||
@@ -386,7 +510,7 @@ export function interactionData(value: unknown): value is InteractionObservation
                 typeof m.value !== "number" ||
                 !Number.isFinite(m.value) ||
                 m.reasons.length ||
-                (name !== "centerDistanceChange" && m.value < 0) ||
+                (!SIGNED_MEASUREMENTS.has(name) && m.value < 0) ||
                 (m.unit === "deg" && m.value > 180)
             ) {
                 // 필수 조건 불충족 결과 반환

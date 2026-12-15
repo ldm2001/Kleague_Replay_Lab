@@ -1,7 +1,5 @@
 # 원본과 가중치의 해시 계산 도구 읽음
 import hashlib
-# 메모리 바이트 입출력 도구 읽음
-import io
 # 기록 직렬화와 읽기 도구 읽음
 import json
 # 보안 다운로드 연결 도구 읽음
@@ -10,10 +8,10 @@ import ssl
 from copy import deepcopy
 # 시험 파일 경로 도구 읽음
 from pathlib import Path
-# 다운로드 요청과 전송 오류 도구 읽음
-from urllib.request import Request
 # 예외 기대와 반복 사례 검증 도구 읽음
 import pytest
+# 공용 전송 응답 대역과 제어 전송 도우미 읽음
+from fixtures.transfer import StubResponse, transfer
 # 승인 관측 모델 명세와 캐시 명령과 가중치 모듈 읽음
 from replay_perception import catalog, observercache, weights
 
@@ -23,146 +21,23 @@ ROLE_REVISION = "5e83fafa8d564243001ce8e063612a618a138fbe"
 # 자세 모델 고정 판본 준비
 POSE_REVISION = "0c30b6534bb621af0162b481176742577264e36e"
 
+# 관측 모델 명세 항목 조회
+def _model_entry(model_key: str, filename: str) -> dict[str, object]:
+    # 승인 모델에 고정된 자산 명세 읽음
+    model = weights.manifestModel(model_key)
+    # 파일 이름과 일치하는 명세 항목 반환
+    return next(item for item in model["files"] if item["name"] == filename)
 
-# 실제 외부 실행을 대신할 시험 객체 정의
-class StubResponse:
-
-    # 초기 상태와 입력 계약 구성
-    def __init__(self, payload: bytes, *, content_length: object = None):
-        # 메모리에서 읽고 쓸 바이트 저장소 읽음
-        self._stream = io.BytesIO(payload)
-        # 전송 응답 헤더의 빈 누적 공간 생성
-        self.headers = {}
-        # 선언한 전송 바이트 수의 비교 결과별 분기
-        if content_length is not None:
-            # 문자열로 변환한 값 생성
-            self.headers["Content-Length"] = str(content_length)
-
-    # 처리 자원 준비
-    def __enter__(self):
-        # 상태를 기록한 현재 모의 객체 반환
-        return self
-
-    # 처리 자원 정리
-    def __exit__(self, *_args):
-        # 처리 자원 정리 결과 반환
-        return False
-
-    # 자료 읽음
-    def read(self, amount: int) -> bytes:
-        # 요청한 분량의 바이트 자료 반환
-        return self._stream.read(amount)
-
-    # 가용 자료 읽음
-    def read1(self, amount: int) -> bytes:
-        # 요청한 분량의 바이트 자료 반환
-        return self.read(amount)
-
-# 제한된 자식을 제어된 전송으로 대체
+# 제한된 자식을 실제 전송 검증을 거치는 제어된 전송으로 대체
 @pytest.fixture(autouse=True)
 def _transport_stub(monkeypatch):
-    # 제한된 자식을 제어된 전송으로 대체 의존성의 시험 대역 주입
+    # 제어된 전송 주입 지점 초기화
     monkeypatch.setattr(weights, "_urlopen", None, raising=False)
-
-    # 제어된 전송 실행
-    def stream_stub(model_key, filename, descriptor, timeout_seconds):
-        # 승인 모델에 고정된 자산 명세 읽음
-        model = weights.manifestModel(model_key)
-        # 조건에 맞는 다음 항목 생성
-        entry = next(item for item in model["files"] if item["name"] == filename)
-        # 제어된 전송 입력의 비교 결과별 분기
-        if weights._urlopen is None:
-            # 제어된 전송의 예외 상황 재현
-            raise AssertionError("test must provide controlled transport")
-        # 암호화 통신 설정 준비
-        context = ssl.create_default_context()
-        # 자산 다운로드 요청 준비
-        request = Request(
-            entry["url"],
-            # 전송 응답 헤더의 호출 조건 지정
-            headers={"User-Agent": "Replay-Lab-Perception/0.1"},
-            # 관측 방법의 호출 조건 지정
-            method="GET",
-        )
-        # 제어된 전송의 실패 가능 구간 처리
-        try:
-            # 제어된 전송 처리 자원의 사용 구간 시작
-            with weights._urlopen(
-                request,
-                # 제한 시간의 호출 조건 지정
-                timeout=min(30, timeout_seconds),
-                # 암호화 통신 설정의 호출 조건 지정
-                context=context,
-            ) as response:
-                # 선택한 항목의 값 생성
-                declared_size = response.headers.get("Content-Length")
-                # 응답에서 선언한 파일 크기의 비교 결과별 분기
-                if declared_size is not None:
-                    # 제어된 전송의 실패 가능 구간 처리
-                    try:
-                        # 정수로 변환한 값 생성
-                        parsed_size = int(declared_size)
-                    except (TypeError, ValueError) as exc:
-                        # 제어된 전송의 예외 상황 재현
-                        raise ValueError(
-                            f"OBSERVER_MODEL_SIZE_MISMATCH: {filename}"
-                        ) from exc
-                    # 정수로 읽은 파일 크기의 비교 결과별 분기
-                    if parsed_size != entry["size"]:
-                        # 제어된 전송의 예외 상황 재현
-                        raise ValueError(
-                            f"OBSERVER_MODEL_SIZE_MISMATCH: {filename}"
-                        )
-
-                # 원본 무결성을 비교할 해시 누적기 생성
-                digest = hashlib.sha256()
-                # 실제로 수신한 바이트 수의 0 설정
-                received = 0
-                # 선택한 객체 속성 생성
-                read_available = getattr(response, "read1", response.read)
-                # 종료 조건까지 제어된 전송 반복
-                while True:
-                    # 응답 조각 읽기 함수 생성
-                    chunk = read_available(1024 * 1024)
-                    # 읽은 바이트 조각의 조건에 따른 분기
-                    if not chunk:
-                        # 더 읽을 자료가 없는 반복 종료
-                        break
-                    # 실제로 수신한 바이트 수 갱신
-                    received += len(chunk)
-                    # 실제로 수신한 바이트 수의 비교 결과별 분기
-                    if received > entry["size"]:
-                        # 제어된 전송의 예외 상황 재현
-                        raise ValueError(
-                            f"OBSERVER_MODEL_SIZE_MISMATCH: {filename}"
-                        )
-                    # 파일 해시 누적기에 현재 입력 반영
-                    digest.update(chunk)
-                    # 제어된 전송 대상 동작 실행
-                    weights.os.write(descriptor, chunk)
-                # 실제로 수신한 바이트 수의 비교 결과별 분기
-                if received != entry["size"]:
-                    # 제어된 전송의 예외 상황 재현
-                    raise ValueError(
-                        f"OBSERVER_MODEL_SIZE_MISMATCH: {filename}"
-                    )
-                # 파일 무결성 비교용 해시 문자열의 비교 결과별 분기
-                if digest.hexdigest() != entry["sha256"]:
-                    # 제어된 전송의 예외 상황 재현
-                    raise ValueError(
-                        f"OBSERVER_MODEL_HASH_MISMATCH: {filename}"
-                    )
-        except TimeoutError as exc:
-            # 제어된 전송의 예외 상황 재현
-            raise TimeoutError(
-                f"OBSERVER_MODEL_DOWNLOAD_TIMEOUT: {filename}"
-            ) from exc
-
-    # 제한된 자식을 제어된 전송으로 대체 의존성의 시험 대역 주입
+    # 제한된 자식을 공용 제어 전송 대역으로 대체
     monkeypatch.setattr(
         weights,
-        'boundedStream',
-        stream_stub,
+        "boundedStream",
+        transfer(monkeypatch, weights, _model_entry, tls=True),
     )
 
 # 승인된 두 관측 모델만 고정한 명세 확인

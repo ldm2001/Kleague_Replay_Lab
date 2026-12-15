@@ -34,6 +34,42 @@ print(json.dumps(row))
         )
     );
 
+// 카메라 보정 판본 2 검증용 입력 모형 구성
+const fixtureV2 = (camera: Record<string, unknown> = {
+    state: "MEASURED",
+    fromTimestampMs: 0,
+    affine: [1.0, 0.0, 20.0, 0.0, 1.0, 0.0]
+}) =>
+    JSON.parse(
+        execFileSync(
+            python(),
+            [
+                "-c",
+                `
+import json, sys
+from fixtures.interaction import frame
+from replay_video.domain.interactions import InteractionObservations
+engine = InteractionObservations('a'*64, compensated=True)
+engine.update(frame(0), 's1')
+second = frame(100, shift=20)
+second['camera'] = json.loads(sys.argv[1])
+row = engine.update(second, 's1')[0]
+row['upstream'] = {'artifactSha256':'b'*64,'lineNumber':3,'rowSha256':'c'*64}
+print(json.dumps(row))
+`,
+                JSON.stringify(camera)
+            ],
+            {
+                env: {
+                    ...process.env,
+                    PYTHONPATH: ["apps/video-worker/src", "apps/video-worker/tests"]
+                        .map((path) => resolve(path)).join(delimiter)
+                },
+                encoding: "utf8"
+            }
+        )
+    );
+
 // 가설 형식 확인
 const hypothesis = (value: string) => ({
     state: "HYPOTHESIS",
@@ -150,5 +186,86 @@ describe("private interaction observations", () => {
         record.sourceSha256 = "d".repeat(64);
         // 사건 결과의 빈 값 확인
         expect(incidentLineage(row, record, "action-1")).toBeNull();
+    });
+    it("Python v2 camera-compensated output contract", () => {
+        // 순수 패닝 보정이 담긴 판본 2 관측 준비
+        const row = fixtureV2();
+        // 판본 2 계약 통과와 보정 속도 수렴 확인
+        expect(interactionData(row)).toBe(true);
+        expect(row.schemaVersion).toBe("interaction-observation-v2");
+        expect(row.coordinateSpace).toBe("SOURCE_IMAGE_PIXELS_WITH_CAMERA_COMPENSATION");
+        expect(row.method.id).toBe("interaction-image-measurements-v2");
+        expect(row.measurements.participantASpeed.value).toBe(200);
+        expect(row.measurements.participantACompensatedSpeed.state).toBe("MEASURED");
+        expect(row.measurements.participantACompensatedSpeed.value).toBe(0);
+    });
+    it("Python v2 unknown camera compensation contract", () => {
+        // 잔디 부족으로 카메라 보정이 불가한 판본 2 관측 준비
+        const row = fixtureV2({ state: "UNKNOWN", reason: "LOW_GRASS_COVERAGE" });
+        // 미확인 보정 측정의 계약 통과와 사유 보존 확인
+        expect(interactionData(row)).toBe(true);
+        expect(row.measurements.participantACompensatedSpeed.state).toBe("UNKNOWN");
+        expect(row.measurements.participantACompensatedSpeed.value).toBeNull();
+        expect(row.measurements.participantACompensatedSpeed.reasons).toEqual(["LOW_GRASS_COVERAGE"]);
+    });
+    it.each([
+        "v2_with_v1_space",
+        "v2_with_v1_method",
+        "v2_with_v1_measurements",
+        "v2_wrong_compensated_unit",
+        "v2_negative_compensated",
+        "v1_with_v2_space",
+        "v1_with_v2_method",
+        "v1_with_v2_measurements",
+        "v1_schema_only",
+        "proto_schema"
+    ])("cross-version mismatch %s", (kind) => {
+        // 판본별 정상 관측 준비
+        const v1 = fixture();
+        const v2 = fixtureV2();
+        const row = kind.startsWith("v2_") ? v2 : v1;
+        // 혼합 판본 변조 적용
+        if (kind === "v2_with_v1_space") {
+            row.coordinateSpace = "SOURCE_IMAGE_PIXELS_UNCOMPENSATED";
+        }
+        if (kind === "v2_with_v1_method") {
+            row.method.id = "interaction-image-measurements-v1";
+        }
+        if (kind === "v2_with_v1_measurements") {
+            delete row.measurements.participantACompensatedDisplacement;
+            delete row.measurements.participantACompensatedSpeed;
+            delete row.measurements.participantBCompensatedDisplacement;
+            delete row.measurements.participantBCompensatedSpeed;
+        }
+        if (kind === "v2_wrong_compensated_unit") {
+            row.measurements.participantACompensatedSpeed.unit = "px";
+        }
+        if (kind === "v2_negative_compensated") {
+            row.measurements.participantACompensatedDisplacement.value = -1;
+        }
+        if (kind === "v1_with_v2_space") {
+            row.coordinateSpace = "SOURCE_IMAGE_PIXELS_WITH_CAMERA_COMPENSATION";
+        }
+        if (kind === "v1_with_v2_method") {
+            row.method.id = "interaction-image-measurements-v2";
+        }
+        if (kind === "v1_with_v2_measurements") {
+            row.measurements.participantACompensatedDisplacement =
+                v2.measurements.participantACompensatedDisplacement;
+            row.measurements.participantACompensatedSpeed =
+                v2.measurements.participantACompensatedSpeed;
+            row.measurements.participantBCompensatedDisplacement =
+                v2.measurements.participantBCompensatedDisplacement;
+            row.measurements.participantBCompensatedSpeed =
+                v2.measurements.participantBCompensatedSpeed;
+        }
+        if (kind === "v1_schema_only") {
+            row.schemaVersion = "interaction-observation-v2";
+        }
+        if (kind === "proto_schema") {
+            row.schemaVersion = "toString";
+        }
+        // 혼합 판본 거부 확인
+        expect(interactionData(row)).toBe(false);
     });
 });

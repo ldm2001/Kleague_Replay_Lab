@@ -501,3 +501,341 @@ export type AgentReviewV1 = Readonly<{
     // 시점 결합 사유 목록
     reasons: readonly string[];
 }>;
+
+// 밀기 관측 사실 키 목록 정의
+const PUSHING_FACTS = INCIDENT_OBSERVATION_KEYS.PUSHING_MOTION;
+// 태클 관측 사실 키 목록 정의
+const TACKLE_FACTS = INCIDENT_OBSERVATION_KEYS.TACKLE_MOTION;
+// 핸드볼 관측 사실 키 목록 정의
+const HANDBALL_FACTS = INCIDENT_OBSERVATION_KEYS.HAND_ARM_BALL_CONTACT;
+
+// 밀기 사실별 판단 기술 대응 정의
+const PUSHING_SKILLS = {
+    actionObserved: "pushAction",
+    bodyContact: "pushContact",
+    extensionTowardOpponent: "pushExtension",
+    opponentMotionChanged: "pushMotion"
+} as const;
+
+// 밀기 기술별 문턱 키 목록 정의
+const PUSHING_RULES = {
+    pushAction: ["nearBelow", "farAbove", "minMs", "minCoverage"],
+    pushContact: ["confirmBelow", "confirmMinMs", "refuteAbove", "minCoverage"],
+    pushExtension: [
+        "confirmExtendDeg",
+        "refuteExtendDeg",
+        "confirmWristSpeed",
+        "refuteWristSpeed",
+        "minCoverage"
+    ],
+    pushMotion: [
+        "confirmRecoil",
+        "refuteRecoil",
+        "confirmLeanDeg",
+        "refuteLeanDeg",
+        "postWindowMs",
+        "minCoverage"
+    ]
+} as const;
+
+// 태클 사실별 판단 기술 대응 정의
+const TACKLE_SKILLS = {
+    actionObserved: "tackleAction",
+    opponentContact: "tackleContact",
+    ballContact: "tackleBall",
+    ballContactBeforeOpponent: "tackleOrder",
+    legExtended: "tackleLeg",
+    footRaised: "tackleFoot",
+    challengingForBall: "tackleChallenge"
+} as const;
+
+// 태클 기술별 문턱 키 목록 정의
+const TACKLE_RULES = {
+    tackleAction: [
+        "nearBelow",
+        "farAbove",
+        "slideMinDeg",
+        "maxFrameGapMs",
+        "minMs",
+        "minCoverage"
+    ],
+    tackleLeg: ["confirmStraightDeg", "refuteBentDeg", "minCoverage"],
+    tackleFoot: ["confirmRaisedRatio", "refuteLowRatio", "minCoverage"],
+    tackleChallenge: [
+        "ballNearRatio",
+        "ballFarRatio",
+        "confirmApproach",
+        "refuteApproach",
+        "minCoverage"
+    ],
+    tackleBall: [
+        "confirmBallDist",
+        "refuteBallDist",
+        "confirmDeflectDeg",
+        "confirmSpeedRatio",
+        "minCoverage"
+    ],
+    tackleContact: [
+        "confirmLegDist",
+        "refuteLegDist",
+        "confirmSpeedDrop",
+        "confirmFallDeg",
+        "postWindowMs",
+        "minCoverage"
+    ],
+    tackleOrder: ["orderMarginMs"]
+} as const;
+
+// 핸드볼 사실별 판단 기술 대응 정의
+const HANDBALL_SKILLS = {
+    actionObserved: "handAction",
+    ballHandArmContact: "handContact",
+    armMovesTowardBall: "handMove",
+    armPositionObserved: "handArmView",
+    bodyMotionObserved: "handBodyView",
+    directGoalByActor: "handDirectGoal",
+    immediateGoalByActor: "handImmediateGoal"
+} as const;
+
+// 핸드볼 기술별 문턱 키 목록 정의
+const HANDBALL_RULES = {
+    handAction: ["nearBelow", "farAbove", "maxFrameGapMs", "minCoverage"],
+    handContact: [
+        "confirmArmDist",
+        "refuteArmDist",
+        "confirmDeflectDeg",
+        "confirmDecelRatio",
+        "minCoverage"
+    ],
+    handMove: ["confirmTowardSpeed", "refuteAwaySpeed", "minCoverage"],
+    handArmView: ["confirmCoverage", "refuteCoverage"],
+    handBodyView: ["confirmCoverage", "refuteCoverage"],
+    handDirectGoal: ["maxGoalDeltaMs"],
+    handImmediateGoal: ["maxGoalDeltaMs"]
+} as const;
+
+// 밀기 사실 이름의 자료 구조 정의
+export type PushingFact = (typeof PUSHING_FACTS)[number];
+// 밀기 기술 이름의 자료 구조 정의
+export type PushingSkill = keyof typeof PUSHING_RULES;
+// 밀기 기술별 문턱 규칙의 자료 구조 정의
+export type PushingRules = {
+    readonly [S in PushingSkill]: Readonly<Record<(typeof PUSHING_RULES)[S][number], number>>;
+};
+// 밀기 사실별 보정 항목의 자료 구조 정의
+export type PushingFactRule<S extends PushingSkill> = Readonly<{
+    skill: S;
+    priority: number;
+    requires: readonly PushingFact[];
+    rule: PushingRules[S];
+}>;
+// 밀기 보정 자료의 자료 구조 정의
+export type PushingCalibration = Readonly<{
+    schemaVersion: "pushing-calibration-v1";
+    method: AgentCalibration["method"];
+    status: AgentCalibration["status"];
+    reportSha256: string | null;
+    facts: Readonly<{ [K in PushingFact]: PushingFactRule<(typeof PUSHING_SKILLS)[K]> }>;
+}>;
+
+// 태클 사실 이름의 자료 구조 정의
+export type TackleFact = (typeof TACKLE_FACTS)[number];
+// 태클 기술 이름의 자료 구조 정의
+export type TackleSkill = keyof typeof TACKLE_RULES;
+// 태클 기술별 문턱 규칙의 자료 구조 정의
+export type TackleRules = {
+    readonly [S in TackleSkill]: Readonly<Record<(typeof TACKLE_RULES)[S][number], number>>;
+};
+// 태클 사실별 보정 항목의 자료 구조 정의
+export type TackleFactRule<S extends TackleSkill> = Readonly<{
+    skill: S;
+    priority: number;
+    requires: readonly TackleFact[];
+    rule: TackleRules[S];
+}>;
+// 태클 보정 자료의 자료 구조 정의
+export type TackleCalibration = Readonly<{
+    schemaVersion: "tackle-calibration-v1";
+    method: AgentCalibration["method"];
+    status: AgentCalibration["status"];
+    reportSha256: string | null;
+    facts: Readonly<{ [K in TackleFact]: TackleFactRule<(typeof TACKLE_SKILLS)[K]> }>;
+}>;
+
+// 핸드볼 사실 이름의 자료 구조 정의
+export type HandballFact = (typeof HANDBALL_FACTS)[number];
+// 핸드볼 기술 이름의 자료 구조 정의
+export type HandballSkill = keyof typeof HANDBALL_RULES;
+// 핸드볼 기술별 문턱 규칙의 자료 구조 정의
+export type HandballRules = {
+    readonly [S in HandballSkill]: Readonly<Record<(typeof HANDBALL_RULES)[S][number], number>>;
+};
+// 핸드볼 사실별 보정 항목의 자료 구조 정의
+export type HandballFactRule<S extends HandballSkill> = Readonly<{
+    skill: S;
+    priority: number;
+    requires: readonly HandballFact[];
+    rule: HandballRules[S];
+}>;
+// 핸드볼 보정 자료의 자료 구조 정의
+export type HandballCalibration = Readonly<{
+    schemaVersion: "handball-calibration-v1";
+    method: AgentCalibration["method"];
+    status: AgentCalibration["status"];
+    reportSha256: string | null;
+    facts: Readonly<{ [K in HandballFact]: HandballFactRule<(typeof HANDBALL_SKILLS)[K]> }>;
+}>;
+
+// 양의 정수 시간 문턱 키 집합 정의
+const EXTRA_TIMES: ReadonlySet<string> = new Set([
+    "minMs",
+    "confirmMinMs",
+    "refuteMaxMs",
+    "postWindowMs",
+    "maxFrameGapMs",
+    "orderMarginMs",
+    "maxGoalDeltaMs"
+]);
+
+// 비율 범위 문턱 키 집합 정의
+const COVERAGE_KEYS: ReadonlySet<string> = new Set([
+    "minCoverage",
+    "confirmCoverage",
+    "refuteCoverage"
+]);
+
+// 부호 허용 반박 속도 문턱 키 집합 정의
+const SIGNED_THRESHOLDS: ReadonlySet<string> = new Set([
+    "refuteWristSpeed",
+    "refuteRecoil",
+    "refuteApproach",
+    "refuteAwaySpeed"
+]);
+
+// 확장 기술 문턱 값의 허용 범위 확인
+const extraThreshold = (key: string, v: unknown): boolean => {
+    // 유한 수치 확인
+    if (typeof v !== "number" || !Number.isFinite(v)) return false;
+    // 정수 밀리초 문턱 확인
+    if (EXTRA_TIMES.has(key)) return Number.isSafeInteger(v) && v > 0;
+    // 커버리지 비율 문턱 확인
+    if (COVERAGE_KEYS.has(key)) return v > 0 && v <= 1;
+    // 부호 허용 속도 문턱 확인
+    if (SIGNED_THRESHOLDS.has(key)) return true;
+    // 양수 문턱 확인
+    return v > 0;
+};
+
+// 공통 보정 구조와 우선순위 의존성 확인
+function genericCalibration(
+    v: unknown,
+    version: string,
+    factNames: readonly string[],
+    skillMap: Readonly<Record<string, string>>,
+    ruleMap: Readonly<Record<string, readonly string[]>>
+): v is Data {
+    // 최상위 필드와 버전과 방법과 상태 조합 확인
+    if (
+        !keys(v, CALIBRATION_KEYS) ||
+        v.schemaVersion !== version ||
+        !method(v.method) ||
+        !status(v.status, v.reportSha256)
+    ) {
+        // 기본 계약 불충족 반환
+        return false;
+    }
+    // 사실 규칙 맵 참조
+    const facts = v.facts;
+    if (!keys(facts, factNames)) return false;
+    // 사실별 항목 형식 확인
+    for (const name of factNames) {
+        const item = facts[name];
+        const skill = skillMap[name]!;
+        const ruleKeys = ruleMap[skill]!;
+        if (
+            !keys(item, ["skill", "priority", "requires", "rule"]) ||
+            item.skill !== skill ||
+            typeof item.priority !== "number" ||
+            !Number.isSafeInteger(item.priority) ||
+            item.priority <= 0 ||
+            !Array.isArray(item.requires) ||
+            new Set(item.requires).size !== item.requires.length ||
+            !item.requires.every((k) => oneOf(k, factNames)) ||
+            !keys(item.rule, ruleKeys) ||
+            !ruleKeys.every((k) => extraThreshold(k, (item.rule as Data)[k]))
+        ) {
+            // 개별 사실 항목 오류 거절
+            return false;
+        }
+    }
+    // 우선순위 유일성 및 선행 순서 확인
+    const prioritiesSet = new Set(factNames.map((k) => (facts[k] as Data).priority));
+    if (prioritiesSet.size !== factNames.length) return false;
+    return factNames.every((name) =>
+        ((facts[name] as Data).requires as string[]).every(
+            (req) => ((facts[req] as Data).priority as number) < ((facts[name] as Data).priority as number)
+        )
+    );
+}
+
+// 밀기 보정 형식과 문턱 순서 확인
+export function pushingCalibrationData(v: unknown): v is PushingCalibration {
+    // 공통 보정 구조 확인
+    if (!genericCalibration(v, "pushing-calibration-v1", PUSHING_FACTS, PUSHING_SKILLS, PUSHING_RULES)) {
+        // 구조 불일치 반환
+        return false;
+    }
+    // 밀기 문턱 순서 확인
+    const f = v.facts as PushingCalibration["facts"];
+    const action = f.actionObserved.rule;
+    const contact = f.bodyContact.rule;
+    const ext = f.extensionTowardOpponent.rule;
+    const motion = f.opponentMotionChanged.rule;
+    return (
+        contact.confirmBelow < contact.refuteAbove &&
+        contact.refuteAbove < action.nearBelow &&
+        action.nearBelow < action.farAbove &&
+        ext.refuteExtendDeg < ext.confirmExtendDeg &&
+        ext.refuteWristSpeed < ext.confirmWristSpeed &&
+        motion.refuteRecoil < motion.confirmRecoil &&
+        motion.refuteLeanDeg < motion.confirmLeanDeg
+    );
+}
+
+// 태클 보정 형식과 문턱 순서 확인
+export function tackleCalibrationData(v: unknown): v is TackleCalibration {
+    // 공통 보정 구조 확인
+    if (!genericCalibration(v, "tackle-calibration-v1", TACKLE_FACTS, TACKLE_SKILLS, TACKLE_RULES)) {
+        // 구조 불일치 반환
+        return false;
+    }
+    // 태클 문턱 순서 확인
+    const f = v.facts as TackleCalibration["facts"];
+    return (
+        f.actionObserved.rule.nearBelow < f.actionObserved.rule.farAbove &&
+        f.legExtended.rule.refuteBentDeg < f.legExtended.rule.confirmStraightDeg &&
+        f.footRaised.rule.refuteLowRatio < f.footRaised.rule.confirmRaisedRatio &&
+        f.challengingForBall.rule.ballNearRatio < f.challengingForBall.rule.ballFarRatio &&
+        f.challengingForBall.rule.refuteApproach < f.challengingForBall.rule.confirmApproach &&
+        f.ballContact.rule.confirmBallDist < f.ballContact.rule.refuteBallDist &&
+        f.opponentContact.rule.confirmLegDist < f.opponentContact.rule.refuteLegDist
+    );
+}
+
+// 핸드볼 보정 형식과 문턱 순서 확인
+export function handballCalibrationData(v: unknown): v is HandballCalibration {
+    // 공통 보정 구조 확인
+    if (!genericCalibration(v, "handball-calibration-v1", HANDBALL_FACTS, HANDBALL_SKILLS, HANDBALL_RULES)) {
+        // 구조 불일치 반환
+        return false;
+    }
+    // 핸드볼 문턱 순서 확인
+    const f = v.facts as HandballCalibration["facts"];
+    return (
+        f.actionObserved.rule.nearBelow < f.actionObserved.rule.farAbove &&
+        f.ballHandArmContact.rule.confirmArmDist < f.ballHandArmContact.rule.refuteArmDist &&
+        f.armMovesTowardBall.rule.refuteAwaySpeed < f.armMovesTowardBall.rule.confirmTowardSpeed &&
+        f.armPositionObserved.rule.refuteCoverage < f.armPositionObserved.rule.confirmCoverage &&
+        f.bodyMotionObserved.rule.refuteCoverage < f.bodyMotionObserved.rule.confirmCoverage
+    );
+}

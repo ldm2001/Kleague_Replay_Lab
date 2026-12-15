@@ -338,6 +338,62 @@ def test_result_timeout_backoff() -> None:
     # 흔들림 0의 재시도 대기 확인
     assert sleeps == [0.0]
 
+# 저장소 일시 장애 503 응답의 같은 본문 재전송 뒤 수락 확인
+def test_result_storage_backoff() -> None:
+    # 일시 저장소 장애 503 응답 본문 생성
+    body = io.BytesIO(b'{"kind":"INVALID_RESULT","reason":"STORAGE"}')
+    # 저장소 장애 503 뒤 결과 수락을 내줄 전송 대역 생성
+    opener = Opener([
+        HTTPError("http://web.test", 503, "storage", {}, body),
+        Reply(200, b'{"kind":"ACCEPTED"}'),
+    ])
+    # 재시도 대기 기록 목록 준비
+    sleeps: list[float] = []
+    # 흔들림 값을 고정한 작업자 통신 객체 생성
+    api = Api(
+        "http://web.test", "secret", "worker-1",
+        opener=opener, sleep=sleeps.append, jitter=lambda: 0.5,
+    )
+
+    # 재시도 뒤 결과 수락 응답 반환 확인
+    assert api.result(JOB, {"kind": "VALIDATED"}) == {"kind": "ACCEPTED"}
+    # 같은 결과를 두 번 전송했는지 확인
+    assert len(opener.requests) == 2
+    # 재시도 요청 본문이 첫 시도와 같은지 확인
+    assert opener.bodies[0] == opener.bodies[1]
+    # 첫 재시도 대기 시간 일치 확인
+    assert sleeps == [0.25]
+
+# 저장소 일시 장애 503 지속 시 재시도 소진 뒤 일시 장애 전달 확인
+def test_result_storage_outage() -> None:
+    # 모든 시도에서 저장소 장애 503 본문을 내줄 전송 대역 생성
+    opener = Opener([
+        HTTPError(
+            "http://web.test",
+            503,
+            "storage",
+            {},
+            io.BytesIO(b'{"kind":"INVALID_RESULT","reason":"STORAGE"}'),
+        )
+        for _ in range(3)
+    ])
+    # 재시도 대기 기록 목록 준비
+    sleeps: list[float] = []
+    # 최대 흔들림 값을 쓰는 작업자 통신 객체 생성
+    api = Api(
+        "http://web.test", "secret", "worker-1",
+        opener=opener, sleep=sleeps.append, jitter=lambda: 1.0,
+    )
+
+    # 재시도 소진 뒤 결정적 거부가 아닌 일시 장애 전달 확인
+    with pytest.raises(Transient, match="http-503") as caught:
+        # 결과 제출 경로 실행
+        api.result(JOB, {"kind": "VALIDATED"})
+    # 일시 장애가 결정적 거부로 오분류되지 않았는지 확인
+    assert not isinstance(caught.value, Rejection)
+    # 최대 세 번 전송하고 지수 대기 두 번 수행 확인
+    assert (len(opener.requests), sleeps) == (3, [0.5, 1.0])
+
 # 임대 갱신 시간 상한을 넘긴 진행 보고의 재시도 중단 확인
 def test_progress_budget() -> None:
     # 시간 초과 뒤 성공 응답이 남은 전송 대역 생성

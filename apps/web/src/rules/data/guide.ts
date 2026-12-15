@@ -43,6 +43,8 @@ const TOPIC_SPECS: readonly TopicSpec[] = Object.freeze([
             "다칠 위험이 있는 거친 반칙 → 반칙 + 옐로카드 (경고)",
             "안전을 위협하는 심한 반칙 · 팔 가격 → 반칙 + 레드카드 (퇴장)",
             "유니폼 · 팔 잡기 → 실제로 상대 움직임을 막았을 때만 반칙 (스친 정도는 노파울)",
+            "태클 시 공 먼저 터치 → 무조건 노파울 아님 (거칠거나 발바닥 노출이면 반칙·카드)",
+            "핸드볼 (겨드랑이 아래 팔·손) → 고의 이동 · 부자연스러운 팔 확대 · 공격자 손 맞고 직후 득점 시 반칙",
             "확인 팁 → 접촉 세기는 슬로모션이 아니라 정상 속도로 봐야 정확함"
         ],
         editionDifference: "2025-26과 2026-27 규칙 모두 반칙 성립과 카드 기준은 똑같습니다",
@@ -50,7 +52,10 @@ const TOPIC_SPECS: readonly TopicSpec[] = Object.freeze([
             "LAW_12_DIRECT_FREE_KICK",
             "LAW_12_HOLDING_DEFINITION",
             "LAW_12_HOLDING_OFFENCE",
-            "LAW_12_DISCIPLINE"
+            "LAW_12_DISCIPLINE",
+            "LAW_12_HANDBALL",
+            "LAW_12_HANDBALL_GOAL",
+            "LAW_12_DANGEROUS_PLAY"
         ]
     },
     {

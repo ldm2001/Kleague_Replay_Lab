@@ -211,6 +211,36 @@ function footage(scene: Scene, shape: Shape = {}): InteractionObservationV1[] {
     });
 }
 
+// 표본 목록에 대상 카메라 보정 속도 측정값을 더한 사본 목록 생성
+function compensatedFootage(
+    samples: readonly InteractionObservationV1[],
+    actorSide: "A" | "B",
+    values: readonly (number | null)[]
+): InteractionObservationV1[] {
+    // 대상 카메라 보정 속도 키 참조
+    const key = side(actorSide).targetCompensatedSpeed;
+    // 시각별 보정 속도 측정 추가 표본 반환
+    return samples.map((sample, i) => {
+        // 지정 보정 속도 참조
+        const value = values[i] ?? null;
+        // 보정 속도 측정을 포함한 사본 반환
+        return {
+            ...sample,
+            measurements: {
+                ...sample.measurements,
+                [key]: {
+                    state: value === null ? "UNKNOWN" : "MEASURED",
+                    value,
+                    unit: "px_per_s",
+                    startMs: sample.startMs,
+                    endMs: sample.endMs,
+                    reasons: value === null ? [CAMERA] : []
+                }
+            }
+        };
+    });
+}
+
 // 표본 목록의 기본 판례 결합 시점 실행 결과 반환
 function session(
     samples: readonly InteractionObservationV1[],
@@ -482,5 +512,37 @@ describe("agentSession", () => {
             [5, "pulling"],
             [6, "movementImpeded"]
         ]);
+    });
+
+    it("compensated bound window omits CAMERA reason", () => {
+        // 전체 표본에 보정 속도가 측정된 첫째와 둘째 참여자 행위자 표본 생성
+        const samplesA = compensatedFootage(footage(CLEAR), "A", SPEED);
+        const samplesB = compensatedFootage(footage(CLEAR, { actorSide: "B" }), "B", SPEED);
+        // 첫째 참여자 행위자 실행 결과 생성
+        const resultA = session(samplesA);
+        // 둘째 참여자 행위자 실행 결과 생성
+        const resultB = session(samplesB);
+        // 사실별 확인 칸 유지와 양쪽 참여자 대칭 확인
+        expect(resultA.memory).toEqual(CLEARED);
+        expect(resultB).toEqual(resultA);
+        // 모든 이력 단계의 미보정 사유 생략 확인
+        expect(resultA.trace.map((s) => s.reasons)).toEqual(ORDER.map(() => []));
+        // 보정된 접촉 없음 장면의 미확인 칸 미보정 사유 생략 확인
+        const noContact = session(compensatedFootage(footage(NO_CONTACT), "A", filled(800)));
+        expect(noContact.memory.pulling?.reasons).toEqual(["PREREQUISITE_REFUTED"]);
+        expect(noContact.trace.some((s) => s.reasons.includes(CAMERA))).toBe(false);
+    });
+
+    it("partial compensated coverage retains CAMERA reason", () => {
+        // 한 표본의 보정 속도가 빠진 표본 목록 생성
+        const partial = compensatedFootage(
+            footage(CLEAR),
+            "A",
+            SPEED.map((v, i) => (i === 0 ? null : v))
+        );
+        // 실행 결과 생성
+        const result = session(partial);
+        // 미보정 사유 유지 확인
+        expect(result.trace.map((s) => s.reasons)).toEqual(ORDER.map(() => [CAMERA]));
     });
 });

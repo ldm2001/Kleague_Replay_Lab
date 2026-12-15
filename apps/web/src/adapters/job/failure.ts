@@ -6,6 +6,8 @@ import type { JobFailurePayload, JobResult, JobResultCommand } from "@replay/app
 import { liveJob } from "../visibility";
 // 저장소 연결 계약 가져옴
 import type { DatabaseHandle } from "./connection";
+// 작업 임대 보유 조건과 결과 사실 판정 가져옴
+import { heldLease, outcome, type Facts } from "./lease";
 
 // 남은 시도와 원본 보존을 확인해 작업자 실패를 재대기 또는 최종 실패 중 하나로 한 문장에 저장
 export async function failure(
@@ -13,33 +15,28 @@ export async function failure(
     command: JobResultCommand,
     payload: JobFailurePayload
 ): Promise<JobResult> {
-    // 작업 임대 권한 비교용 토큰 해시 변환
-    const lease = Buffer.from(command.leaseTokenHash);
     // 재시도 요청이 없으면 시도가 남아도 최종 실패로 닫는 재선점 시각
     const retryAt = command.retryAt ?? null;
-    // 남은 시도와 원본 보존을 확인해 재대기 또는 최종 실패 중 하나만 한 문장에 저장
-    const rows = await client.db.transaction(async (transaction) =>
-        transaction.execute(sql`
+    // 남은 시도와 원본 보존을 확인해 재대기 또는 최종 실패 중 하나만 한 문장에 저장하고 사실을 판정
+    return client.db.transaction(async (transaction): Promise<JobResult> => {
+        // 재대기 또는 최종 실패 저장 문장 실행
+        const rows = await transaction.execute(sql`
           with target as materialized (
-            select id, status, job_type, job_revision, attempt, max_attempts, lease_owner,
-                   lease_token_hash, lease_until, video_asset_id, analysis_id,
+            select job.id, job.status, job.attempt, job.max_attempts,
+                   ${heldLease(command, command.now)} as held,
                    ${liveJob(command.now)} as live
             from processing_jobs as job
-            where id = ${command.jobId}
+            where job.id = ${command.jobId}
             for update
           ), leased as (
-            select target.*,
+            select target.id,
                    (
                      ${retryAt}::timestamptz is not null
                      and target.attempt < target.max_attempts
                      and target.live
                    ) as requeue
             from target
-            where target.status = 'PROCESSING'
-              and target.job_revision = ${command.jobRevision}
-              and target.lease_owner = ${command.workerId}
-              and target.lease_token_hash = ${lease}
-              and target.lease_until > ${command.now}
+            where target.held
           ), requeued as (
             update processing_jobs as job
             set status = 'QUEUED',
@@ -104,17 +101,14 @@ export async function failure(
             from requeued
             returning job_id
           )
-          select case
-            when exists(select 1 from failed_event) or exists(select 1 from requeued_event)
-              then 'ACCEPTED'
-            when not exists(select 1 from target) then 'NOT_FOUND'
-            when (select status from target) <> 'PROCESSING' then 'ALREADY_FINISHED'
-            else 'STALE_LEASE'
-          end as kind
-        `)
-    );
-    // 저장소 조회 목록에서 필요한 첫 번째 행 읽음
-    const [row] = rows as unknown as Array<JobResult>;
-    // 저장 결과 반환
-    return row ?? { kind: "NOT_FOUND" };
+          select
+            (select status from target) as status,
+            exists(select 1 from target where target.held) as held,
+            (exists(select 1 from failed_event) or exists(select 1 from requeued_event)) as written
+        `);
+        // 저장소 조회 목록에서 필요한 첫 번째 행 읽음
+        const [row] = rows as unknown as Array<Facts>;
+        // 보유 여부와 쓰기 사실의 일치를 트랜잭션 안에서 검증해 접수 또는 거절 분류 반환
+        return outcome(row);
+    });
 }

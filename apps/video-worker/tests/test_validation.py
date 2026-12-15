@@ -6,15 +6,19 @@ import subprocess
 import sys
 from pathlib import Path
 import pytest
-from replay_video.validation import FACTS, JOIN, evaluation
+from replay_video.validation import (
+    FACTS,
+    JOIN,
+    correspondence,
+    evaluation,
+    iou,
+)
 
 FACT = "observations.pulling"
-
 
 # 검증 모듈의 구현 존재 확인
 def test_module():
     assert importlib.util.find_spec("replay_video.validation") is not None
-
 
 # 합성 계약 시험용 정답 사례 생성
 def sample():
@@ -22,23 +26,22 @@ def sample():
         "id": "case-1", "sourceSha256": "a" * 64,
         "matchId": "match-1", "eventId": "event-1", "split": "EVALUATION",
         "actorId": "player-1", "targetId": "player-2", "startMs": 0, "endMs": 1000,
-        "factKey": FACT, "expected": "CONFIRMED",
+        "referenceTimeMs": 500, "actorBox": [10, 20, 60, 120],
+        "targetBox": [70, 20, 120, 120], "factKey": FACT, "expected": "CONFIRMED",
         "provenance": {
             "origin": "DEVELOPMENT_REVIEW", "reviewer": "test-only",
             "evidenceSha256": "b" * 64,
         },
     }
 
-
 # 정답 사례에 결합되는 예측 항목 생성
 def predictionItem(case, state):
     return {**{key: case[key] for key in JOIN}, "predicted": state}
 
-
 # 방법과 무관한 정답 전용 입력 생성
 def labels(cases=None):
     return {
-        "schemaVersion": "holding-labels-v1",
+        "schemaVersion": "holding-labels-v2",
         "cases": [] if cases is None else cases,
     }
 
@@ -75,9 +78,17 @@ def test_metrics():
         ("CONFIRMED", "UNKNOWN"), ("REFUTED", "UNKNOWN"),
         ("UNKNOWN", "CONFIRMED"), ("UNKNOWN", "UNKNOWN"),
     ]
-    cases = [{**sample(), "id": str(i), "startMs": i * 1000, "endMs": (i + 1) * 1000,
-              "expected": truth}
-             for i, (truth, _) in enumerate(pairs)]
+    cases = [
+        {
+            **sample(),
+            "id": str(i),
+            "startMs": i * 1000,
+            "endMs": (i + 1) * 1000,
+            "referenceTimeMs": i * 1000 + 500,
+            "expected": truth,
+        }
+        for i, (truth, _) in enumerate(pairs)
+    ]
     entries = [predictionItem(case, pair[1]) for case, pair in zip(cases, pairs)]
     result = evalResult(labels(cases), predictionDoc(entries))
     stat = result["facts"][FACT]
@@ -133,7 +144,13 @@ def test_scope():
 
 # 예측 없는 정답의 기권 집계와 보존 확인
 def test_absent_prediction():
-    later = {**sample(), "id": "later", "startMs": 1000, "endMs": 2000}
+    later = {
+        **sample(),
+        "id": "later",
+        "startMs": 1000,
+        "endMs": 2000,
+        "referenceTimeMs": 1500,
+    }
     result = evalResult(labels([sample(), later]), predictionDoc([predictionItem(sample(), "CONFIRMED")]))
     stat = result["facts"][FACT]
     assert result["counts"]["missingPrediction"] == 1
@@ -196,6 +213,7 @@ def test_invalid_prediction(key, value):
 # 누락 필드와 중복 사례 및 두 판본 교차의 거부 확인
 def test_invalid_document():
     for label in [None, {}, {**labels(), "cases": {}},
+                  {**labels(), "schemaVersion": "holding-labels-v1"},
                   {**labels(), "schemaVersion": "holding-validation-v1"},
                   {**labels(), "producer": {"id": "x", "version": "1"}},
                   predictionDoc(), labels([sample(), sample()])]:
@@ -203,6 +221,7 @@ def test_invalid_document():
             evalResult(label)
     for prediction in [None, {}, {**predictionDoc(), "predictions": {}},
                        {**predictionDoc(), "schemaVersion": "holding-labels-v1"},
+                       {**predictionDoc(), "schemaVersion": "holding-labels-v2"},
                        {**predictionDoc(), "producer": {"id": "x", "version": ""}},
                        {"schemaVersion": "holding-predictions-v1", "predictions": []},
                        labels([sample()])]:
@@ -247,7 +266,13 @@ def test_duplicate_observation():
 
 # 다른 원본 구간의 독립 명제 집계 확인
 def test_distinct_observation():
-    later = {**sample(), "id": "later", "startMs": 1000, "endMs": 2000}
+    later = {
+        **sample(),
+        "id": "later",
+        "startMs": 1000,
+        "endMs": 2000,
+        "referenceTimeMs": 1500,
+    }
     entries = [predictionItem(sample(), "CONFIRMED"), predictionItem(later, "CONFIRMED")]
     assert evalResult(labels([sample(), later]), predictionDoc(entries))["facts"][FACT]["tp"] == 2
 
@@ -301,3 +326,268 @@ def test_cli(tmp_path):
     assert json.loads(result.stdout)["semanticValidation"] == "NOT_APPROVED"
     for name, text in raw.items():
         assert (tmp_path / name).read_text() == text
+
+# 정답 v2 스키마의 인물 대응 필드와 예측 스키마 유지 확인
+def test_label_schema_v2():
+    root = Path(__file__).resolve().parents[3] / "datasets/labeled-cases"
+    labelSchema = json.loads((root / "holding-labels.schema.json").read_text())
+    predictionSchema = json.loads((root / "holding-predictions.schema.json").read_text())
+    assert labelSchema["properties"]["schemaVersion"] == {"const": "holding-labels-v2"}
+    assert labelSchema["$defs"]["box"] == {
+        "type": "array",
+        "minItems": 4,
+        "maxItems": 4,
+        "items": {"type": "number", "minimum": 0},
+    }
+    caseDef = labelSchema["$defs"]["case"]
+    for key in ("referenceTimeMs", "actorBox", "targetBox"):
+        assert key in caseDef["required"]
+        assert key in caseDef["properties"]
+    assert predictionSchema["properties"]["schemaVersion"] == {"const": "holding-predictions-v1"}
+    predictionDef = predictionSchema["$defs"]["prediction"]
+    for key in ("referenceTimeMs", "actorBox", "targetBox"):
+        assert key not in predictionDef["required"]
+        assert key not in predictionDef["properties"]
+
+# 구 판본 정답과 대응 근거 누락 사례의 거부 확인
+def test_legacy_schema():
+    legacyCase = sample()
+    for key in ("referenceTimeMs", "actorBox", "targetBox"):
+        del legacyCase[key]
+    for doc in (
+        {"schemaVersion": "holding-labels-v1", "cases": []},
+        {"schemaVersion": "holding-labels-v1", "cases": [legacyCase]},
+        {"schemaVersion": "holding-labels-v1", "cases": [sample()]},
+    ):
+        with pytest.raises(ValueError, match="unsupported schema"):
+            evalResult(doc)
+    for key in ("referenceTimeMs", "actorBox", "targetBox"):
+        incomplete = sample()
+        del incomplete[key]
+        with pytest.raises(ValueError, match="invalid object fields"):
+            evalResult(labels([incomplete]))
+
+# 기준 시각 구간 경계 허용과 구간 밖 및 비정수 값 거부 확인
+def test_reference_time():
+    for point in (0, 500, 1000):
+        case = {**sample(), "referenceTimeMs": point}
+        result = evalResult(labels([case]), predictionDoc([predictionItem(case, "CONFIRMED")]))
+        assert result["facts"][FACT]["tp"] == 1
+        assert result["semanticValidation"] == "NOT_APPROVED"
+    for bad in (-1, 1001, True, False, 500.0, float("nan"), "500", None, 2 ** 53):
+        with pytest.raises(ValueError):
+            evalResult(labels([{**sample(), "referenceTimeMs": bad}]))
+    shifted = {**sample(), "startMs": 100, "endMs": 200, "referenceTimeMs": 99}
+    with pytest.raises(ValueError, match="invalid reference timestamp"):
+        evalResult(labels([shifted]))
+
+# 행위자와 대상 상자의 실수 좌표 허용과 잘못된 형식 거부 확인
+@pytest.mark.parametrize("field", ["actorBox", "targetBox"])
+@pytest.mark.parametrize("bad", [
+    [], [0, 0, 10], [0, 0, 10, 10, 10], (10, 20, 60, 120),
+    [-1, 0, 10, 10], [0, -0.5, 10, 10],
+    [10, 0, 10, 10], [10, 0, 5, 10],
+    [0, 10, 10, 10], [0, 10, 10, 5],
+    [True, 0, 10, 10], [0, False, 10, 10],
+    [float("nan"), 0, 10, 10], [0, 0, float("inf"), 10],
+    ["0", 0, 10, 10], [None, 0, 10, 10],
+    {"x1": 0, "y1": 0, "x2": 10, "y2": 10},
+])
+def test_box_values(field, bad):
+    valid = {**sample(), "actorBox": [0.0, 0.5, 10.25, 20.5], "targetBox": [5.5, 1.0, 15.0, 22.0]}
+    assert evalResult(labels([valid]))["counts"]["evaluation"] == 1
+    with pytest.raises(ValueError, match="invalid box"):
+        evalResult(labels([{**sample(), field: bad}]))
+
+# 같은 인물의 동일 상자와 교차 역할 일치 및 서로 다른 시각 허용 확인
+def test_person_box_consistency():
+    first = sample()
+    second = {
+        **sample(),
+        "id": "case-2",
+        "factKey": "observations.gripMaintained",
+        "actorBox": [10 + 5e-7, 20.0, 60.0, 120.0],
+    }
+    swapped = {
+        **sample(),
+        "id": "case-3",
+        "actorId": "player-2",
+        "targetId": "player-1",
+        "actorBox": [70, 20, 120, 120],
+        "targetBox": [10, 20, 60, 120],
+    }
+    later = {
+        **sample(),
+        "id": "case-4",
+        "startMs": 1000,
+        "endMs": 2000,
+        "referenceTimeMs": 1500,
+        "actorBox": [100, 20, 150, 120],
+    }
+    otherSource = {
+        **sample(),
+        "id": "case-5",
+        "sourceSha256": "c" * 64,
+        "matchId": "match-2",
+        "eventId": "event-2",
+        "actorBox": [200, 20, 250, 120],
+    }
+    overlap = {
+        **sample(),
+        "id": "case-6",
+        "factKey": "observations.bodyOrEquipmentContact",
+        "targetId": "player-3",
+        "targetBox": [10, 20, 60, 120],
+    }
+    result = evalResult(labels([first, second, swapped, later, otherSource, overlap]))
+    assert result["counts"]["evaluation"] == 6
+    assert result["semanticValidation"] == "NOT_APPROVED"
+
+# 같은 원본 기준 시각 인물 ID의 서로 다른 상자 거부 확인
+def test_person_box_conflict():
+    base = sample()
+    conflicts = [
+        {
+            **base,
+            "id": "same-actor",
+            "factKey": "observations.gripMaintained",
+            "actorBox": [15, 20, 65, 120],
+        },
+        {
+            **base,
+            "id": "same-target",
+            "factKey": "observations.gripMaintained",
+            "targetBox": [75, 20, 125, 120],
+        },
+        {
+            **base,
+            "id": "cross-role",
+            "actorId": "player-2",
+            "targetId": "player-1",
+            "actorBox": [70, 20, 120, 120],
+            "targetBox": [12, 20, 62, 120],
+        },
+        {
+            **base,
+            "id": "over-epsilon",
+            "factKey": "observations.gripMaintained",
+            "actorBox": [10 + 1e-5, 20, 60, 120],
+        },
+    ]
+    for conflict in conflicts:
+        with pytest.raises(ValueError, match="conflicting person box"):
+            evalResult(labels([base, conflict]))
+
+# 검증 상자 쌍의 교집합 대비 합집합 비율 계산 확인
+def test_iou():
+    assert iou([10, 20, 60, 120], [10, 20, 60, 120]) == pytest.approx(1.0)
+    assert iou([0, 0, 10, 10], [20, 20, 30, 30]) == pytest.approx(0.0)
+    assert iou([0, 0, 10, 10], [10, 0, 20, 10]) == pytest.approx(0.0)
+    assert iou([0, 0, 10, 10], [5, 0, 15, 10]) == pytest.approx(1 / 3)
+    assert iou((0, 0, 10, 10), (0, 0, 10, 4)) == pytest.approx(0.4)
+
+# 잘못된 상자의 IoU 계산 거부 확인
+@pytest.mark.parametrize("bad", [
+    [0, 0, 0, 10], [-1, 0, 10, 10], [True, 0, 10, 10], [0, 0, float("nan"), 10], [0, 0, 10],
+])
+def test_iou_invalid(bad):
+    with pytest.raises(ValueError, match="invalid box"):
+        iou(bad, [0, 0, 10, 10])
+
+# 기준 시각 인식 추적의 유일 대응과 일치 결합 확인
+def test_correspondence_pair():
+    case = sample()
+    tracks = {
+        "track-1": [10, 20, 60, 120],
+        "track-2": [70, 20, 120, 120],
+        "track-3": [200, 200, 250, 300],
+    }
+    plain = correspondence(case, tracks)
+    assert plain == {
+        "status": "MATCHED",
+        "actorTrack": "track-1",
+        "targetTrack": "track-2",
+        "actorIou": pytest.approx(1.0),
+        "targetIou": pytest.approx(1.0),
+    }
+    checked = correspondence(case, tracks, bound=("track-1", "track-2"))
+    assert checked["status"] == "MATCHED"
+    edgeCase = {**case, "actorBox": [0, 0, 10, 10], "targetBox": [50, 0, 60, 10]}
+    edgeTracks = {"t1": (0, 0, 10, 4), "t2": (50, 0, 60, 4)}
+    edge = correspondence(edgeCase, edgeTracks, threshold=0.4, bound=("t1", "t2"))
+    assert edge["status"] == "MATCHED"
+    assert edge["actorIou"] == pytest.approx(0.4)
+    assert edge["targetIou"] == pytest.approx(0.4)
+
+# 추적 부재와 임계값 미달과 동률 및 동일 추적 충돌의 기권 보존 확인
+def test_correspondence_abstention():
+    case = sample()
+    empty = correspondence(case, {})
+    assert empty == {
+        "status": "ABSTAIN",
+        "actorTrack": None,
+        "targetTrack": None,
+        "actorIou": None,
+        "targetIou": None,
+    }
+    missingTarget = correspondence(
+        case,
+        {"track-1": [10, 20, 60, 120], "track-2": [300, 300, 350, 400]},
+        bound=("track-1", "track-2"),
+    )
+    assert missingTarget["status"] == "ABSTAIN"
+    assert missingTarget["actorTrack"] == "track-1"
+    assert missingTarget["targetTrack"] is None
+    assert missingTarget["targetIou"] == pytest.approx(0.0)
+    belowThreshold = correspondence(
+        {**case, "actorBox": [0, 0, 10, 10], "targetBox": [50, 0, 60, 10]},
+        {"t1": [6, 0, 16, 10], "t2": [50, 0, 60, 10]},
+    )
+    assert belowThreshold["status"] == "ABSTAIN"
+    assert belowThreshold["actorTrack"] is None
+    assert belowThreshold["actorIou"] == pytest.approx(0.25)
+    collision = correspondence(
+        {**case, "actorBox": [0, 0, 10, 10], "targetBox": [1, 0, 11, 10]},
+        {"t1": [0, 0, 10, 10]},
+    )
+    assert collision["status"] == "ABSTAIN"
+    assert collision["actorTrack"] == "t1"
+    assert collision["targetTrack"] == "t1"
+    tie = correspondence(
+        case,
+        {
+            "t1": [10, 20, 60, 120],
+            "t2": [10, 20, 60, 120],
+            "t3": [70, 20, 120, 120],
+        },
+    )
+    assert tie["status"] == "ABSTAIN"
+    assert tie["actorTrack"] is None
+    assert tie["targetTrack"] == "t3"
+
+# 대응 결정 뒤 잘못 묶인 추적 쌍의 입력 거부 확인
+def test_correspondence_mismatch():
+    case = sample()
+    tracks = {"track-1": [10, 20, 60, 120], "track-2": [70, 20, 120, 120]}
+    for wrong in (("track-2", "track-1"), ("track-1", "track-9"), ("track-9", "track-2")):
+        with pytest.raises(ValueError, match="person correspondence mismatch"):
+            correspondence(case, tracks, bound=wrong)
+
+# 상자 대응 함수의 잘못된 입력과 임계값 및 결합 인자 거부 확인
+def test_correspondence_errors():
+    case = sample()
+    tracks = {"track-1": [10, 20, 60, 120], "track-2": [70, 20, 120, 120]}
+    with pytest.raises(ValueError, match="invalid case"):
+        correspondence({}, tracks)
+    with pytest.raises(ValueError, match="invalid tracks"):
+        correspondence(case, [])
+    with pytest.raises(ValueError, match="invalid box"):
+        correspondence(case, {"track-1": [0, 0, 0, 10]})
+    with pytest.raises(ValueError, match="invalid identifier"):
+        correspondence(case, {"": [10, 20, 60, 120]})
+    for badThreshold in (0, -0.1, 1.1, True, float("nan"), "0.4"):
+        with pytest.raises(ValueError, match="invalid threshold"):
+            correspondence(case, tracks, threshold=badThreshold)
+    for badBound in (("track-1",), ("track-1", "track-1"), ("", "track-2"), "track-1"):
+        with pytest.raises(ValueError):
+            correspondence(case, tracks, bound=badBound)

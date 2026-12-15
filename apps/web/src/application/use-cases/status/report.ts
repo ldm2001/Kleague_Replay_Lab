@@ -15,7 +15,14 @@ import {
     publicOutcome,
     broadcastCueData,
     VAR_SCOPE_NOT_ASSESSED,
+    type IncidentEvaluatorVersion,
+    type IncidentQuestion,
+    type IncidentScope,
+    type PublicIncidentConclusion,
+    type PublicIncidentEvaluation,
     type ReviewAssistView,
+    type ReviewGuideTopicId,
+    type ReviewSceneKind,
     type ReviewSceneView,
     type RuleCitation,
     type VarScopeEvaluation
@@ -25,6 +32,141 @@ import { mediaView } from "./view";
 
 // 검토 보조 구역에 노출할 최대 후보 장면 수 정의
 const MAX_REVIEW_SCENES = 12;
+
+// 휘슬 또는 경기 중단 검토 구간을 판별하는 사유 코드 집합 정의
+const WHISTLE_REASONS: ReadonlySet<string> = new Set([
+    "WHISTLE",
+    "AUDIO_WHISTLE",
+    "WHISTLE_CUE"
+]);
+
+// 근접 경합 검토 구간을 판별하는 사유 코드 집합 정의
+const DUEL_REASONS: ReadonlySet<string> = new Set([
+    "LOCAL_OBSERVER_EVIDENCE_REQUIRED",
+    "CLOSE_INTERACTION"
+]);
+
+// 근접 경합 검토 구간을 판별하는 후보 분류 집합 정의
+const DUEL_CATEGORIES: ReadonlySet<string> = new Set([
+    "FOUL_CANDIDATE",
+    "CONTACT",
+    "PENALTY_AREA"
+]);
+
+// 공개 가능한 사건 평가기 판본 집합 정의
+const INCIDENT_EVALUATORS: ReadonlySet<string> = new Set([
+    "holding-criteria-v2",
+    "pushing-criteria-v1",
+    "tackle-criteria-v1",
+    "handball-criteria-v1"
+]);
+
+// 공개 가능한 사건 평가 범위 집합 정의
+const INCIDENT_SCOPES: ReadonlySet<string> = new Set([
+    "HOLDING_ONLY",
+    "PUSHING_ONLY",
+    "TACKLE_ONLY",
+    "HANDBALL_ONLY"
+]);
+
+// 공개 가능한 독립 평가 질문 집합 정의
+const INCIDENT_QUESTIONS: ReadonlySet<string> = new Set([
+    "offence",
+    "risk",
+    "restart",
+    "disciplinary",
+    "originalDecisionComparison",
+    "varIntervention"
+]);
+
+// 에피소드 감지 사유 코드별 검토 보조 장면 구분표 정의
+const EPISODE_KINDS: Readonly<Record<string, ReviewSceneKind>> = {
+    HOLDING_EPISODE_DETECTED: "HOLDING_REVIEW",
+    PUSHING_EPISODE_DETECTED: "PUSHING_REVIEW",
+    TACKLE_EPISODE_DETECTED: "TACKLE_REVIEW",
+    HANDBALL_EPISODE_DETECTED: "HANDBALL_REVIEW"
+};
+
+// 검토 보조 장면 구분별 중립 표시 기준 정의
+type SceneSpec = Readonly<{
+    // 화면에 표시할 장면 이름
+    title: string;
+    // 확정 판정이 아님을 명시한 구간 안내
+    summary: string;
+    // 함께 확인할 추천 규정 가이드 주제 목록
+    topics: readonly ReviewGuideTopicId[];
+    // 클립 증거가 있을 때의 선별 우선순위
+    clipRank: number;
+    // 정지 프레임만 있을 때의 선별 우선순위
+    frameRank: number;
+}>;
+
+// 검토 보조 장면 구분별 중립 표시 기준표 정의
+const SCENE_SPECS: Readonly<Record<ReviewSceneKind, SceneSpec>> = {
+    CORNER_PATTERN: {
+        title: "코너킥 관찰 장면",
+        summary: "코너킥 출발 패턴이 관찰된 구간입니다. 관련 규정 기준으로 직접 확인해 보세요",
+        topics: ["CORNER_RESTART", "FOUL_JUDGMENT", "RESTART_DECISION"],
+        clipRank: 2,
+        frameRank: 5
+    },
+    WHISTLE_STOP: {
+        title: "휘슬·중단 전후 구간",
+        summary:
+            "휘슬 또는 경기 중단 단서가 포착된 구간입니다. 자동 반칙 판정이 아니므로 영상을 보며 직접 확인하세요",
+        topics: ["FOUL_JUDGMENT", "RESTART_DECISION", "VAR_INTERVENTION"],
+        clipRank: 1,
+        frameRank: 4
+    },
+    DUEL_CONTACT: {
+        title: "근접 경합 검토 구간",
+        summary:
+            "선수 간 근접 경합이나 접촉 가능성이 포착된 구간입니다. 자동 반칙 판정이 아니므로 규정 기준으로 직접 확인하세요",
+        topics: ["FOUL_JUDGMENT", "RESTART_DECISION", "VAR_INTERVENTION"],
+        clipRank: 0,
+        frameRank: 3
+    },
+    HOLDING_REVIEW: {
+        title: "잡기 경합 검토 후보",
+        summary:
+            "잡기 동작 가능성이 감지된 검토 후보 구간입니다. 자동 반칙 확정이 아니므로 규정 기준으로 직접 확인하세요",
+        topics: ["FOUL_JUDGMENT", "RESTART_DECISION", "VAR_INTERVENTION"],
+        clipRank: 0,
+        frameRank: 3
+    },
+    PUSHING_REVIEW: {
+        title: "밀기 경합 검토 후보",
+        summary:
+            "밀기 동작 가능성이 감지된 검토 후보 구간입니다. 자동 반칙 확정이 아니므로 정상 속도와 규정 기준으로 직접 확인하세요",
+        topics: ["FOUL_JUDGMENT", "RESTART_DECISION", "VAR_INTERVENTION"],
+        clipRank: 0,
+        frameRank: 3
+    },
+    TACKLE_REVIEW: {
+        title: "태클 경합 검토 후보",
+        summary:
+            "태클 동작 가능성이 감지된 검토 후보 구간입니다. 자동 반칙 확정이 아니므로 공 접촉 순서와 위험성을 직접 확인하세요",
+        topics: ["FOUL_JUDGMENT", "RESTART_DECISION", "VAR_INTERVENTION"],
+        clipRank: 0,
+        frameRank: 3
+    },
+    HANDBALL_REVIEW: {
+        title: "핸드볼 검토 후보",
+        summary:
+            "공과 팔의 근접 및 궤적 변화가 감지된 검토 후보 구간입니다. 자동 반칙 확정이 아니므로 고의성과 팔 위치를 직접 확인하세요",
+        topics: ["FOUL_JUDGMENT", "RESTART_DECISION", "VAR_INTERVENTION"],
+        clipRank: 0,
+        frameRank: 3
+    },
+    MOTION_REVIEW: {
+        title: "주요 경합·변화 구간",
+        summary:
+            "화면 변화가 크게 포착되어 직접 돌려볼 수 있는 구간입니다. 자동 반칙 판정이나 VAR 개입 판단이 아닙니다",
+        topics: ["FOUL_JUDGMENT", "RESTART_DECISION", "VAR_INTERVENTION"],
+        clipRank: 6,
+        frameRank: 7
+    }
+};
 
 // 외부 식별자의 고유 식별자 형식 검사 패턴 생성
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -153,6 +295,278 @@ const completedAutomatic = (candidate: CandidateView): boolean => {
     );
 };
 
+// 공개 가능한 규정 인용 한 건의 필수 필드 검증과 투영
+const citationEntry = (item: unknown): RuleCitation | null => {
+    // 일반 객체가 아닌 인용 항목 제외
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+        return null;
+    }
+    // 인용 원자료의 속성 참조
+    const raw = item as Record<string, unknown>;
+    // 필수 규정 인용 필드 형식 확인
+    if (
+        typeof raw.ruleId !== "string" ||
+        raw.ruleId.length === 0 ||
+        typeof raw.ruleRevision !== "number" ||
+        typeof raw.ruleContentSha256 !== "string" ||
+        typeof raw.authority !== "string" ||
+        typeof raw.edition !== "string" ||
+        typeof raw.law !== "string" ||
+        typeof raw.section !== "string" ||
+        typeof raw.relevance !== "string" ||
+        typeof raw.quoteSnapshot !== "string" ||
+        (raw.sourcePage !== null && typeof raw.sourcePage !== "string")
+    ) {
+        return null;
+    }
+    // 허용된 규정 인용 필드만 복사하여 반환
+    return {
+        ruleId: raw.ruleId,
+        ruleRevision: raw.ruleRevision,
+        ruleContentSha256: raw.ruleContentSha256,
+        authority: raw.authority as RuleCitation["authority"],
+        edition: raw.edition,
+        law: raw.law,
+        section: raw.section,
+        relevance: raw.relevance as RuleCitation["relevance"],
+        quoteSnapshot: raw.quoteSnapshot,
+        sourcePage: raw.sourcePage,
+        ...(raw.sourceUrl !== undefined
+            ? { sourceUrl: typeof raw.sourceUrl === "string" ? raw.sourceUrl : null }
+            : {})
+    };
+};
+
+// 질문별 완료 결론 값의 형식 확인과 공개 투영
+const conclusionValue = (
+    question: IncidentQuestion,
+    raw: unknown
+): PublicIncidentConclusion["value"] | null => {
+    // 비어 있는 결론 값 제외
+    if (raw === null || raw === undefined) {
+        return null;
+    }
+    // 경기 재개 질문의 재개 방식과 수혜 팀 구조 확인
+    if (question === "restart") {
+        if (typeof raw !== "object" || Array.isArray(raw)) {
+            return null;
+        }
+        const entry = raw as Record<string, unknown>;
+        if (
+            (entry.type !== "DIRECT_FREE_KICK" && entry.type !== "PENALTY_KICK") ||
+            typeof entry.beneficiaryTeamId !== "string" ||
+            entry.beneficiaryTeamId.length === 0
+        ) {
+            return null;
+        }
+        return {
+            type: entry.type,
+            beneficiaryTeamId: entry.beneficiaryTeamId
+        };
+    }
+    // 문자열 결론 값의 비어 있지 않음 확인
+    if (typeof raw !== "string" || raw.length === 0) {
+        return null;
+    }
+    // 검증된 문자열 결론 값 반환
+    return raw as PublicIncidentConclusion["value"];
+};
+
+// 완료된 질문 결론 한 건의 공개 가능 조건 확인과 비공개 필드 제거
+const conclusionEntry = (item: unknown): PublicIncidentConclusion | null => {
+    // 일반 객체가 아닌 결론 항목 제외
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+        return null;
+    }
+    // 결론 원자료의 속성 참조
+    const raw = item as Record<string, unknown>;
+    // 질문 식별자와 근거 및 인용 배열 존재 확인
+    if (
+        typeof raw.question !== "string" ||
+        !INCIDENT_QUESTIONS.has(raw.question) ||
+        !Array.isArray(raw.evidenceIds) ||
+        raw.evidenceIds.length === 0 ||
+        !raw.evidenceIds.every((id) => typeof id === "string" && id.length > 0) ||
+        !Array.isArray(raw.citations) ||
+        raw.citations.length === 0
+    ) {
+        return null;
+    }
+    // 질문별 완료 결론 값 검증
+    const question = raw.question as IncidentQuestion;
+    const value = conclusionValue(question, raw.value);
+    if (value === null) {
+        return null;
+    }
+    // 모든 규정 인용의 유효성 확인과 투영
+    const citations: RuleCitation[] = [];
+    for (const citation of raw.citations) {
+        const entry = citationEntry(citation);
+        if (!entry) {
+            return null;
+        }
+        citations.push(entry);
+    }
+    // 허용된 공개 질문 결론 필드만 반환
+    return {
+        question,
+        value,
+        evidenceIds: [...(raw.evidenceIds as readonly string[])],
+        citations
+    };
+};
+
+// 질문별 사건 평가 한 건의 공개 계약 확인과 비공개 진단 필드 제거
+const incidentEntry = (item: unknown): PublicIncidentEvaluation | null => {
+    // 일반 객체가 아닌 평가 항목 제외
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+        return null;
+    }
+    // 평가 원자료의 속성 참조
+    const raw = item as Record<string, unknown>;
+    // 필수 스키마와 평가기 판본과 범위와 식별자 및 목록 확인
+    if (
+        raw.schemaVersion !== "incident-evaluation-v1" ||
+        typeof raw.evaluatorVersion !== "string" ||
+        !INCIDENT_EVALUATORS.has(raw.evaluatorVersion) ||
+        typeof raw.scope !== "string" ||
+        !INCIDENT_SCOPES.has(raw.scope) ||
+        typeof raw.incidentId !== "string" ||
+        raw.incidentId.length === 0 ||
+        typeof raw.actionId !== "string" ||
+        raw.actionId.length === 0 ||
+        (raw.ruleVersionId !== null &&
+            (typeof raw.ruleVersionId !== "string" || raw.ruleVersionId.length === 0)) ||
+        !Array.isArray(raw.conclusions) ||
+        raw.conclusions.length === 0 ||
+        !Array.isArray(raw.notAssessed) ||
+        !raw.notAssessed.every((item) => typeof item === "string" && INCIDENT_QUESTIONS.has(item))
+    ) {
+        return null;
+    }
+    // 모든 질문 결론의 완료 요건 확인과 투영
+    const conclusions: PublicIncidentConclusion[] = [];
+    for (const conclusion of raw.conclusions) {
+        const entry = conclusionEntry(conclusion);
+        if (!entry) {
+            return null;
+        }
+        conclusions.push(entry);
+    }
+    // 비공개 진단과 원시 점수를 제외하고 공개 사건 평가 필드만 반환
+    return {
+        schemaVersion: "incident-evaluation-v1",
+        evaluatorVersion: raw.evaluatorVersion as IncidentEvaluatorVersion,
+        scope: raw.scope as IncidentScope,
+        incidentId: raw.incidentId,
+        actionId: raw.actionId,
+        ruleVersionId: raw.ruleVersionId,
+        conclusions,
+        notAssessed: [...(raw.notAssessed as readonly IncidentQuestion[])]
+    };
+};
+
+// 완료된 질문별 사건 규정 평가의 공개 가능 항목 선별
+export const completedIncidents = (
+    candidate: CandidateView
+): readonly PublicIncidentEvaluation[] => {
+    // 제외 후보이거나 사건 평가 목록이 비어 있으면 빈 목록 반환
+    if (
+        candidate.filter?.status === "EXCLUDED" ||
+        !Array.isArray(candidate.incidentEvaluations) ||
+        candidate.incidentEvaluations.length === 0
+    ) {
+        return [];
+    }
+    // 공개 계약과 완료 결론 조건을 충족한 평가만 선별
+    return candidate.incidentEvaluations.flatMap((item) => {
+        const entry = incidentEntry(item);
+        return entry ? [entry] : [];
+    });
+};
+
+// 후보에 포함된 중립 분류 코드 추출
+const sceneCategory = (candidate: CandidateView): string | null => {
+    // 확장 메타데이터의 문자열 분류값 읽음
+    const raw = (candidate as CandidateView & Readonly<{ category?: unknown }>).category;
+    // 문자열이면 대문자로 정규화하여 반환
+    return typeof raw === "string" ? raw.trim().toUpperCase() : null;
+};
+
+// 후보의 필터 영역에 담긴 확장 사유 코드 목록 추출
+const filterReasonList = (candidate: CandidateView): readonly string[] => {
+    // 필터 원자료 참조
+    const filter = candidate.filter as
+        | (CandidateView["filter"] & Readonly<{ reasons?: unknown }>)
+        | undefined;
+    // 필터가 없으면 빈 목록 반환
+    if (!filter) {
+        return [];
+    }
+    // 필터의 사유 코드와 확장 사유 목록 수집
+    const extra = Array.isArray(filter.reasons)
+        ? filter.reasons.filter((item): item is string => typeof item === "string")
+        : [];
+    // 대문자로 정규화한 필터 사유 목록 반환
+    return [...(filter.reasonCodes ?? []), ...extra].map((item) => item.trim().toUpperCase());
+};
+
+// 에피소드 감지 사유 코드나 분류에 대응하는 검토 장면 구분 조회
+const episodeKind = (
+    reasons: readonly string[],
+    category: string | null
+): ReviewSceneKind | null => {
+    // 사유 코드 목록에서 지원하는 에피소드 구분 탐색
+    for (const reason of reasons) {
+        if (Object.hasOwn(EPISODE_KINDS, reason)) {
+            return EPISODE_KINDS[reason]!;
+        }
+    }
+    // 후보 분류 코드에서 지원하는 에피소드 구분 확인
+    if (category !== null && Object.hasOwn(EPISODE_KINDS, category)) {
+        return EPISODE_KINDS[category]!;
+    }
+    // 일치하는 에피소드 구분 없음 반환
+    return null;
+};
+
+// 후보의 중립 메타데이터로 검토 보조 장면 구분 판별
+const sceneKind = (candidate: CandidateView): ReviewSceneKind => {
+    // 사유 코드 목록을 대문자로 정규화
+    const reasons = (candidate.reasons ?? []).map((item) => item.trim().toUpperCase());
+    // 필터 사유 코드 목록과 후보 중립 분류 코드 읽음
+    const filterReasons = filterReasonList(candidate);
+    const category = sceneCategory(candidate);
+    // 잡기 밀기 태클 핸드볼 에피소드 감지 사유 우선 분류
+    const episode = episodeKind([...reasons, ...filterReasons], category);
+    if (episode !== null) {
+        return episode;
+    }
+    // 관찰된 코너킥 패턴 분류
+    if (
+        candidate.sceneEvent?.kind === "CORNER_KICK" &&
+        candidate.sceneEvent.status === "OBSERVED"
+    ) {
+        // 코너킥 관찰 구분 반환
+        return "CORNER_PATTERN";
+    }
+    // 휘슬 또는 중단 단서 사유 포함 여부 확인
+    if (reasons.some((reason) => WHISTLE_REASONS.has(reason))) {
+        // 휘슬 중단 구분 반환
+        return "WHISTLE_STOP";
+    }
+    // 근접 경합 사유 또는 관련 분류 일치 여부 확인
+    if (
+        reasons.some((reason) => DUEL_REASONS.has(reason)) ||
+        (category !== null && DUEL_CATEGORIES.has(category))
+    ) {
+        // 근접 경합 구분 반환
+        return "DUEL_CONTACT";
+    }
+    // 기본 화면 변화 검토 구분 반환
+    return "MOTION_REVIEW";
+};
+
 // 완료 평가에 들지 않은 후보 중 증거가 연결된 검토 보조 장면 선별
 const reviewScenes = (
     all: readonly CandidateView[],
@@ -165,45 +579,45 @@ const reviewScenes = (
             candidate.filter?.status !== "EXCLUDED" &&
             (candidate.evidence?.length ?? 0) > 0
     );
-    // 코너킥 관찰과 클립 보유 장면을 우선으로 최대 개수 선택
-    const priority = (candidate: CandidateView): number => {
-        const corner =
-            candidate.sceneEvent?.kind === "CORNER_KICK" &&
-            candidate.sceneEvent.status === "OBSERVED";
-        const hasClip = candidate.evidence?.some((item) => item.kind === "CLIP") ?? false;
-        if (corner && hasClip) return 0;
-        if (corner) return 1;
-        if (hasClip) return 2;
-        return 3;
+    // 후보별 중립 관찰 구분 부여
+    const tagged = eligible.map((candidate) => ({
+        candidate,
+        kind: sceneKind(candidate)
+    }));
+    // 경합·휘슬·코너 관찰과 클립 보유 장면을 우선하는 순위 계산
+    const priority = (
+        entry: Readonly<{ candidate: CandidateView; kind: ReviewSceneKind }>
+    ): number => {
+        const hasClip = entry.candidate.evidence?.some((item) => item.kind === "CLIP") ?? false;
+        const spec = SCENE_SPECS[entry.kind];
+        return hasClip ? spec.clipRank : spec.frameRank;
     };
     // 우선순위 선별 뒤 사용자가 시간순으로 탐색할 수 있도록 원본 시각순 정렬
-    const chosen = [...eligible]
+    const chosen = [...tagged]
         .sort(
             (first, second) =>
                 priority(first) - priority(second) ||
-                first.startMs - second.startMs ||
-                first.index - second.index
+                first.candidate.startMs - second.candidate.startMs ||
+                first.candidate.index - second.candidate.index
         )
         .slice(0, MAX_REVIEW_SCENES)
-        .sort((first, second) => first.startMs - second.startMs || first.index - second.index);
+        .sort(
+            (first, second) =>
+                first.candidate.startMs - second.candidate.startMs ||
+                first.candidate.index - second.candidate.index
+        );
     // 내부 점수와 미검증 사실 없이 중립 관찰 안내와 증거 참조만 반환
-    return chosen.map((candidate): ReviewSceneView => {
-        const corner =
-            candidate.sceneEvent?.kind === "CORNER_KICK" &&
-            candidate.sceneEvent.status === "OBSERVED";
+    return chosen.map(({ candidate, kind }): ReviewSceneView => {
+        const spec = SCENE_SPECS[kind];
         return {
             id: candidate.id,
             index: candidate.index,
-            kind: corner ? "CORNER_PATTERN" : "MOTION_REVIEW",
-            title: corner ? "코너킥 관찰 장면" : "주요 경합·변화 구간",
-            summary: corner
-                ? "코너킥 출발 패턴이 관찰된 구간입니다. 관련 규정 기준으로 직접 확인해 보세요"
-                : "화면 변화가 크게 포착되어 직접 돌려볼 수 있는 구간입니다. 자동 반칙 판정이나 VAR 개입 판단이 아닙니다",
+            kind,
+            title: spec.title,
+            summary: spec.summary,
             startMs: candidate.startMs,
             endMs: candidate.endMs,
-            recommendedTopics: corner
-                ? ["CORNER_RESTART", "FOUL_JUDGMENT", "RESTART_DECISION"]
-                : ["FOUL_JUDGMENT", "RESTART_DECISION", "VAR_INTERVENTION"],
+            recommendedTopics: spec.topics,
             evidence: (candidate.evidence ?? []).map((item) => ({
                 evidenceId: item.evidenceId,
                 kind: item.kind
@@ -259,7 +673,12 @@ export const publicAnalysis = (result: AnalysisView): AnalysisView => {
     } = result;
     // 완료 평가를 가진 후보만 원본 시각순으로 정렬하여 공개 자료 생성
     const candidates = result.candidates
-        .filter((candidate) => completedScope(candidate) || completedAutomatic(candidate))
+        .filter(
+            (candidate) =>
+                completedScope(candidate) ||
+                completedAutomatic(candidate) ||
+                completedIncidents(candidate).length > 0
+        )
         .sort((first, second) => first.startMs - second.startMs || first.index - second.index)
         .map((candidate): CandidateView => {
             // 공개 후보에서 미검증 관측과 예전 사실 및 판단 제거
@@ -274,10 +693,13 @@ export const publicAnalysis = (result: AnalysisView): AnalysisView => {
                 automaticJudgment: _automatic,
                 varScopeEvaluation: _scope,
                 broadcastCue: _cue,
+                incidentEvaluations: _incidents,
                 ...visible
             } = candidate;
             // 완료된 범주 평가에 연결된 방송 단서만 선택
             const cue = completedScope(candidate) ? candidate.broadcastCue : null;
+            // 완료된 질문별 사건 규정 평가만 비공개 진단 없이 선별
+            const incidents = completedIncidents(candidate);
             // 비공개 관측과 기존 판단을 제거하고 완료된 질문 결과만 반환
             return {
                 ...visible,
@@ -295,6 +717,12 @@ export const publicAnalysis = (result: AnalysisView): AnalysisView => {
                               // 해당 단계의 처리 결과
                               result: publicOutcome(candidate.automaticJudgment!.result)
                           }
+                      }
+                    : {}),
+                ...(incidents.length > 0
+                    ? {
+                          // 질문별로 분리된 완료 사건 규정 평가 목록
+                          incidentEvaluations: incidents
                       }
                     : {}),
                 ...(cue
@@ -320,7 +748,8 @@ export const publicAnalysis = (result: AnalysisView): AnalysisView => {
         });
     // 영상 판독 범주 완료와 분리하여 자동 반칙 평가 완료 수 계산
     const evaluatedCount = candidates.filter(
-        (candidate) => candidate.automaticJudgment != null
+        (candidate) =>
+            candidate.automaticJudgment != null || (candidate.incidentEvaluations?.length ?? 0) > 0
     ).length;
     // 전체 반칙 완료와 구분한 부분 평가 집계 및 완료 후보만 반환
     return {

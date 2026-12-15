@@ -2,7 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { readFileSync } from "node:fs";
 import * as React from "react";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AnalysisView } from "@replay/application";
 import {
@@ -47,6 +47,8 @@ describe("ResultView", () => {
     afterEach(() => {
         // 이전 시험에서 렌더링한 화면 정리
         cleanup();
+        // 시험도구 가짜 타이머 해제
+        vi.useRealTimers();
         // 시험도구 모의동작복원 결과 처리 수행
         vi.restoreAllMocks();
     });
@@ -461,14 +463,354 @@ describe("ResultView", () => {
         );
         // 결과 화면 렌더링
         render(<ResultView analysisId={ANALYSIS} />);
-        // 확정 판정 부재 안내와 별개로 검토 보조 구역이 표시되는지 확인
+        // 확정 판정 부재 안내와 별개로 규정 가이드 구역이 표시되고 공식 판례는 제외됨 확인
         expect(
             await screen.findByRole("heading", { name: "완료된 분석 결과가 없습니다" })
         ).toBeInTheDocument();
-        expect(
-            screen.getByRole("region", { name: "검토 보조 및 공식 판례" })
-        ).toBeInTheDocument();
+        expect(screen.getByRole("region", { name: "규정 가이드" })).toBeInTheDocument();
         expect(screen.getByText(DUAL_EDITION_NOTICE)).toBeInTheDocument();
+        expect(screen.queryByRole("tab", { name: /K리그 공식 판례/ })).not.toBeInTheDocument();
+        expect(screen.queryByText("경합 과정 팔 가격 장면")).not.toBeInTheDocument();
+        expect(screen.queryByText(/협회 공식 결론/)).not.toBeInTheDocument();
+    });
+
+    it("side-by-side scene guide tabs", async () => {
+        // 완료 장면과 쉬운 규정 가이드가 함께 있는 응답 구성
+        vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+            new Response(
+                JSON.stringify({
+                    ...view,
+                    reviewAssist: {
+                        editionNotice: DUAL_EDITION_NOTICE,
+                        matchedMatchKey: "kleague2-2026-r20-cheongju-suwon",
+                        ruleGuides: reviewRuleGuides(),
+                        reviewScenes: [],
+                        precedents: officialPrecedents()
+                    }
+                })
+            )
+        );
+        // 결과 화면 렌더링
+        render(<ResultView analysisId={ANALYSIS} />);
+        // 초기 상태에서 우측 패널에 장면 설명 탭이 활성화되어 표시됨 확인
+        const guideTab = await screen.findByRole("tab", { name: "쉬운 규정 기준" });
+        expect(screen.getByRole("tab", { name: "이 장면 설명" })).toHaveAttribute(
+            "aria-selected",
+            "true"
+        );
+        expect(screen.getByText("01 / 03")).toBeInTheDocument();
+
+        // 두 번째 장면으로 이동한 뒤 쉬운 규정 기준 탭 전환 시 선택 장면과 재생기 유지 확인
+        fireEvent.click(screen.getByRole("button", { name: "다음 장면" }));
+        expect(screen.getByText("02 / 03")).toBeInTheDocument();
+        fireEvent.click(guideTab);
+        expect(guideTab).toHaveAttribute("aria-selected", "true");
+        expect(screen.getByText("02 / 03")).toBeInTheDocument();
+        expect(screen.getByRole("heading", { name: "반칙인가, 그냥 진행인가?" })).toBeInTheDocument();
+        // 결과 화면의 규정 가이드에 공식 판례가 노출되지 않음 확인
+        expect(screen.queryByText(/협회 공식 결론/)).not.toBeInTheDocument();
+        expect(screen.queryByText("경합 과정 팔 가격 장면")).not.toBeInTheDocument();
+    });
+
+    // 후보 준비 상태의 배경 재조회와 완료 전환 및 선택 장면 유지 확인
+    it("CANDIDATES_READY live refresh to COMPLETED", async () => {
+        // 가짜 타이머 활성화
+        vi.useFakeTimers();
+        // 1단계 후보 준비 응답과 2단계 완료 응답 구성
+        const phase1: AnalysisView = {
+            ...view,
+            status: "CANDIDATES_READY",
+            resultPolicy: "COMPLETED_ONLY",
+            evaluatedCount: 0,
+            completedScopeCount: 0
+        };
+        const phase2: AnalysisView = {
+            ...view,
+            status: "COMPLETED",
+            resultPolicy: "COMPLETED_ONLY",
+            evaluatedCount: 1,
+            completedScopeCount: 2,
+            candidates: [
+                { ...view.candidates[0]!, automaticJudgment: automaticJudgment() },
+                ...view.candidates.slice(1)
+            ]
+        };
+        // 초기 조회와 유지 재조회 및 완료 응답 순서 구성
+        const network = vi
+            .spyOn(globalThis, "fetch")
+            .mockResolvedValueOnce(new Response(JSON.stringify(phase1), { status: 200 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify(phase1), { status: 200 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify(phase2), { status: 200 }));
+
+        // 결과 화면 렌더링 및 초기 응답 반영
+        render(<ResultView analysisId={ANALYSIS} />);
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(0);
+        });
+
+        // 1단계 후보와 배경 정밀 분석 진행 안내 표시 확인
+        expect(
+            screen.getByText(
+                "기초 후보를 먼저 표시하고 있습니다 · 정밀 분석이 완료되면 자동으로 갱신됩니다"
+            )
+        ).toBeInTheDocument();
+        expect(screen.getByText("01 / 03")).toBeInTheDocument();
+
+        // 사용자가 두 번째 후보 장면으로 이동
+        fireEvent.click(screen.getByRole("button", { name: "다음 장면" }));
+        expect(screen.getByText("02 / 03")).toBeInTheDocument();
+
+        // 첫 배경 재조회 주기 도달 시 후보 준비 상태 유지 확인
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(2500);
+        });
+        expect(network).toHaveBeenCalledTimes(2);
+        expect(network).toHaveBeenLastCalledWith(
+            `/api/analyses/${ANALYSIS}`,
+            expect.objectContaining({ cache: "no-store" })
+        );
+        expect(
+            screen.getByText(
+                "기초 후보를 먼저 표시하고 있습니다 · 정밀 분석이 완료되면 자동으로 갱신됩니다"
+            )
+        ).toBeInTheDocument();
+        expect(screen.getByText("02 / 03")).toBeInTheDocument();
+
+        // 두 번째 배경 재조회 주기에서 완료 상태로 자동 갱신 확인
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(2500);
+        });
+        expect(network).toHaveBeenCalledTimes(3);
+        expect(screen.getByText("밀기 규정 평가 1건 · VAR 범위 분석 2건")).toBeInTheDocument();
+        expect(
+            screen.queryByText(
+                "기초 후보를 먼저 표시하고 있습니다 · 정밀 분석이 완료되면 자동으로 갱신됩니다"
+            )
+        ).not.toBeInTheDocument();
+        // 갱신 뒤에도 사용자가 선택한 후보 위치 유지 확인
+        expect(screen.getByText("02 / 03")).toBeInTheDocument();
+
+        // 완료 뒤 추가 시간이 지나도 배경 재조회 중단 확인
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(10000);
+        });
+        expect(network).toHaveBeenCalledTimes(3);
+    });
+
+    // 완료 상태의 배경 재조회 미실행 확인
+    it("COMPLETED skips background polling", async () => {
+        // 가짜 타이머 활성화
+        vi.useFakeTimers();
+        // 이미 완료된 분석 결과 응답 구성
+        const network = vi
+            .spyOn(globalThis, "fetch")
+            .mockResolvedValueOnce(
+                new Response(JSON.stringify({ ...view, status: "COMPLETED" }), { status: 200 })
+            );
+
+        // 결과 화면 렌더링 및 초기 응답 반영
+        render(<ResultView analysisId={ANALYSIS} />);
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(0);
+        });
+
+        // 완료 상태에서는 정밀 분석 진행 안내 미표시 확인
+        expect(screen.getByRole("heading", { name: "영상 검토 결과" })).toBeInTheDocument();
+        expect(
+            screen.queryByText(/정밀 분석이 완료되면 자동으로 갱신됩니다/)
+        ).not.toBeInTheDocument();
+
+        // 충분한 시간 경과 뒤에도 추가 요청 없음 확인
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(10000);
+        });
+        expect(network).toHaveBeenCalledTimes(1);
+    });
+
+    // 후보 준비 상태 언마운트 시 예약 타이머와 진행 요청 취소 확인
+    it("unmount cancels pending poll timer and inflight request", async () => {
+        // 가짜 타이머 활성화
+        vi.useFakeTimers();
+        // 첫 화면의 예약 타이머 취소 확인
+        const firstNetwork = vi
+            .spyOn(globalThis, "fetch")
+            .mockResolvedValueOnce(new Response(JSON.stringify(view), { status: 200 }));
+
+        const firstMount = render(<ResultView analysisId={ANALYSIS} />);
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(firstNetwork).toHaveBeenCalledTimes(1);
+
+        // 다음 재조회 주기 전 언마운트 실행
+        firstMount.unmount();
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(10000);
+        });
+        expect(firstNetwork).toHaveBeenCalledTimes(1);
+        firstNetwork.mockRestore();
+
+        // 진행 중인 배경 재조회 요청의 중단 신호 전달 확인
+        let pollSignal: AbortSignal | undefined;
+        const secondNetwork = vi
+            .spyOn(globalThis, "fetch")
+            .mockResolvedValueOnce(new Response(JSON.stringify(view), { status: 200 }))
+            .mockImplementationOnce(
+                (_input, init) =>
+                    new Promise((_resolve, reject) => {
+                        pollSignal = init?.signal ?? undefined;
+                        pollSignal?.addEventListener("abort", () => {
+                            reject(new DOMException("Aborted", "AbortError"));
+                        });
+                    })
+            );
+
+        const secondMount = render(<ResultView analysisId={ANALYSIS} />);
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(0);
+        });
+        // 첫 배경 재조회 시작 시점까지 이동
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(2500);
+        });
+        expect(secondNetwork).toHaveBeenCalledTimes(2);
+        expect(pollSignal?.aborted).toBe(false);
+
+        // 진행 중 요청이 있을 때 언마운트 후 중단 신호 확인
+        secondMount.unmount();
+        expect(pollSignal?.aborted).toBe(true);
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(10000);
+        });
+        expect(secondNetwork).toHaveBeenCalledTimes(2);
+    });
+
+    // 일시 오류 시 1단계 후보 보존과 완만한 재시도 복구 확인
+    it("transient poll error preserves Phase 1 candidates and recovers", async () => {
+        // 가짜 타이머 활성화
+        vi.useFakeTimers();
+        // 초기 후보 준비 뒤 네트워크 오류와 503 오류 후 완료 응답 구성
+        const network = vi
+            .spyOn(globalThis, "fetch")
+            .mockResolvedValueOnce(new Response(JSON.stringify(view), { status: 200 }))
+            .mockRejectedValueOnce(new Error("network"))
+            .mockResolvedValueOnce(new Response(null, { status: 503 }))
+            .mockResolvedValueOnce(
+                new Response(JSON.stringify({ ...view, status: "COMPLETED" }), { status: 200 })
+            );
+
+        // 결과 화면 렌더링 및 초기 응답 반영
+        render(<ResultView analysisId={ANALYSIS} />);
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(screen.getByText("01 / 03")).toBeInTheDocument();
+
+        // 네트워크 오류 뒤에도 1단계 후보 유지와 오류 화면 미전환 확인
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(2500);
+        });
+        expect(network).toHaveBeenCalledTimes(2);
+        expect(screen.getByText("01 / 03")).toBeInTheDocument();
+        expect(
+            screen.queryByRole("heading", { name: "결과를 불러오지 못했습니다" })
+        ).not.toBeInTheDocument();
+
+        // 서버 일시 오류 뒤에도 1단계 후보 유지 확인
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(2500);
+        });
+        expect(network).toHaveBeenCalledTimes(3);
+        expect(screen.getByText("01 / 03")).toBeInTheDocument();
+        expect(
+            screen.queryByRole("heading", { name: "결과를 불러오지 못했습니다" })
+        ).not.toBeInTheDocument();
+
+        // 다음 재시도에서 완료 응답 수신 시 안내 숨김과 재조회 중단 확인
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(2500);
+        });
+        expect(network).toHaveBeenCalledTimes(4);
+        expect(
+            screen.queryByText(/정밀 분석이 완료되면 자동으로 갱신됩니다/)
+        ).not.toBeInTheDocument();
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(10000);
+        });
+        expect(network).toHaveBeenCalledTimes(4);
+    });
+
+    // 연속 일시 오류 상한 도달 시 1단계 후보 보존과 재조회 중단 확인
+    it("consecutive poll error cap stops polling while keeping candidates", async () => {
+        // 가짜 타이머 활성화
+        vi.useFakeTimers();
+        // 초기 성공 뒤 반복 500 오류 응답 구성
+        const network = vi
+            .spyOn(globalThis, "fetch")
+            .mockResolvedValueOnce(new Response(JSON.stringify(view), { status: 200 }))
+            .mockImplementation(() => Promise.resolve(new Response(null, { status: 500 })));
+
+        // 결과 화면 렌더링 및 초기 응답 반영
+        render(<ResultView analysisId={ANALYSIS} />);
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(0);
+        });
+
+        // 허용 상한인 다섯 번의 연속 오류까지 재시도 수행
+        for (let step = 0; step < 5; step += 1) {
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(2500);
+            });
+        }
+        expect(network).toHaveBeenCalledTimes(6);
+        expect(screen.getByText("01 / 03")).toBeInTheDocument();
+        expect(
+            screen.queryByRole("heading", { name: "결과를 불러오지 못했습니다" })
+        ).not.toBeInTheDocument();
+        expect(
+            screen.getByText("기초 후보를 먼저 표시하고 있습니다 · 자동 갱신이 중단되었습니다")
+        ).toBeInTheDocument();
+
+        // 상한 이후 추가 시간 경과에도 재조회 중단 유지 확인
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(10000);
+        });
+        expect(network).toHaveBeenCalledTimes(6);
+    });
+
+    // 종료 응답 수신 시 1단계 후보 보존과 즉시 재조회 중단 확인
+    it.each([404, 410])(
+        "terminal poll status %d stops polling immediately",
+        async (statusCode) => {
+        // 가짜 타이머 활성화
+        vi.useFakeTimers();
+        // 초기 후보 준비 뒤 종료 응답 코드 반환 구성
+        const network = vi
+            .spyOn(globalThis, "fetch")
+            .mockResolvedValueOnce(new Response(JSON.stringify(view), { status: 200 }))
+            .mockResolvedValueOnce(new Response(null, { status: statusCode }));
+
+        // 결과 화면 렌더링 및 초기 응답 반영
+        render(<ResultView analysisId={ANALYSIS} />);
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(0);
+        });
+
+        // 첫 배경 재조회 종료 응답 뒤 즉시 중단 확인
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(2500);
+        });
+        expect(network).toHaveBeenCalledTimes(2);
+        expect(screen.getByText("01 / 03")).toBeInTheDocument();
+        expect(
+            screen.queryByRole("heading", { name: "결과를 불러오지 못했습니다" })
+        ).not.toBeInTheDocument();
+
+        // 이후 추가 시간 경과에도 재시도 없음 확인
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(10000);
+        });
+        expect(network).toHaveBeenCalledTimes(2);
     });
 
     // 실제 작업자 → 요청 경로 → 데이터베이스 → 규정 결과를 그대로 렌더링하며 영상 디코딩이나 브라우저 검증은 포함 제외

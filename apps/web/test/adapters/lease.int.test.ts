@@ -1,7 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { jobStore } from "@replay/adapters";
 import { client } from "@replay/database";
+import {
+    expiredLease,
+    heldLease,
+    openLease,
+    validLease,
+    type LeaseRow
+} from "../../src/adapters/job/lease";
 
 // 작업 임대 갱신과 마지막 시도 종료 검증
 describe.skipIf(!process.env.DATABASE_URL)("작업 수명", () => {
@@ -636,4 +644,271 @@ describe.skipIf(!process.env.DATABASE_URL)("작업 수명", () => {
             await expect(store.access(command)).resolves.toEqual({ kind: "SOURCE_UNAVAILABLE" });
         }
     );
+
+    it("SQL과 TS 임대 보유 대응 행렬과 여집합 및 마이크로초 경계", async () => {
+        // 단일 세션과 검증 영상 준비
+        const session = randomUUID();
+        const video = randomUUID();
+        sessions.push(session);
+        await database.sql`
+            insert into anonymous_sessions (id, token_hash, created_at, expires_at)
+            values (${session}, ${Buffer.from(session)}, ${now}, '2026-09-06')
+        `;
+        await database.sql`
+            insert into video_assets (
+                id, anonymous_session_id, object_key, content_sha256, content_type,
+                size_bytes, status, rights_confirmed_at, created_at, expires_at
+            ) values (
+                ${video}, ${session}, ${video}, ${hash}, 'video/mp4', 100,
+                'VALIDATING', ${now}, ${now}, '2026-09-06'
+            )
+        `;
+        // 상태 4 × 판본 2 × 소유자 2 × 토큰 2 × 기한 5 조합의 160행과 빈 임대 종료 행 및 마이크로초 행 삽입
+        const statuses = ["QUEUED", "PROCESSING", "SUCCEEDED", "FAILED"] as const;
+        const revisions = [1, 2] as const;
+        const owners = ["review-worker", "other-worker"] as const;
+        const tokens = [hash, successor] as const;
+        const deadlines = [
+            "2026-09-04T23:59:00.000Z",
+            "2026-09-04T23:59:59.999Z",
+            now,
+            "2026-09-05T00:00:00.001Z",
+            lease
+        ] as const;
+        let version = 1;
+        for (const status of statuses) {
+            for (const revision of revisions) {
+                for (const owner of owners) {
+                    for (const token of tokens) {
+                        for (const deadline of deadlines) {
+                            await database.sql`
+                                insert into processing_jobs (
+                                    id, video_asset_id, job_type, status, payload_version,
+                                    job_revision, attempt, max_attempts, lease_owner,
+                                    lease_token_hash, lease_until, stage, created_at, updated_at
+                                ) values (
+                                    ${randomUUID()}, ${video}, 'VALIDATE_VIDEO', ${status},
+                                    ${version++}, ${revision}, 1, 3, ${owner}, ${token},
+                                    ${deadline}, 'VALIDATING', ${now}, ${now}
+                                )
+                            `;
+                        }
+                    }
+                }
+            }
+        }
+        for (const status of ["QUEUED", "SUCCEEDED", "FAILED"] as const) {
+            await database.sql`
+                insert into processing_jobs (
+                    id, video_asset_id, job_type, status, payload_version,
+                    job_revision, attempt, max_attempts, stage, created_at, updated_at
+                ) values (
+                    ${randomUUID()}, ${video}, 'VALIDATE_VIDEO', ${status},
+                    ${version++}, 1, 0, 3, 'QUEUED', ${now}, ${now}
+                )
+            `;
+        }
+        // 기준 시각보다 500마이크로초 뒤인 기한 행 삽입
+        const microId = randomUUID();
+        await database.sql`
+            insert into processing_jobs (
+                id, video_asset_id, job_type, status, payload_version,
+                job_revision, attempt, max_attempts, lease_owner,
+                lease_token_hash, lease_until, stage, created_at, updated_at
+            ) values (
+                ${microId}, ${video}, 'VALIDATE_VIDEO', 'PROCESSING',
+                ${version++}, 1, 1, 3, 'review-worker', ${hash},
+                '2026-09-05 00:00:00.000500+00'::timestamptz, 'VALIDATING', ${now}, ${now}
+            )
+        `;
+        // 비교 기준 보유자 명령 값
+        const holder = { jobRevision: 1, workerId: "review-worker", leaseTokenHash: hash };
+        // SQL 조각 투영과 원본 행 열 함께 조회
+        const rows = (await database.db.execute(sql`
+            select job.id, job.status, job.job_revision, job.lease_owner,
+                   job.lease_token_hash, job.lease_until,
+                   ${heldLease(holder, now)} as sql_held,
+                   ${openLease(now)} as sql_open,
+                   ${expiredLease(now)} as sql_expired
+            from processing_jobs as job
+            where job.video_asset_id = ${video}
+        `)) as unknown as Array<
+            LeaseRow &
+                Readonly<{
+                    id: string;
+                    sql_held: boolean;
+                    sql_open: boolean | null;
+                    sql_expired: boolean;
+                }>
+        >;
+
+        expect(rows).toHaveLength(164);
+        for (const row of rows) {
+            // TS 임대 보유 판정 결과 계산
+            const tsHeld = validLease(row, holder, now);
+            if (row.id === microId) {
+                // 마이크로초 행은 V8 절사로 TS가 더 엄격해 TS 보유면 반드시 SQL 보유
+                if (tsHeld) expect(row.sql_held).toBe(true);
+                expect(row.sql_held).toBe(true);
+            } else {
+                // 밀리초 정밀도 행 전체에서 SQL과 TS 판정 완전 일치 확인
+                expect(tsHeld).toBe(row.sql_held);
+            }
+            // 처리 중 행에서 expiredLease와 openLease가 정확한 여집합임 확인
+            if (row.status === "PROCESSING") {
+                expect(row.sql_expired).toBe(!row.sql_open);
+            } else {
+                expect(row.sql_expired).toBe(false);
+            }
+        }
+    });
+
+    it("검증 부분 커밋 경합 롤백과 재제출 접수", async () => {
+        // 임대가 유효한 검증 작업 준비
+        const target = await fixture("VALIDATE_VIDEO", lease, 1);
+        const externalAnalysis = randomUUID();
+        let releaseHolder: (() => void) | undefined;
+        let signalInserted: (() => void) | undefined;
+        let holderPid = 0;
+        const holderMayCommit = new Promise<void>((resolve) => {
+            releaseHolder = resolve;
+        });
+        const holderInserted = new Promise<void>((resolve) => {
+            signalInserted = resolve;
+        });
+        // 다른 트랜잭션이 같은 영상의 분석 행을 넣고 커밋을 보류
+        const holder = database.sql.begin(async (tx) => {
+            const [conn] = await tx<{ pid: number }[]>`select pg_backend_pid() as pid`;
+            holderPid = conn!.pid;
+            await tx`
+                insert into analyses (
+                    id, anonymous_session_id, video_asset_id, status,
+                    retention_class, created_at, expires_at
+                ) values (
+                    ${externalAnalysis}, ${target.session}, ${target.video}, 'QUEUED',
+                    'TEMPORARY', ${now}, '2026-09-06'
+                )
+            `;
+            signalInserted?.();
+            await holderMayCommit;
+        });
+        await holderInserted;
+
+        // 검증 결과 제출 명령 구성
+        const command = {
+            jobId: target.job,
+            workerId: "review-worker",
+            jobRevision: 1,
+            leaseTokenHash: hash,
+            now,
+            payload: { kind: "VALIDATED" as const, durationMs: 90_000, width: 1920, height: 1080 }
+        };
+        const submitting = store.result(command);
+        // 잠금 대기를 확인한 뒤 보유 트랜잭션 커밋
+        try {
+            const deadline = Date.now() + 3000;
+            let waiting = false;
+            while (Date.now() < deadline) {
+                const [row] = await database.sql<{ waiting: boolean }[]>`
+                    select exists (
+                        select 1 from pg_stat_activity
+                        where datname = current_database()
+                          and ${holderPid} = any(pg_blocking_pids(pid))
+                    ) as waiting
+                `;
+                waiting = row!.waiting;
+                if (waiting) break;
+                await new Promise((resolve) => setTimeout(resolve, 20));
+            }
+            expect(waiting).toBe(true);
+        } finally {
+            releaseHolder?.();
+            await holder;
+        }
+
+        // 부분 커밋 대신 예외로 롤백됨 확인
+        await expect(submitting).rejects.toThrow();
+        const [jobAfterRollback] = await database.sql`
+            select status from processing_jobs where id = ${target.job}
+        `;
+        const [videoAfterRollback] = await database.sql`
+            select status from video_assets where id = ${target.video}
+        `;
+        expect(jobAfterRollback).toEqual({ status: "PROCESSING" });
+        expect(videoAfterRollback).toEqual({ status: "VALIDATING" });
+        expect(
+            await database.sql`select id from processing_job_events where job_id = ${target.job}`
+        ).toHaveLength(0);
+        expect(
+            await database.sql`select id from processing_jobs where analysis_id = ${externalAnalysis}`
+        ).toHaveLength(0);
+
+        // 같은 본문 재제출은 커밋된 분석을 보고 정상 접수와 분석 작업 생성 확인
+        await expect(store.result(command)).resolves.toEqual({ kind: "ACCEPTED" });
+        const [analysisJob] = await database.sql`
+            select job_type, status from processing_jobs where analysis_id = ${externalAnalysis}
+        `;
+        expect(analysisJob).toEqual({ job_type: "ANALYZE_VIDEO", status: "QUEUED" });
+    });
+
+    it("만료 조건 EXPLAIN에서 임대 색인 사용", async () => {
+        // 순차 스캔을 끈 트랜잭션에서 expiredLease 조건의 계획 확인
+        const plan = await database.db.transaction(async (tx) => {
+            await tx.execute(sql`set local enable_seqscan = off`);
+            const rows = (await tx.execute(sql`
+                explain select job.id from processing_jobs as job
+                where job.job_type = 'ANALYZE_VIDEO' and ${expiredLease(now)}
+            `)) as unknown as Array<Readonly<{ "QUERY PLAN": string }>>;
+            return rows.map((row) => row["QUERY PLAN"]).join("\n");
+        });
+
+        expect(plan).toContain("processing_jobs_lease_idx");
+    });
+
+    it("분석 저장의 다른 종류 작업과 부재 작업 거절 분류 통일", async () => {
+        // 처리 중 검증 작업과 대기 검증 작업 준비
+        const active = await fixture("VALIDATE_VIDEO", lease, 1);
+        const queued = await fixture("VALIDATE_VIDEO", null, 0);
+        const payload = {
+            kind: "ANALYZED" as const,
+            pipelineVersion: "video-baseline-v1" as const,
+            limitations: [] as string[],
+            shots: [],
+            candidates: []
+        };
+
+        // 처리 중 다른 종류 작업은 STALE_LEASE 반환 확인
+        await expect(
+            store.result({
+                jobId: active.job,
+                workerId: "review-worker",
+                jobRevision: 1,
+                leaseTokenHash: hash,
+                now,
+                payload
+            })
+        ).resolves.toEqual({ kind: "STALE_LEASE" });
+        // 대기 중 다른 종류 작업은 ALREADY_FINISHED 반환 확인
+        await expect(
+            store.result({
+                jobId: queued.job,
+                workerId: "review-worker",
+                jobRevision: 1,
+                leaseTokenHash: hash,
+                now,
+                payload
+            })
+        ).resolves.toEqual({ kind: "ALREADY_FINISHED" });
+        // 존재하지 않는 작업 식별자만 NOT_FOUND 반환 확인
+        await expect(
+            store.result({
+                jobId: randomUUID(),
+                workerId: "review-worker",
+                jobRevision: 1,
+                leaseTokenHash: hash,
+                now,
+                payload
+            })
+        ).resolves.toEqual({ kind: "NOT_FOUND" });
+    });
 });

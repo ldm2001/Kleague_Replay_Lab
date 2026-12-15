@@ -92,11 +92,19 @@ describe("AssistPanel", () => {
         ).toBeInTheDocument();
     });
 
-    it("match precedent highlight category filter", () => {
-        // 검토 보조 패널 렌더링
+    it("result page hides precedents", () => {
+        // 결과 화면용 검토 보조 패널 렌더링
         render(<AssistPanel analysisId="analysis-1" assist={assistFixture()} />);
-        // 공식 판례 탭 선택
-        fireEvent.click(screen.getByRole("tab", { name: /K리그 공식 판례/ }));
+        // 공식 판례 탭과 협회 결론 카드가 결과 화면에 노출되지 않음 확인
+        expect(screen.queryByRole("tab", { name: /K리그 공식 판례/ })).not.toBeInTheDocument();
+        expect(screen.queryByText(/협회 공식 결론/)).not.toBeInTheDocument();
+        expect(screen.queryByText("경합 과정 팔 가격 장면")).not.toBeInTheDocument();
+        expect(screen.queryByRole("link", { name: "판례 아카이브" })).not.toBeInTheDocument();
+    });
+
+    it("standalone precedent highlight category filter", () => {
+        // 독립 아카이브 모드 렌더링
+        render(<AssistPanel assist={assistFixture()} standalone />);
         // 현재 경기 공식 브리핑 배지 표시 확인
         expect(screen.getAllByText("현재 영상 경기 공식 브리핑").length).toBeGreaterThan(0);
 
@@ -136,5 +144,18 @@ describe("AssistPanel", () => {
                 expect(name).not.toMatch(/^IFAB /);
             }
         }
+    });
+
+    it("foul guide includes tackle and handball checkpoints with dual edition clauses", () => {
+        // 검토 보조 패널 렌더링
+        render(<AssistPanel analysisId="analysis-1" assist={assistFixture()} />);
+        // 태클과 핸드볼 체크포인트 표시 확인
+        expect(screen.getByText(/태클 시 공 먼저 터치/)).toBeInTheDocument();
+        expect(screen.getByText(/무조건 노파울 아님/)).toBeInTheDocument();
+        expect(screen.getByText(/핸드볼 \(겨드랑이 아래 팔·손\)/)).toBeInTheDocument();
+        // 두 판본의 핸드볼과 위험한 플레이 조항 한글 이름 표시 확인
+        expect(screen.getAllByText("핸드볼 반칙 기준")).toHaveLength(2);
+        expect(screen.getAllByText("핸드볼 득점 취소")).toHaveLength(2);
+        expect(screen.getAllByText("위험한 플레이")).toHaveLength(2);
     });
 });

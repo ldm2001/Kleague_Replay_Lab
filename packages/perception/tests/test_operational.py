@@ -1,162 +1,17 @@
-# 불변 관측 복사와 수정 오류 도구 읽음
-from dataclasses import replace
-# 압축 진단 기록 읽기 도구 읽음
-import gzip
 # 원본과 가중치의 해시 계산 도구 읽음
 import hashlib
 # 기록 직렬화와 읽기 도구 읽음
 import json
 # 시험 파일 경로 도구 읽음
 from pathlib import Path
-# 격리 명령 실행 도구 읽음
-import subprocess
 # 가벼운 모의 객체 생성 도구 읽음
 from types import SimpleNamespace
 # 예외 기대와 반복 사례 검증 도구 읽음
 import pytest
+# 공용 운영 관측 시험 도우미 읽음
+from fixtures.pipeline import bundle, records, video
 # 시험에 필요한 인식 구현과 자료 계약 읽음
 from replay_perception import operational
-# 시험에 필요한 인식 구현과 자료 계약 읽음
-from replay_perception.models import Detection
-# 시험에 필요한 인식 구현과 자료 계약 읽음
-from replay_perception.observations import RoleDetection
-# 시험에 필요한 검증 도구와 의존성 읽음
-from test_objects import scene
-
-# 시험 영상 생성
-def video(path, duration="0.5", fps="10"):
-    # 시험 명령 실행 결과 생성
-    result = subprocess.run(
-        [
-            "ffmpeg",
-            "-nostdin",
-            "-v",
-            "error",
-            "-n",
-            "-f",
-            "lavfi",
-            "-i",
-            f"color=c=0x2d822d:s=320x360:r={fps}:d={duration}",
-            "-c:v",
-            "ffv1",
-            str(path),
-        ],
-        capture_output=True,
-        # 문자열 자료의 호출 조건 지정
-        text=True,
-        # 제한 시간의 호출 조건 지정
-        timeout=20,
-    )
-    # 외부 명령 종료 코드 값이 0인지 확인
-    assert result.returncode == 0, result.stderr
-
-
-# 실제 외부 실행을 대신할 시험 객체 정의
-class Detector:
-    # 원본과 모델 출처의 시험 항목 구성
-    provenance = {
-        # 승인 모델 식별자의 시험값 지정
-        "model_id": "synthetic-detector",
-        # 고정 모델 판본의 시험값 지정
-        "revision": "test",
-        # 자산 파일 명세의 시험값 지정
-        "files": {"model.safetensors": "a" * 64},
-    }
-
-    # 초기 상태와 입력 계약 구성
-    def __init__(self, empty=False):
-        # 호출 이력의 0 설정
-        self.calls = 0
-        # 빈 검출 결과 준비
-        self.empty = empty
-
-    # 모의 예측 반환
-    def predict(self, rgb):
-        # 호출 이력 갱신
-        self.calls += 1
-        # 배열 차원 값이 360 · 320 · 3인지 확인
-        assert rgb.shape == (360, 320, 3)
-        # 모의 예측 결과 반환
-        return () if self.empty else (Detection(0, "person", (100, 55, 180, 278), .99),)
-
-
-# 실제 외부 실행을 대신할 시험 객체 정의
-class Roles:
-    # 원본과 모델 출처의 시험 항목 구성
-    provenance = {
-        # 승인 모델 식별자의 시험값 지정
-        "model_id": "synthetic-role",
-        # 고정 모델 판본의 시험값 지정
-        "revision": "test",
-        # 자산 파일 명세의 시험값 지정
-        "files": {"yolo-football-player-detection.pt": "b" * 64},
-    }
-    # 마지막 입력 좌표 변환의 값 없음 설정
-    transform = None
-
-    # 초기 상태와 입력 계약 구성
-    def __init__(self):
-        # 호출 이력의 0 설정
-        self.calls = 0
-
-    # 모의 예측 반환
-    def predict(self, rgb):
-        # 호출 이력 갱신
-        self.calls += 1
-        # 역할 모델의 상자와 점수 관측 반환
-        return (RoleDetection(0, "referee", (100, 55, 180, 278), .99),)
-
-
-# 실제 외부 실행을 대신할 시험 객체 정의
-class Poses:
-    # 원본과 모델 출처의 시험 항목 구성
-    provenance = {
-        # 승인 모델 식별자의 시험값 지정
-        "model_id": "synthetic-pose",
-        # 고정 모델 판본의 시험값 지정
-        "revision": "test",
-        # 자산 파일 명세의 시험값 지정
-        "files": {"model.safetensors": "c" * 64},
-    }
-
-    # 초기 상태와 입력 계약 구성
-    def __init__(self, fail_after=None):
-        # 호출 이력의 0 설정
-        self.calls = 0
-        # 실패 전 허용할 처리 수 준비
-        self.fail_after = fail_after
-
-    # 모의 예측 반환
-    def predict(self, rgb, detections):
-        # 모의 예측 입력의 조건에 따른 분기
-        if self.fail_after is not None and self.calls >= self.fail_after:
-            # 모의 예측의 예외 상황 재현
-            raise RuntimeError("POSE_INFERENCE_FAILED")
-        # 호출 이력 갱신
-        self.calls += 1
-        # 기준 시험 객체 준비
-        prototype = scene(kind="none", boundary=False)[2][0]
-        # 지정 필드만 바꾼 시험 관측 목록의 비교 자료 반환
-        return tuple(
-            replace(prototype, detection_id=item.detection_id, source_box=item.box)
-            for item in detections
-        )
-
-# 모델 묶음 생성
-def bundle(**kwargs):
-    # 모델 묶음 결과 반환
-    return operational.ObserverModels(
-        Detector(empty=kwargs.get("empty", False)),
-        Roles(),
-        Poses(fail_after=kwargs.get("fail_after")),
-    )
-
-# 저장 기록 읽음
-def records(result):
-    # 파일 또는 연결 자원의 사용 구간 시작
-    with gzip.open(result["artifact"]["path"], "rt") as stream:
-        # 직렬화 문자열에서 읽은 자료 목록 반환
-        return [json.loads(line) for line in stream]
 
 # 동일 원본 시각의 세 관측기와 비공개 산출물 연결 확인
 def test_full_pipeline(tmp_path):
@@ -615,3 +470,147 @@ def test_candidate_windows(tmp_path):
     assert frames[0]["continuityId"] == frames[1]["continuityId"]
     assert frames[2]["continuityId"] > frames[1]["continuityId"]
     assert frames[2]["continuityId"] == frames[3]["continuityId"]
+
+# 프레임 관측기 연결의 카메라 기록 직렬화와 미지정 시 생략 확인
+def test_frame_observer(tmp_path, monkeypatch):
+    # 원본 입력 준비
+    source = tmp_path / "source.mkv"
+    # 디코더 검사용 합성 영상 실행
+    video(source)
+    # 관측기 미지정 실행에서 프레임 카메라 키 미포함 확인
+    baseline = operational.observations(
+        source, tmp_path / "baseline", bundle(empty=True), duration_ms=500
+    )
+    baseline_frames = [row for row in records(baseline) if row["kind"] == "FRAME"]
+    assert len(baseline_frames) == 5
+    assert all("camera" not in row for row in baseline_frames)
+    # 호출 인자와 전달된 기록 프레임의 카메라 보관 상태 추적
+    calls = []
+    seen_frames = []
+    actual_tracker = operational.InteractionTracker
+
+    # 전달된 기록 프레임의 카메라 필드를 수집하는 추적기 대역
+    class SpyTracker(actual_tracker):
+
+        # 상호작용 갱신 시 기록 프레임의 카메라 관측 보존
+        def interactions(self, frame, roles):
+            seen_frames.append(frame)
+            return super().interactions(frame, roles)
+
+    # 표본마다 합성 카메라 변환 기록 반환
+    def observer(rgb, continuity_id, timestamp_ms):
+        calls.append((rgb.shape, continuity_id, timestamp_ms))
+        if timestamp_ms == 0:
+            return {
+                "state": "UNAVAILABLE",
+                "reason": "NO_PREVIOUS_FRAME",
+                "fromTimestampMs": None,
+                "affine": None,
+                "inlierRatio": None,
+                "residual": None,
+            }
+        return {
+            "state": "MEASURED",
+            "reason": None,
+            "fromTimestampMs": timestamp_ms - 100,
+            "affine": [1.0, 0.0, 2.0, 0.0, 1.0, -1.0],
+            "inlierRatio": 0.9,
+            "residual": 0.2,
+        }
+
+    monkeypatch.setattr(operational, "InteractionTracker", SpyTracker)
+    observed = operational.observations(
+        source,
+        tmp_path / "observed",
+        bundle(empty=True),
+        duration_ms=500,
+        frame_observer=observer,
+    )
+    assert observed["processingStatus"] == "COMPLETE"
+    assert calls == [((360, 320, 3), 0, ms) for ms in (0, 100, 200, 300, 400)]
+    observed_frames = [row for row in records(observed) if row["kind"] == "FRAME"]
+    assert len(observed_frames) == 5
+    assert observed_frames[0]["camera"]["state"] == "UNAVAILABLE"
+    assert observed_frames[1]["camera"]["state"] == "MEASURED"
+    assert observed_frames[1]["camera"]["fromTimestampMs"] == 0
+    assert all("camera" not in row["frame"] for row in observed_frames)
+    assert [item.camera for item in seen_frames] == [row["camera"] for row in observed_frames]
+    # 관측기가 빈 값을 반환하면 카메라 키 생략 확인
+    seen_frames.clear()
+    skipped = operational.observations(
+        source,
+        tmp_path / "skipped",
+        bundle(empty=True),
+        duration_ms=500,
+        frame_observer=lambda rgb, continuity_id, timestamp_ms: None,
+    )
+    skipped_frames = [row for row in records(skipped) if row["kind"] == "FRAME"]
+    assert all("camera" not in row for row in skipped_frames)
+    assert all(item.camera is None for item in seen_frames)
+    # 잘못된 카메라 기록 형식의 기록 프레임 거부 확인
+    with pytest.raises(TypeError, match="RECORDED_CAMERA_INVALID"):
+        operational.RecordedFrame(seen_frames[0].sample, (), 0, 0, camera="invalid")
+    # 관측기 비사전 반환의 카메라 단계 실패 기록 확인
+    failed = operational.observations(
+        source,
+        tmp_path / "failed",
+        bundle(empty=True),
+        duration_ms=500,
+        frame_observer=lambda rgb, continuity_id, timestamp_ms: "invalid",
+    )
+    assert failed["processingStatus"] == "PARTIAL"
+    assert records(failed)[-1]["failedStage"] == "CAMERA"
+
+# 사용자 지정 표본 간격 적용과 허용 범위 밖 간격 거부 확인
+def test_sample_interval(tmp_path):
+    # 20fps 합성 영상 준비
+    source = tmp_path / "high-fps.mkv"
+    video(source, "0.5", "20")
+    # 50밀리초 고주파 표본 관측 실행
+    fast = operational.observations(
+        source,
+        tmp_path / "fast",
+        bundle(empty=True),
+        duration_ms=500,
+        sample_interval_ms=50,
+    )
+    assert fast["processingStatus"] == "COMPLETE"
+    assert fast["coverage"] == {
+        "startMs": 0,
+        "endMs": 500,
+        "sampleIntervalMs": 50,
+        "expectedSamples": 10,
+        "processedSamples": 10,
+        "failedSamples": 0,
+    }
+    fast_rows = records(fast)
+    assert fast_rows[0]["sampling"]["intervalMs"] == 50
+    assert fast_rows[0]["tracker"]["frame_rate"] == 20.0
+    assert [row["frame"]["timestampMs"] for row in fast_rows if row["kind"] == "FRAME"] == list(
+        range(0, 500, 50)
+    )
+    # 250밀리초 저주파 표본 관측 실행
+    slow = operational.observations(
+        source,
+        tmp_path / "slow",
+        bundle(empty=True),
+        duration_ms=500,
+        sample_interval_ms=250,
+    )
+    assert slow["processingStatus"] == "COMPLETE"
+    assert slow["coverage"]["sampleIntervalMs"] == 250
+    assert slow["coverage"]["expectedSamples"] == 2
+    assert slow["coverage"]["processedSamples"] == 2
+    assert [
+        row["frame"]["timestampMs"] for row in records(slow) if row["kind"] == "FRAME"
+    ] == [0, 250]
+    # 허용 범위 밖 또는 비정수 표본 간격의 모델 실행 전 거부 확인
+    for index, invalid in enumerate((49, 501, 0, -50, True, 100.0)):
+        models = bundle(empty=True)
+        output = tmp_path / f"invalid-{index}"
+        with pytest.raises(ValueError, match="SAMPLE_INTERVAL_INVALID"):
+            operational.observations(
+                source, output, models, duration_ms=500, sample_interval_ms=invalid
+            )
+        assert not output.exists()
+        assert models.detector.calls == 0

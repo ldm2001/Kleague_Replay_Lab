@@ -135,6 +135,39 @@
         "quoteSnapshot": "Careless is when a player shows a lack of attention or consideration when making a challenge or acts without precaution. No disciplinary sanction is needed. Reckless is when a player acts with disregard to the danger to, or consequences for, an opponent and must be cautioned. Using excessive force is when a player exceeds the necessary use of force and/or endangers the safety of an opponent and must be sent off."
       }
     ],
+    "LAW_12_HANDBALL": [
+      {
+        "key": "law-12-1-handball",
+        "revision": 1,
+        "law": "12",
+        "section": "1",
+        "relevance": "PRIMARY",
+        "sourcePage": "116",
+        "quoteSnapshot": "규정 요약: 팔의 상단 경계는 겨드랑이 하단 선이며 모든 손·팔 접촉이 반칙은 아니다. 손·팔을 공 쪽으로 움직이는 등 고의적 접촉이거나 신체 동작으로 정당화되지 않게 몸을 부자연스럽게 키운 접촉이면 핸드볼 반칙이다. 골키퍼는 자기 페널티 지역 밖에서 일반 선수와 동일한 핸드볼 제약을 받는다."
+      }
+    ],
+    "LAW_12_HANDBALL_GOAL": [
+      {
+        "key": "law-12-1-handball-goal",
+        "revision": 1,
+        "law": "12",
+        "section": "1",
+        "relevance": "PRIMARY",
+        "sourcePage": "116",
+        "quoteSnapshot": "규정 요약: 우발적이더라도 손·팔에 직접 맞아 상대 골문에 득점(골키퍼 포함)하거나 손·팔 접촉 직후 본인이 상대 골문에 득점하면 핸드볼 반칙이다."
+      }
+    ],
+    "LAW_12_DANGEROUS_PLAY": [
+      {
+        "key": "law-12-2-dangerous-play",
+        "revision": 1,
+        "law": "12",
+        "section": "2",
+        "relevance": "PRIMARY",
+        "sourcePage": "118",
+        "quoteSnapshot": "규정 요약: 공을 플레이하려는 동작이 본인이나 상대의 부상 위험을 초래하거나 가까운 상대의 플레이를 방해하는 비접촉 위험 플레이는 간접 프리킥 사안으로 별도 평가한다."
+      }
+    ],
     "VAR_REVIEWABLE_CATEGORIES": [
       {
         "key": "var-1-1-categories",

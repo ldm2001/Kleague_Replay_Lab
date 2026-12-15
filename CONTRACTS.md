@@ -33,12 +33,12 @@
 | Worker 통신 | `video-observations-v7` | 신규 FRAME 실측 점 시각 및 2단계 보강(`ENRICH_PERCEPTION`) 계약이며 서버와 Worker 헤더 일치 필요 |
 | 시각 인식 요약 | `perception-run-v1` | 기존 저장·조회 호환 |
 | 시각·음향 인식 요약 | `perception-run-v2` | 기본 관측 경로이며 음향은 비공개 자료 |
-| 일반 상호작용 관측 | `interaction-observation-v1` | 기존 압축 산출물을 서버가 읽어 `private-incidents-v1` 비공개 색인으로 저장 |
+| 일반 상호작용 관측 | `interaction-observation-v1` · `v2` · `v3` | 기존 압축 산출물(`v1`), 카메라 보정 변위·속도 병기(`v2`), 밀기 상체·태클 하체·`sports ball` 확장(`v3`, 47개 측정)을 수용하며 `v1`/`v2` 완전 하위 호환 |
+| 단일 인물·공 관측 | `ball-arm-observation-v1` | 핸드볼 전용 단일 선수+공 중립 관측(16개 측정 · 겨드랑이 소매선 경계 분리 · 별도 선택 산출물 `ball-arm-observations.jsonl.gz`) |
 | 기존 자동 밀기 평가 | `automatic-review-v1` | 후보별 차단·완료 저장 경로가 있으며 운영 사실 생산자 목록은 비어 있음 |
-| 유형별 사건 관측 | `incident-record-v1` | 독립 유형·방향 가설이 있는 관측의 서버 변환과 비공개 저장 지원이며 실제 판별 방법은 미구현 |
-| 유형별 사건 평가 | `incident-evaluation-v1` | 독립 잡기 평가기 지원이며 기존 자동 밀기 저장 계약과 별개 |
-| 잡기 평가 방법 | `holding-criteria-v2` | 승인 관측의 모순 보류와 사실별 비공개 진단 보존 |
-| 규정 에이전트 보정 | `agent-calibration-v1` | 진단 전용 보정 자료이며 운영 승인과 공개 및 판본 연결이 아니고 문턱은 상태 `UNCALIBRATED`의 제안 자리값 |
+| 유형별 사건 관측 | `incident-record-v1` | 4대 유형 공통 에피소드 변환(`episodeRecord`, 핸드볼 `targetActorId: null` 포함)과 기존 잡기 변환 지원 · 운영 승인 목록은 비어 있음 |
+| 유형별 사건 평가 | `incident-evaluation-v1` | 4대 반칙 평가기(`holding-criteria-v2` · `pushing-criteria-v1` · `tackle-criteria-v1` · `handball-criteria-v1`)와 디스패처(`dispatch.ts`) 지원 · 완료 질문만 `report.ts`로 공개 |
+| 규정 에이전트 보정 | `agent-calibration-v1` · `{pushing,tackle,handball}-calibration-v1` | 4대 유형별 진단·결정론적 스킬 보정 자료이며 운영 승인·판본 연결과 분리되고 문턱은 `UNCALIBRATED` 자리값 |
 | 규정 에이전트 판례 입력 | `agent-case-input-v1` | 진단 전용 사건 입력이며 운영 승인과 공개 및 판본 연결이 아님 |
 | 규정 에이전트 진단 묶음 | `agent-review-v1` | 진단 전용 판본별 묶음이며 저장소 밖에만 보관하고 운영 승인과 공개 및 판본 연결이 아님 |
 
@@ -84,13 +84,13 @@ v5 Worker는 v6 서버의 작업 요청과 내부 사건 조회에서 인증 후
 결과 거부는 같은 제출을 다시 보냈을 때 바뀌는지로 나눈다
 `INVALID_REQUEST`·`INVALID_INPUT`과 `INVALID_RESULT`의 `SOURCE`·`ARTIFACT`·`REFERENCE`·`CONTEXT`는 결정적 거부다
 Worker는 결정적 거부를 같은 임대의 `FAILED` 제출로 마감하며 실패 부호는 `WORKER_RESULT_REJECTED`이고 재시도하지 않는다
-`INVALID_RESULT`의 `STORAGE`·`VERIFICATION_UNAVAILABLE`은 일시 장애로 보고 임대 만료 뒤 재실행 경로를 유지한다
+`INVALID_RESULT`의 `STORAGE`는 API에서 일시 장애 `503`으로 응답해 Worker가 같은 본문을 백오프로 재전송하게 하며, 구형 `400` `STORAGE`·`VERIFICATION_UNAVAILABLE` 응답도 결정적 거부로 닫지 않고 임대 만료 뒤 재실행 경로를 유지한다
 관측 단계는 산출물 형식 오류를 `ARTIFACT`로, 증거 참조 불일치를 `REFERENCE`로, 실제 저장소 호출 실패만 `STORAGE`로 반환한다
 저장소의 검증 상한 초과는 저장소 장애가 아닌 확인할 수 없는 객체로 분류한다
 관측 단계의 문맥·승인·평가 예외는 서버 오류로 전달한다
 
 Worker 처리 실패는 같은 작업을 다시 실행하면 바뀔 수 있는지로 나눈다
-호출 안 재시도를 소진한 원본 다운로드·증거 권한·증거 업로드의 일시 장애는 `WORKER_TRANSIENT_ERROR`와 `retryable: true`의 `FAILED`로 제출한다
+호출 안 재시도를 소진한 원본 다운로드·증거 권한·증거 업로드의 일시 장애는 `WORKER_TRANSIENT_ERROR`와 `retryable: true`의 `FAILED`로, 로컬 자원 고갈(`MemoryError`·`ENOSPC`·`ENOMEM`·`EMFILE`·`ENFILE`)은 `WORKER_RESOURCE_ERROR`와 `retryable: true`의 `FAILED`로 제출한다
 증거 업로드는 최초 기록 조건의 반복 결과가 모호하므로 호출 안에서 다시 보내지 않고 작업 재실행으로 넘긴다
 그 밖의 처리 예외와 증거 업로드의 결정적 상태 오류는 `WORKER_ERROR`와 `retryable: false`로 제출한다
 결과·진행 요청 자체의 일시 장애는 실패를 제출하지 않고 임대 만료 뒤 재선점 경로를 유지한다
@@ -99,6 +99,7 @@ Worker 처리 실패는 같은 작업을 다시 실행하면 바뀔 수 있는�
 재대기는 분석·영상 상태를 바꾸지 않고 실패 부호를 담은 `REQUEUED` 작업 이력만 남긴다
 조건 하나라도 빠지면 작업·분석을 `FAILED`로 닫고 검증 작업의 영상을 `REJECTED`로 바꾸는 기존 마감을 따른다
 재대기 뒤 같은 실패 결과의 재전송은 `ALREADY_FINISHED`로 응답한다
+결과 제출·사전 검사·증거 권한의 임대 불일치 거절은 `adapters/job/lease.ts`의 단일 기준으로 분류하며 작업 행이 없을 때만 `NOT_FOUND`·`PROCESSING` 불일치는 `STALE_LEASE`·그 밖 상태(`QUEUED` 포함)는 `ALREADY_FINISHED`를 반환한다(분석 저장의 다른 작업 유형도 같은 `refusal` 분류를 따름)
 
 임대 만료로 끝난 시도도 종료 이력 하나로 마감한다
 비최종 시도의 만료 작업을 다시 선점하면 같은 트랜잭션에서 `CLAIMED`보다 먼저 직전 판본·시도의 `REQUEUED`를 남긴다
@@ -121,6 +122,7 @@ Worker 처리 실패는 같은 작업을 다시 실행하면 바뀔 수 있는�
 `JobStore.result`는 결과 저장 트랜잭션을 소유한다
 잠금 이후 현재 작업 임대·revision·원본·규정 문맥·보존 기한을 다시 검사한다
 후보·증거·관측 요약·자동 평가·완료 상태·이벤트 저장과 최종 만료 검사 실패는 이 트랜잭션 안에서 함께 되돌린다
+실패·검증 저장 문장은 보유·쓰기 사실을 반환해 트랜잭션 안에서 불변식(`held === written`, 단 검증의 원본 비생존 거부 제외)을 검사하며 위반 시 예외를 던져 트랜잭션 전체를 롤백하고 500을 반환해 쓰기가 있는 부분 커밋과 비접수 응답의 동시 발생을 막는다
 부수 함수로 분리하더라도 같은 트랜잭션을 전달하며 저장 단계별 독립 커밋을 만들지 않는다
 객체 저장소 읽기와 미디어 업로드는 DB 트랜잭션 밖에 있고 DB 롤백이 객체 바이트를 삭제하지 않는다
 

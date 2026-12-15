@@ -1,0 +1,89 @@
+{
+  "schemaVersion": "tackle-calibration-v1",
+  "method": {
+    "id": "brain-agent",
+    "version": "1"
+  },
+  "status": "UNCALIBRATED",
+  "reportSha256": null,
+  "facts": {
+    "actionObserved": {
+      "skill": "tackleAction",
+      "priority": 1,
+      "requires": [],
+      "rule": {
+        "nearBelow": 0.18,
+        "farAbove": 0.35,
+        "slideMinDeg": 35,
+        "maxFrameGapMs": 100,
+        "minMs": 100,
+        "minCoverage": 0.6
+      }
+    },
+    "legExtended": {
+      "skill": "tackleLeg",
+      "priority": 2,
+      "requires": ["actionObserved"],
+      "rule": {
+        "confirmStraightDeg": 155,
+        "refuteBentDeg": 120,
+        "minCoverage": 0.6
+      }
+    },
+    "footRaised": {
+      "skill": "tackleFoot",
+      "priority": 3,
+      "requires": ["actionObserved"],
+      "rule": {
+        "confirmRaisedRatio": 0.25,
+        "refuteLowRatio": 0.08,
+        "minCoverage": 0.6
+      }
+    },
+    "challengingForBall": {
+      "skill": "tackleChallenge",
+      "priority": 4,
+      "requires": ["actionObserved"],
+      "rule": {
+        "ballNearRatio": 0.15,
+        "ballFarRatio": 0.35,
+        "confirmApproach": 0.4,
+        "refuteApproach": 0.05,
+        "minCoverage": 0.6
+      }
+    },
+    "ballContact": {
+      "skill": "tackleBall",
+      "priority": 5,
+      "requires": ["actionObserved"],
+      "rule": {
+        "confirmBallDist": 0.25,
+        "refuteBallDist": 0.6,
+        "confirmDeflectDeg": 25,
+        "confirmSpeedRatio": 0.35,
+        "minCoverage": 0.6
+      }
+    },
+    "opponentContact": {
+      "skill": "tackleContact",
+      "priority": 6,
+      "requires": ["actionObserved"],
+      "rule": {
+        "confirmLegDist": 0.2,
+        "refuteLegDist": 0.55,
+        "confirmSpeedDrop": 0.35,
+        "confirmFallDeg": 25,
+        "postWindowMs": 300,
+        "minCoverage": 0.6
+      }
+    },
+    "ballContactBeforeOpponent": {
+      "skill": "tackleOrder",
+      "priority": 7,
+      "requires": ["ballContact", "opponentContact"],
+      "rule": {
+        "orderMarginMs": 67
+      }
+    }
+  }
+}

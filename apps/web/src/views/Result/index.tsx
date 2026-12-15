@@ -11,8 +11,26 @@ import { SceneView } from "../../components/SceneView";
 // 결과 조회 중과 조회 성공 및 실패를 구분할 상태 형식 정의
 type State =
     | Readonly<{ kind: "LOADING" }>
-    | Readonly<{ kind: "READY"; analysis: AnalysisView }>
+    | Readonly<{ kind: "READY"; analysis: AnalysisView; polling: boolean }>
     | Readonly<{ kind: "ERROR" }>;
+
+// 후보 준비 상태의 배경 재조회 간격 밀리초
+const POLL_MS = 2500;
+// 배경 재조회 연속 일시 오류 허용 상한
+const POLL_ERROR_LIMIT = 5;
+// 배경 재조회를 즉시 중단하는 종료 응답 코드
+const TERMINAL_STATUS = new Set([404, 410]);
+// 후보 준비 상태의 배경 재조회 안내 문구
+const NOTICE = {
+    // 배경 정밀 분석 재조회 진행 안내
+    active: "기초 후보를 먼저 표시하고 있습니다 · 정밀 분석이 완료되면 자동으로 갱신됩니다",
+    // 반복 오류 또는 종료 응답 뒤 자동 재조회 중단 안내
+    idle: "기초 후보를 먼저 표시하고 있습니다 · 자동 갱신이 중단되었습니다"
+} as const;
+
+// 요청 취소 오류 여부 확인
+const abortError = (error: unknown): boolean =>
+    error instanceof DOMException && error.name === "AbortError";
 
 // 화면 요소 구성
 export function ResultView({ analysisId }: Readonly<{ analysisId: string }>) {
@@ -22,21 +40,125 @@ export function ResultView({ analysisId }: Readonly<{ analysisId: string }>) {
     // 서버 결과가 완료된 평가만 공개하는 정책인지 확인
     const completedOnly =
         state.kind === "READY" && state.analysis.resultPolicy === "COMPLETED_ONLY";
-    // 확인된 경기 판례가 연결된 경우 상단 경기 표기 조회
-    const matchedPrecedent =
-        state.kind === "READY" && state.analysis.reviewAssist?.matchedMatchKey
-            ? (state.analysis.reviewAssist.precedents.find(
-                  (item) => item.matchKey === state.analysis.reviewAssist?.matchedMatchKey
-              ) ?? null)
-            : null;
+    // 후보 준비 상태에서 배경 정밀 분석이 이어지는지 확인
+    const candidatesReady =
+        state.kind === "READY" && state.analysis.status === "CANDIDATES_READY";
+    // 영상 장면과 함께 우측 통합 설명 패널을 표시할 수 있는지 확인
+    const hasScenes =
+        state.kind === "READY" &&
+        state.analysis.candidates.length > 0 &&
+        state.analysis.status !== "FAILED" &&
+        state.analysis.stage !== "FAILED" &&
+        !state.analysis.failureCode;
 
-    // 분석 식별자가 바뀔 때 결과 조회와 요청 취소 효과 연결
+    // 분석 식별자가 바뀔 때 결과 조회와 후보 준비 상태의 배경 재조회 연결
     React.useEffect(() => {
         // 분석 식별자에 귀속된 결과만 조회하며 브라우저 상태로 판정 조건을 만들지 않음
-        // 결과 요청 취소 제어
-        const controller = new AbortController();
-        // 분석 결과 요청 경로 요청
-        void fetch(`/api/analyses/${analysisId}`, { cache: "no-store", signal: controller.signal })
+        // 효과 활성 상태와 재조회 예약 및 현재 요청 취소 제어
+        let active = true;
+        let timer: ReturnType<typeof globalThis.setTimeout> | null = null;
+        let controller = new AbortController();
+        let failures = 0;
+        let signature = "";
+        // 현재 분석 결과 요청 경로
+        const endpoint = `/api/analyses/${analysisId}`;
+
+        // 예약된 배경 재조회 타이머 정리
+        const timerEnd = () => {
+            // 예약 타이머 존재 확인
+            if (timer !== null) {
+                // 예약된 배경 재조회 취소
+                globalThis.clearTimeout(timer);
+                // 타이머 참조 초기화
+                timer = null;
+            }
+        };
+
+        // 배경 재조회 중지 상태를 화면에 반영
+        const pollIdle = () => {
+            // 기존 후보 화면은 유지하고 배경 재조회 표시만 종료
+            setState((current) =>
+                current.kind === "READY" && current.polling
+                    ? { ...current, polling: false }
+                    : current
+            );
+        };
+
+        // 다음 배경 재조회 예약
+        const nextPoll = () => {
+            // 기존 예약 정리
+            timerEnd();
+            // 종료된 효과의 예약 차단
+            if (!active) return;
+            // 지정 간격 뒤 배경 재조회 실행
+            timer = globalThis.setTimeout(() => {
+                // 실행 시점 타이머 참조 초기화
+                timer = null;
+                // 배경 상태 재조회 실행
+                void polling();
+            }, POLL_MS);
+        };
+
+        // 후보 준비 상태의 배경 결과 재조회
+        const polling = async (): Promise<void> => {
+            // 종료된 효과의 요청 차단
+            if (!active) return;
+            // 이번 재조회 요청의 취소 제어 생성
+            controller = new AbortController();
+            // 배경 재조회 실패가 기존 1단계 후보 화면을 지우지 않도록 보호
+            try {
+                // 캐시 없는 최신 분석 결과 요청
+                const response = await fetch(endpoint, {
+                    cache: "no-store",
+                    signal: controller.signal
+                });
+                // 응답 대기 중 종료된 효과 중단
+                if (!active) return;
+                // 종료 응답 코드는 재조회 즉시 중단
+                if (TERMINAL_STATUS.has(response.status)) {
+                    pollIdle();
+                    return;
+                }
+                // 일시 오류 응답은 예외 경로로 전달
+                if (!response.ok) throw new Error(String(response.status));
+                // 최신 분석 결과 본문 변환
+                const next = (await response.json()) as AnalysisView;
+                // 본문 변환 중 종료된 효과 중단
+                if (!active) return;
+                // 성공 응답으로 연속 오류 횟수 초기화
+                failures = 0;
+                // 아직 후보 준비 상태인지 확인
+                const pending = next.status === "CANDIDATES_READY";
+                // 직렬화 서명 비교로 불필요한 재렌더 방지
+                const nextSignature = JSON.stringify(next);
+                if (nextSignature !== signature) {
+                    // 갱신된 응답 서명과 화면 상태 반영
+                    signature = nextSignature;
+                    setState({ kind: "READY", analysis: next, polling: pending });
+                }
+                // 후보 준비 상태가 유지되면 다음 재조회 예약
+                if (pending) {
+                    nextPoll();
+                }
+            } catch (error: unknown) {
+                // 취소된 요청과 종료된 효과 중단
+                if (!active || abortError(error)) return;
+                // 연속 일시 오류 횟수 누적
+                failures += 1;
+                // 허용 상한 미만일 때만 다음 재조회 예약
+                if (failures < POLL_ERROR_LIMIT) {
+                    nextPoll();
+                    return;
+                }
+                // 허용 상한 도달 시 배경 재조회 중단
+                pollIdle();
+            }
+        };
+
+        // 분석 식별자 변경 시 이전 결과 화면 초기화
+        setState((current) => (current.kind === "LOADING" ? current : { kind: "LOADING" }));
+        // 초기 분석 결과 요청 실행
+        void fetch(endpoint, { cache: "no-store", signal: controller.signal })
             .then(async (response) => {
                 // 오류 응답 중단
                 if (!response.ok) throw new Error(String(response.status));
@@ -44,17 +166,34 @@ export function ResultView({ analysisId }: Readonly<{ analysisId: string }>) {
                 return response.json() as Promise<AnalysisView>;
             })
             .then((analysis) => {
+                // 응답 대기 중 종료된 효과 중단
+                if (!active) return;
+                // 초기 응답 서명과 배경 재조회 여부 저장
+                const pending = analysis.status === "CANDIDATES_READY";
+                signature = JSON.stringify(analysis);
                 // 결과 화면 상태 저장
-                setState({ kind: "READY", analysis });
+                setState({ kind: "READY", analysis, polling: pending });
+                // 후보 준비 상태면 배경 재조회 시작
+                if (pending) {
+                    nextPoll();
+                }
             })
             .catch((error: unknown) => {
-                // 취소된 요청은 상태 변경 생략
-                if (error instanceof DOMException && error.name === "AbortError") return;
+                // 취소된 요청과 종료된 효과는 상태 변경 생략
+                if (!active || abortError(error)) return;
                 // 조회 실패 상태 저장
                 setState({ kind: "ERROR" });
             });
-        // 화면 종료 시 요청 취소
-        return () => controller.abort();
+
+        // 화면 종료와 식별자 변경 시 타이머와 진행 요청 정리
+        return () => {
+            // 이후 비동기 응답의 상태 변경 차단
+            active = false;
+            // 예약된 배경 재조회 취소
+            timerEnd();
+            // 진행 중인 조회 요청 취소
+            controller.abort();
+        };
     }, [analysisId]);
 
     // 현재 상태에 맞는 분석 결과 화면 반환
@@ -83,43 +222,30 @@ export function ResultView({ analysisId }: Readonly<{ analysisId: string }>) {
                 <main className="result-main">
                     {/* 분석 결과 제목과 새 분석 링크의 제목 영역 표시 */}
                     <header className="result-title">
-                        {/* 분석 결과의 화면 묶음 표시 */}
-                        <div>
-                            {/* 분석 결과의 안내 문구 표시 */}
-                            <p>Video review</p>
+                        {/* 분석 결과 제목과 요약 상태 묶음 표시 */}
+                        <div className="result-heading">
                             {/* 영상 검토 결과의 페이지 제목 표시 */}
                             <h1>영상 검토 결과</h1>
-                            {matchedPrecedent ? (
-                                // 확인된 경기 문맥 보조 표기 표시
-                                <span className="result-match-tag">
-                                    {matchedPrecedent.competition} {matchedPrecedent.season}{" "}
-                                    {matchedPrecedent.round}R · {matchedPrecedent.matchLabel}
-                                </span>
+                            {completedOnly ? (
+                                // 완료된 분석 요약 배지 표시
+                                <p className="result-status" role="status">
+                                    {(state.analysis.evaluatedCount ?? 0) > 0
+                                        ? `밀기 규정 평가 ${state.analysis.evaluatedCount}건 · VAR 범위 분석 ${state.analysis.completedScopeCount ?? 0}건`
+                                        : (state.analysis.completedScopeCount ?? 0) > 0
+                                          ? `완료된 VAR 범위 분석 ${state.analysis.completedScopeCount}건`
+                                          : `완료된 분석 결과 ${state.analysis.candidates.length}건`}
+                                </p>
                             ) : null}
                         </div>
                         {/* 결과 상단 주요 이동 버튼 묶음 표시 */}
                         <div className="result-header-actions">
-                            {state.analysis.reviewAssist ? (
-                                <a className="result-jump" href="#review-assist">
-                                    쉬운 규정 · 공식 판례 ↓
-                                </a>
-                            ) : null}
                             {/* 새 영상 분석의 이동 링크 표시 */}
                             <a href="/analyze">새 영상 분석</a>
                         </div>
                     </header>
-                    {completedOnly ? (
-                        // 분석 결과의 안내 문구 표시
-                        <p className="result-status" role="status">
-                            {(state.analysis.evaluatedCount ?? 0) > 0
-                                ? `밀기 규정 평가 ${state.analysis.evaluatedCount}건 · VAR 범위 분석 ${state.analysis.completedScopeCount ?? 0}건`
-                                : (state.analysis.completedScopeCount ?? 0) > 0
-                                  ? `완료된 VAR 범위 분석 ${state.analysis.completedScopeCount}건`
-                                  : `완료된 분석 결과 ${state.analysis.candidates.length}건`}
-                        </p>
-                    ) : (
-                        <>
-                            {/* · 파이프라인 처리 결과의 안내 문구 표시 */}
+                    {!completedOnly ? (
+                        <div className="result-legacy-status">
+                            {/* 파이프라인 처리 결과의 안내 문구 표시 */}
                             <p role="status">
                                 {state.analysis.diagnostics
                                     ? `인식된 장면 ${state.analysis.diagnostics.recognizedEventCount}건`
@@ -128,7 +254,7 @@ export function ResultView({ analysisId }: Readonly<{ analysisId: string }>) {
                             </p>
                             {state.analysis.diagnostics ? <p>현재 코너킥 장면 인식 범위</p> : null}
                             {!state.analysis.diagnostics && state.analysis.filterSummary ? (
-                                // 분석 결과의 안내 문구 표시
+                                // 필터 요약 건수 안내 문구 표시
                                 <p>
                                     규정 필터 확인 {state.analysis.filterSummary.checkedCount}건 ·
                                     재개 장면 관찰 {state.analysis.filterSummary.observedCount ?? 0}
@@ -139,17 +265,30 @@ export function ResultView({ analysisId }: Readonly<{ analysisId: string }>) {
                                     {state.analysis.filterSummary.excludedCount}건
                                 </p>
                             ) : null}
-                            {/* 분석 결과의 안내 문구 표시 */}
+                            {/* 파이프라인 처리 결과 경계 안내 문구 표시 */}
                             <p>
                                 영상에서 추출한 장면과 규정 검토 조건입니다. 장면 인식은 규정 준수나
                                 파울 판정을 의미하지 않습니다
                             </p>
-                        </>
-                    )}
-                    {/* 장면별 분석 결과 표시 */}
-                    <SceneView key={analysisId} analysis={state.analysis} />
-                    {state.analysis.reviewAssist ? (
-                        // 확정 판정 구역과 분리된 검토 보조 기준과 장면 및 판례 표시
+                        </div>
+                    ) : null}
+                    {candidatesReady ? (
+                        // 후보 준비 상태에서 배경 정밀 분석 진행과 자동 갱신 안내 표시
+                        <p
+                            className={`result-enrichment${state.polling ? " is-active" : ""}`}
+                            aria-live="polite"
+                        >
+                            {state.polling ? NOTICE.active : NOTICE.idle}
+                        </p>
+                    ) : null}
+                    {/* 장면별 영상 재생과 우측 설명·규정 가이드 통합 표시 */}
+                    <SceneView
+                        key={analysisId}
+                        analysis={state.analysis}
+                        assist={hasScenes ? state.analysis.reviewAssist : undefined}
+                    />
+                    {!hasScenes && state.analysis.reviewAssist ? (
+                        // 표시할 장면이 없을 때만 하단에 규정 가이드를 단독 표시
                         <AssistPanel
                             analysisId={analysisId}
                             assist={state.analysis.reviewAssist}

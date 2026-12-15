@@ -252,8 +252,8 @@ const resultStatus = (value: ResultResult): number => {
         case "ALREADY_FINISHED": return 409;
         // 입력 계약 위반에 대응하는 응답 분기
         case "INVALID_INPUT": return 400;
-        // 제출 결과 검증 실패에 대응하는 응답 분기
-        case "INVALID_RESULT": return 400;
+        // 제출 결과 검증 실패 중 일시 저장소 장애와 결정적 거부 구분
+        case "INVALID_RESULT": return value.reason === "STORAGE" ? 503 : 400;
     }
 };
 

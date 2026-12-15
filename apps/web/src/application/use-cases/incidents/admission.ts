@@ -1,5 +1,5 @@
 import { ruleSet } from "@replay/rule-data";
-import { holdingVerdict, incidentDigest, incidentPublic, type IncidentAdmission } from "@replay/rule-engine";
+import { incidentDigest, incidentPublic, incidentVerdict, type IncidentAdmission } from "@replay/rule-engine";
 import { incidentRecordData, type IncidentAssertion, type IncidentRecordV1 } from "@replay/shared-types";
 
 // 서버 코드에서만 등록하는 사실별 검증 방법 계약
@@ -52,7 +52,7 @@ const incidentRules = (record: IncidentRecordV1) =>
 export const incidentReasons = (record: IncidentRecordV1): string[] =>
     incidentRules(record) ? [] : ["RULE_CONTEXT_UNAVAILABLE"];
 
-// 사실 승인을 거친 질문별 잡기 평가와 완료 전용 투영 생성
+// 사실 승인을 거친 질문별 사건 평가와 완료 전용 투영 생성
 export function incidentEvaluation(
     record: IncidentRecordV1,
     evidenceHashes: ReadonlyMap<string, string>,
@@ -60,7 +60,7 @@ export function incidentEvaluation(
 ) {
     const admission = incidentAdmission(record, evidenceHashes, methods);
     const rules = incidentRules(record);
-    const evaluations = rules ? record.actions.map((action) => holdingVerdict(record, action.id, { rules, admission })) : [];
+    const evaluations = rules ? record.actions.map((action) => incidentVerdict(record, action.id, { rules, admission })) : [];
     return {
         admission,
         evaluations,

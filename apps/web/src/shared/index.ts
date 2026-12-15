@@ -8,6 +8,8 @@ export * from "./facts";
 export * from "./incident";
 // 일반 상호작용 관측 계약를 공통 진입점에 공개
 export * from "./interaction";
+// 단일 인물과 공 관측 계약을 공통 진입점에 공개
+export * from "./ballarm";
 // 사건 구조 검증 기능를 공통 진입점에 공개
 export * from "./schema";
 // 질문별 평가 결과형를 공통 진입점에 공개

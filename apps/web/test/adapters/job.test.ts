@@ -481,8 +481,8 @@ describe("JobStore", () => {
                         execute: async (statement: SQL) => {
                             // 질의목록 추가 결과 처리 수행
                             queries.push(new PgDialect().sqlToQuery(statement).sql);
-                            // 1개 항목 목록 반환
-                            return [{ kind: "ACCEPTED" }];
+                            // 보유와 생존 및 쓰기 사실 행 반환
+                            return [{ status: "PROCESSING", held: true, live: true, written: true }];
                         }
                     })
             }
@@ -784,7 +784,9 @@ describe("JobStore", () => {
 
     it("accepted validation result", async () => {
         // 저장소 시험용 작업 저장소 준비
-        const repository = new JobStore({ db: database([{ kind: "ACCEPTED" }]) } as never);
+        const repository = new JobStore({
+            db: database([{ status: "PROCESSING", held: true, live: true, written: true }])
+        } as never);
 
         // 저장소 결과의 종류 접수완료 자료 기준 구조 일치 확인
         await expect(repository.result(result)).resolves.toEqual({ kind: "ACCEPTED" });
@@ -792,7 +794,9 @@ describe("JobStore", () => {
 
     it("stale validation lease", async () => {
         // 저장소 시험용 작업 저장소 준비
-        const repository = new JobStore({ db: database([{ kind: "STALE_LEASE" }]) } as never);
+        const repository = new JobStore({
+            db: database([{ status: "PROCESSING", held: false, live: true, written: false }])
+        } as never);
 
         // 만료되거나 교체된 작업 임대 내용을 포함한 기대 결과 일치 확인
         await expect(repository.result(result)).resolves.toEqual({ kind: "STALE_LEASE" });
@@ -812,8 +816,8 @@ describe("JobStore", () => {
                         execute: async (statement: SQL) => {
                             // 질의목록 추가 결과 처리 수행
                             queries.push(new PgDialect().sqlToQuery(statement));
-                            // 접수 결과 반환
-                            return [{ kind: "ACCEPTED" }];
+                            // 보유와 쓰기 사실 행 반환
+                            return [{ status: "PROCESSING", held: true, written: true }];
                         }
                     })
             }
@@ -1404,7 +1408,7 @@ describe("JobStore", () => {
                     operation({
                         execute: async (statement: SQL) => {
                             queries.push(new PgDialect().sqlToQuery(statement).sql);
-                            return [{ kind: "ACCEPTED" }];
+                            return [{ status: "PROCESSING", held: true, written: true }];
                         }
                     })
             }
@@ -1417,5 +1421,325 @@ describe("JobStore", () => {
         ).resolves.toEqual({ kind: "ACCEPTED" });
         expect(queries[0]).toContain("failed.job_type = 'ANALYZE_VIDEO'");
         expect(queries[0]).toContain("item.status not in ('CANDIDATES_READY', 'COMPLETED', 'FAILED')");
+    });
+
+    it.each([
+        {
+            label: "held live without write",
+            rows: [{ status: "PROCESSING", held: true, live: true, written: false }]
+        },
+        {
+            label: "unheld with write",
+            rows: [{ status: "PROCESSING", held: false, live: true, written: true }]
+        },
+        {
+            label: "held unavailable source with write",
+            rows: [{ status: "PROCESSING", held: true, live: false, written: true }]
+        },
+        {
+            label: "empty validation rows",
+            rows: []
+        }
+    ])("validation invariant rollback $label", async ({ rows }) => {
+        // 트랜잭션 롤백 발생 여부 추적
+        let rolledBack = false;
+        // 트랜잭션 콜백 안에서 예외가 발생해 롤백됨을 확인하는 저장소 준비
+        const repository = new JobStore({
+            db: {
+                transaction: async (operation: (tx: unknown) => unknown) => {
+                    try {
+                        return await operation({ execute: async () => rows });
+                    } catch (error) {
+                        rolledBack = true;
+                        throw error;
+                    }
+                }
+            }
+        } as never);
+
+        // 불변식 위반 시 예외와 롤백 동시 발생 확인
+        await expect(repository.result(result)).rejects.toThrow();
+        expect(rolledBack).toBe(true);
+    });
+
+    it("validation unavailable source refusal without rollback", async () => {
+        // 트랜잭션 롤백 발생 여부 추적
+        let rolledBack = false;
+        // 보유 중 비생존 원본과 무쓰기 사실 행을 돌려주는 저장소 준비
+        const repository = new JobStore({
+            db: {
+                transaction: async (operation: (tx: unknown) => unknown) => {
+                    try {
+                        return await operation({
+                            execute: async () => [
+                                { status: "PROCESSING", held: true, live: false, written: false }
+                            ]
+                        });
+                    } catch (error) {
+                        rolledBack = true;
+                        throw error;
+                    }
+                }
+            }
+        } as never);
+
+        // 비생존 원본의 무쓰기 검증 결과는 원본 거부로 반환됨 확인
+        await expect(repository.result(result)).resolves.toEqual({
+            kind: "INVALID_RESULT",
+            reason: "SOURCE"
+        });
+        expect(rolledBack).toBe(false);
+    });
+
+    it.each([
+        {
+            label: "held without write",
+            rows: [{ status: "PROCESSING", held: true, written: false }]
+        },
+        {
+            label: "unheld with write",
+            rows: [{ status: "PROCESSING", held: false, written: true }]
+        },
+        {
+            label: "empty failure rows",
+            rows: []
+        }
+    ])("failure invariant rollback $label", async ({ rows }) => {
+        // 트랜잭션 롤백 발생 여부 추적
+        let rolledBack = false;
+        // 실패 저장 트랜잭션 롤백 여부를 기록하는 저장소 준비
+        const repository = new JobStore({
+            db: {
+                transaction: async (operation: (tx: unknown) => unknown) => {
+                    try {
+                        return await operation({ execute: async () => rows });
+                    } catch (error) {
+                        rolledBack = true;
+                        throw error;
+                    }
+                }
+            }
+        } as never);
+
+        // 실패 저장 불변식 위반 시 트랜잭션 안에서 예외와 롤백 발생 확인
+        await expect(
+            repository.result({
+                ...result,
+                payload: { kind: "FAILED", failureCode: "WORKER_ERROR", retryable: false }
+            })
+        ).rejects.toThrow();
+        expect(rolledBack).toBe(true);
+    });
+
+    it.each([
+        { label: "missing job", rows: [], expected: { kind: "NOT_FOUND" } },
+        {
+            label: "wrong job type processing",
+            rows: [{ status: "PROCESSING" }],
+            expected: { kind: "STALE_LEASE" }
+        },
+        {
+            label: "wrong job type queued",
+            rows: [{ status: "QUEUED" }],
+            expected: { kind: "ALREADY_FINISHED" }
+        },
+        {
+            label: "wrong job type finished",
+            rows: [{ status: "SUCCEEDED" }],
+            expected: { kind: "ALREADY_FINISHED" }
+        }
+    ])("analysis missing join refusal $label", async ({ rows, expected }) => {
+        // 실행된 질의 기록 목록
+        const queries: ReturnType<PgDialect["sqlToQuery"]>[] = [];
+        // 잠금 결합 결과가 비었을 때 상태 조회로 거절 분류를 구하는 저장소 준비
+        const repository = new JobStore({
+            db: {
+                transaction: async (operation: (tx: unknown) => unknown) =>
+                    operation({
+                        execute: async (statement: SQL) => {
+                            const query = new PgDialect().sqlToQuery(statement);
+                            queries.push(query);
+                            if (queries.length === 1) return [];
+                            return rows;
+                        }
+                    })
+            }
+        } as never);
+
+        // 작업 부재와 다른 작업 종류를 상태 기반 거절 분류로 통일 확인
+        await expect(
+            repository.result({
+                ...result,
+                payload: {
+                    kind: "ANALYZED",
+                    pipelineVersion: "video-baseline-v1",
+                    limitations: [],
+                    shots: [],
+                    candidates: [],
+                    evidence: []
+                }
+            })
+        ).resolves.toEqual(expected);
+        expect(queries).toHaveLength(2);
+        expect(queries[1]?.sql).toContain("select status from processing_jobs where id = $1 limit 1");
+    });
+
+    it("claim expiration queries use strict complement fragment", async () => {
+        // 실행된 선점 질의 기록 목록
+        const queries: ReturnType<PgDialect["sqlToQuery"]>[] = [];
+        // 선점 트랜잭션 질의를 수집하는 저장소 준비
+        const repository = new JobStore({
+            db: {
+                transaction: async (operation: (tx: unknown) => unknown) =>
+                    operation({
+                        execute: async (statement: SQL) => {
+                            queries.push(new PgDialect().sqlToQuery(statement));
+                            return [];
+                        }
+                    })
+            }
+        } as never);
+
+        // 대기 작업 없음 확인
+        await expect(repository.lease(command)).resolves.toBeNull();
+        expect(queries).toHaveLength(3);
+        // 만료 종료 1과 2 및 선점 대상 선택 모두 공용 여집합 만료 조건 사용 확인
+        for (const query of queries) {
+            expect(query.sql).toMatch(/\(job\.status = 'PROCESSING' and not \(job\.lease_until > \$\d+\)\)/);
+            expect(query.sql).not.toContain("lease_until <=");
+        }
+        // 만료 종료 1이 job 별칭 사용 확인
+        expect(queries[0]?.sql).toContain("select job.id from processing_jobs as job");
+    });
+
+    it("progress uses aliased heldLease fragment", async () => {
+        // 실행된 진행 갱신 질의 기록 목록
+        const queries: ReturnType<PgDialect["sqlToQuery"]>[] = [];
+        // 진행 갱신과 후속 존재 조회를 기록하는 저장소 준비
+        const repository = new JobStore({
+            db: {
+                transaction: async (operation: (tx: unknown) => unknown) =>
+                    operation({
+                        execute: async (statement: SQL) => {
+                            queries.push(new PgDialect().sqlToQuery(statement));
+                            return [];
+                        }
+                    }),
+                execute: async (statement: SQL) => {
+                    queries.push(new PgDialect().sqlToQuery(statement));
+                    return [{ id: progress.jobId }];
+                }
+            }
+        } as never);
+
+        // 존재하지만 보유하지 않은 작업은 임대 상실 반환 확인
+        await expect(repository.progress(progress)).resolves.toEqual({ kind: "STALE_LEASE" });
+        expect(queries[0]?.sql).toContain("update processing_jobs as job");
+        expect(queries[0]?.sql).toContain("job.status = 'PROCESSING'");
+        expect(queries[0]?.sql).toContain("(job.lease_until > $");
+    });
+
+    it.each([
+        { label: "missing job", rows: [], expected: { kind: "NOT_FOUND" } },
+        { label: "processing mismatch", rows: [{ status: "PROCESSING" }], expected: { kind: "STALE_LEASE" } },
+        { label: "queued job", rows: [{ status: "QUEUED" }], expected: { kind: "ALREADY_FINISHED" } },
+        { label: "finished job", rows: [{ status: "SUCCEEDED" }], expected: { kind: "ALREADY_FINISHED" } }
+    ])("preflight and access refusal classification $label", async ({ rows, expected }) => {
+        // 사전 검사와 증거 접근 각각의 질의 기록 목록
+        const preflightQueries: ReturnType<PgDialect["sqlToQuery"]>[] = [];
+        const accessQueries: ReturnType<PgDialect["sqlToQuery"]>[] = [];
+        const preflightStore = new JobStore({
+            db: {
+                execute: async (statement: SQL) => {
+                    preflightQueries.push(new PgDialect().sqlToQuery(statement));
+                    return preflightQueries.length === 1 ? [] : rows;
+                }
+            }
+        } as never);
+        const accessStore = new JobStore({
+            db: {
+                execute: async (statement: SQL) => {
+                    accessQueries.push(new PgDialect().sqlToQuery(statement));
+                    return accessQueries.length === 1 ? [] : rows;
+                }
+            }
+        } as never);
+
+        // 사전 검사와 증거 접근이 공용 거절 분류와 보강 작업 허용 조건을 유지함 확인
+        await expect(preflightStore.preflight(access)).resolves.toEqual(expected);
+        await expect(accessStore.access(access)).resolves.toEqual(expected);
+        expect(preflightQueries[0]?.sql).toContain("job.job_type in ('ANALYZE_VIDEO', 'ENRICH_PERCEPTION')");
+        expect(preflightQueries[0]?.sql).toContain("(job.lease_until > $");
+        expect(accessQueries[0]?.sql).toContain("job.job_type in ('ANALYZE_VIDEO', 'ENRICH_PERCEPTION')");
+        expect(accessQueries[0]?.sql).toContain("(job.lease_until > $");
+    });
+
+    it.each([
+        { status: "PROCESSING", expected: { kind: "STALE_LEASE" } },
+        { status: "SUCCEEDED", expected: { kind: "ALREADY_FINISHED" } }
+    ])("analysis PURGE_ANALYSIS refusal $status", async ({ status, expected }) => {
+        // 다른 종류 작업 행을 잠금 조회로 돌려주는 저장소 준비
+        const repository = new JobStore({
+            db: {
+                transaction: async (operation: (tx: unknown) => unknown) =>
+                    operation({
+                        execute: async () => [
+                            {
+                                id: result.jobId,
+                                status,
+                                job_type: "PURGE_ANALYSIS",
+                                job_revision: result.jobRevision,
+                                attempt: 1,
+                                lease_owner: result.workerId,
+                                lease_token_hash: Buffer.from(result.leaseTokenHash),
+                                lease_until: "2030-01-01T00:00:00.000Z",
+                                analysis_id: "22222222-2222-4222-8222-222222222222"
+                            }
+                        ]
+                    })
+            }
+        } as never);
+
+        // 분석 정리 작업의 결과 제출이 상태에 따른 거절 분류로 차단됨 확인
+        await expect(
+            repository.result({
+                ...result,
+                payload: {
+                    kind: "ANALYZED",
+                    pipelineVersion: "video-baseline-v1",
+                    limitations: [],
+                    shots: [],
+                    candidates: [],
+                    evidence: []
+                }
+            })
+        ).resolves.toEqual(expected);
+    });
+
+    it.each([
+        { facts: { status: null, held: false, written: false }, expected: { kind: "NOT_FOUND" } },
+        {
+            facts: { status: "PROCESSING", held: false, written: false },
+            expected: { kind: "STALE_LEASE" }
+        },
+        {
+            facts: { status: "QUEUED", held: false, written: false },
+            expected: { kind: "ALREADY_FINISHED" }
+        },
+        {
+            facts: { status: "FAILED", held: false, written: false },
+            expected: { kind: "ALREADY_FINISHED" }
+        }
+    ])("failure refusal classification $expected.kind", async ({ facts, expected }) => {
+        // 실패 저장 사실 행을 돌려주는 저장소 준비
+        const repository = new JobStore({ db: database([facts]) } as never);
+
+        // 실패 저장 거절 분류가 공용 분류와 일치함 확인
+        await expect(
+            repository.result({
+                ...result,
+                payload: { kind: "FAILED", failureCode: "WORKER_ERROR", retryable: false }
+            })
+        ).resolves.toEqual(expected);
     });
 });

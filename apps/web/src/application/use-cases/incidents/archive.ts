@@ -50,7 +50,9 @@ export async function incidentArchive(
     // 원문 전체 해시와 압축 및 비압축 바이트 수 초기화
     const hash = createHash("sha256");
     let compressed = 0, raw = 0, indexed = 0, lines = 0;
-    let extension = false, summary = false, truncated = false;
+    let archiveVersion: InteractionObservationV1["schemaVersion"] | null = null;
+    let summary = false, truncated = false;
+    let failure: unknown = undefined;
     let pending = Buffer.alloc(0);
     const observations: InteractionObservationV1[] = [];
     const ids = new Set<string>();
@@ -75,25 +77,42 @@ export async function incidentArchive(
         }
         if (summary) throw new Error("INCIDENT_ARCHIVE_TRAILING_DATA");
         if (value.kind === "INTERACTION_OBSERVATION_HEADER") {
-            if (extension || value.schemaVersion !== "interaction-observation-v1"
-                || value.sourceSha256 !== context.sourceSha256) {
+            if (
+                archiveVersion !== null
+                || (
+                    value.schemaVersion !== "interaction-observation-v1"
+                    && value.schemaVersion !== "interaction-observation-v2"
+                )
+                || value.sourceSha256 !== context.sourceSha256
+            ) {
                 throw new Error("INCIDENT_ARCHIVE_EXTENSION_INVALID");
             }
-            extension = true;
+            archiveVersion = value.schemaVersion;
         } else if (value.kind === "INTERACTION_OBSERVATION") {
             // 구조 수용은 사실 승인과 별개이며 측정 주장만 보존
-            if (!extension || !interactionData(value) || value.sourceSha256 !== context.sourceSha256
-                || value.endMs > context.durationMs || ids.has(value.observationId)) {
+            if (
+                archiveVersion === null
+                || !interactionData(value)
+                || value.schemaVersion !== archiveVersion
+                || value.sourceSha256 !== context.sourceSha256
+                || value.endMs > context.durationMs
+                || ids.has(value.observationId)
+            ) {
                 throw new Error("INCIDENT_ARCHIVE_OBSERVATION_INVALID");
             }
             indexed += bytes.length;
-            if (bytes.length > OBSERVATION_LINE || indexed > INDEX || observations.length >= COUNT) throw new Error("INCIDENT_ARCHIVE_INDEX_LIMIT");
+            if (bytes.length > OBSERVATION_LINE || indexed > INDEX || observations.length >= COUNT) {
+                throw new Error("INCIDENT_ARCHIVE_INDEX_LIMIT");
+            }
             ids.add(value.observationId);
             observations.push(value);
         } else if (value.kind === "INTERACTION_OBSERVATION_SUMMARY") {
-            if (!extension || value.sourceSha256 !== context.sourceSha256
+            if (
+                archiveVersion === null
+                || value.sourceSha256 !== context.sourceSha256
                 || value.observationCount !== observations.length
-                || (value.truncated !== undefined && typeof value.truncated !== "boolean")) {
+                || (value.truncated !== undefined && typeof value.truncated !== "boolean")
+            ) {
                 throw new Error("INCIDENT_ARCHIVE_SUMMARY_INVALID");
             }
             summary = true;
@@ -118,20 +137,38 @@ export async function incidentArchive(
         createGunzip(),
         async (source) => {
             for await (const chunk of source) {
-                raw += chunk.length;
-                if (raw > RAW) throw new Error("INCIDENT_ARCHIVE_RAW_LIMIT");
-                pending = Buffer.concat([pending, chunk]);
-                let newline: number;
-                while ((newline = pending.indexOf(10)) !== -1) {
-                    entry(pending.subarray(0, newline));
-                    pending = pending.subarray(newline + 1);
+                try {
+                    raw += chunk.length;
+                    if (raw > RAW) throw new Error("INCIDENT_ARCHIVE_RAW_LIMIT");
+                    pending = Buffer.concat([pending, chunk]);
+                    let newline: number;
+                    while ((newline = pending.indexOf(10)) !== -1) {
+                        entry(pending.subarray(0, newline));
+                        pending = pending.subarray(newline + 1);
+                    }
+                    if (pending.length > LINE) throw new Error("INCIDENT_ARCHIVE_LINE_LIMIT");
+                } catch (error) {
+                    // 스트림 중단 시 원 오류를 보존
+                    failure = error;
+                    throw error;
                 }
-                if (pending.length > LINE) throw new Error("INCIDENT_ARCHIVE_LINE_LIMIT");
             }
-            if (pending.length) entry(pending);
+            if (pending.length) {
+                try {
+                    entry(pending);
+                } catch (error) {
+                    // 마지막 행 검증 오류를 보존
+                    failure = error;
+                    throw error;
+                }
+            }
         },
         { signal: AbortSignal.timeout(TIMEOUT) }
     ).catch((error: unknown) => {
+        // 조기 검증 실패가 스트림 취소 오류로 덮이지 않도록 원 오류 우선 전달
+        if (failure !== undefined) {
+            throw failure;
+        }
         // 압축 형식 오류와 처리 시한 초과만 산출물 오류 부호로 바꾸고 저장소 오류는 그대로 전달
         if (error instanceof Error && typeof (error as Error & { code?: unknown }).code === "string"
             && (error as Error & { code: string }).code.startsWith("Z_")) {
@@ -143,8 +180,14 @@ export async function incidentArchive(
         throw error;
     });
     // 스트리밍 도중 바뀐 객체와 미완료 확장 산출물 차단
-    if (!lines || compressed !== context.artifactSizeBytes || hash.digest("hex") !== context.artifactSha256
-        || (extension && !summary)) throw new Error("INCIDENT_ARCHIVE_INCOMPLETE");
+    if (
+        !lines
+        || compressed !== context.artifactSizeBytes
+        || hash.digest("hex") !== context.artifactSha256
+        || (archiveVersion !== null && !summary)
+    ) {
+        throw new Error("INCIDENT_ARCHIVE_INCOMPLETE");
+    }
     return { schemaVersion: "private-incidents-v1", sourceSha256: context.sourceSha256,
         artifactSha256: context.artifactSha256, observations, truncated };
 }

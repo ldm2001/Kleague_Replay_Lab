@@ -10,8 +10,8 @@ from replay_perception.incidents import IncidentLinker, InteractionTracker
 from replay_perception.models import Detection
 # 시험에 필요한 인식 구현과 자료 계약 읽음
 from replay_perception.observations import RoleHypothesis
-# 시험에 필요한 검증 도구와 의존성 읽음
-from test_objects import scene
+# 공용 시험 장면 생성 도우미 읽음
+from fixtures.scene import scene
 
 # 상호작용 프레임 생성
 def interaction_frame(ms=0, *, continuity=0, separate=False, second_role="player"):

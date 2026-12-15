@@ -5,7 +5,15 @@ import json
 import os
 from pathlib import Path
 import tempfile
-from ..domain.interactions import InteractionObservations, METHOD
+from ..domain.interactions import (
+    InteractionObservations,
+    METHOD,
+    METHOD_V2,
+    METHOD_V3,
+    SCHEMA_V1,
+    SCHEMA_V2,
+    SCHEMA_V3,
+)
 from ..domain.models import frameTime
 
 # 압축 해제된 전체 관측 자료의 바이트 상한 정의
@@ -46,8 +54,46 @@ def serial(value):
     # 구분 공백 없는 JSON 한 줄의 바이트 반환
     return (json.dumps(value, allow_nan=False, separators=(",", ":")) + "\n").encode()
 
+# 원시 관측의 프레임 행에 카메라 보정 블록이 포함되는지 확인
+def cameraMode(path, check_cancelled=None):
+    # 압축 해제한 원시 바이트 누계 초기화
+    raw_bytes = 0
+    # 원시 관측 압축 파일을 줄 단위 읽기 스트림으로 열기
+    with gzip.open(path, "rb") as source:
+        # 행 크기 초과를 탐지할 수 있는 범위까지만 압축 해제하여 읽음
+        while line := source.readline(MAX_ROW_BYTES + 1):
+            # 대량 파일 처리 중 취소 검사 함수 존재 여부 확인
+            if check_cancelled:
+                # 취소된 작업의 사전 검사 중단
+                check_cancelled()
+            # 압축 해제하여 읽은 원시 자료 크기 누적
+            raw_bytes += len(line)
+            # 행 크기와 전체 압축 해제 크기 상한 확인
+            if len(line) > MAX_ROW_BYTES or raw_bytes > MAX_RAW_BYTES:
+                # 과도한 압축 해제 또는 거대 행 입력 거부
+                raise ValueError("OBSERVATION_INPUT_LIMIT")
+            # 카메라 키가 없는 일반 행은 역직렬화 없이 건너뜀
+            if b'"camera"' not in line and b"\\u" not in line:
+                continue
+            # 후보 행을 구조화 자료로 읽음
+            row = json.loads(line)
+            # 프레임 행에 카메라 보정 블록이 있는지 확인
+            if isinstance(row, dict) and row.get("kind") == "FRAME" and "camera" in row:
+                # 카메라 보정 판본 사용 여부 반환
+                return True
+    # 카메라 보정 블록이 없음을 반환
+    return False
+
 # 원시 산출물 검증과 상호작용 측정 확장 파일 게시
-def enrichment(root, artifact, source_sha256, shots, evidence, check_cancelled=None):
+def enrichment(
+    root,
+    artifact,
+    source_sha256,
+    shots,
+    evidence,
+    check_cancelled=None,
+    rich=False,
+):
     # 모든 근거 참조의 기준 출력 경로 정규화
     root = Path(root).resolve()
     # 확장할 원시 관측 파일의 출력 경계 확인
@@ -127,8 +173,12 @@ def enrichment(root, artifact, source_sha256, shots, evidence, check_cancelled=N
         }
         media.append(record)
         local_media.append(record)
+    # 원시 관측의 카메라 보정 블록 포함 여부 자동 확인
+    compensated = cameraMode(path, check_cancelled)
+    # 카메라 보정과 확장 요청이 모두 있을 때 판본 3 활성화
+    rich_mode = bool(rich) and compensated
     # 원본 해시로 격리된 중립 화면 측정기 생성
-    engine = InteractionObservations(source_sha256)
+    engine = InteractionObservations(source_sha256, compensated=compensated, rich=rich_mode)
     # 완성 전 결과가 노출되지 않도록 같은 디렉터리에 임시 파일 생성
     fd, temporary = tempfile.mkstemp(prefix=".interaction-", dir=path.parent)
     # 임시 파일 이름을 경로 객체로 변환
@@ -201,9 +251,17 @@ def enrichment(root, artifact, source_sha256, shots, evidence, check_cancelled=N
                         entry(serial(
                             {
                                 "kind": "INTERACTION_OBSERVATION_HEADER",
-                                "schemaVersion": "interaction-observation-v1",
+                                "schemaVersion": (
+                                    SCHEMA_V3
+                                    if rich_mode
+                                    else (SCHEMA_V2 if compensated else SCHEMA_V1)
+                                ),
                                 "sourceSha256": source_sha256,
-                                "method": METHOD,
+                                "method": (
+                                    METHOD_V3
+                                    if rich_mode
+                                    else (METHOD_V2 if compensated else METHOD)
+                                ),
                                 "upstreamArtifactSha256": artifact["contentSha256"],
                                 # 이번 측정에 사용한 실제 구현 파일 해시 보존
                                 "implementationSha256": {

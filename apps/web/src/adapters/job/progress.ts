@@ -4,6 +4,8 @@ import { sql } from "drizzle-orm";
 import type { JobProgress, JobProgressCommand, JobStage } from "@replay/application";
 // 저장소 연결 계약 가져옴
 import type { DatabaseHandle } from "./connection";
+// 작업 임대 보유 조건 조각 가져옴
+import { heldLease } from "./lease";
 
 // 현재 임대의 단계와 진행률 및 임대 기한을 줄지 않게 갱신하고 진행 이벤트 기록
 export async function progress(
@@ -14,18 +16,14 @@ export async function progress(
     const rows = await client.db.transaction(async (transaction) =>
         transaction.execute(sql`
       with updated as (
-        update processing_jobs
+        update processing_jobs as job
         set stage = greatest(stage, ${command.stage}::job_stage),
             progress_percent = greatest(progress_percent, ${command.progressPercent}),
             heartbeat_at = greatest(heartbeat_at, ${command.now}::timestamptz),
             lease_until = greatest(lease_until, ${command.leaseUntil}::timestamptz),
             updated_at = greatest(updated_at, ${command.now}::timestamptz)
-        where id = ${command.jobId}
-          and status = 'PROCESSING'
-          and job_revision = ${command.jobRevision}
-          and lease_owner = ${command.workerId}
-          and lease_token_hash = ${Buffer.from(command.leaseTokenHash)}
-          and lease_until > ${command.now}
+        where job.id = ${command.jobId}
+          and ${heldLease(command, command.now)}
         returning id, job_revision, attempt, stage, progress_percent, heartbeat_at, lease_until
       )
       , event as (

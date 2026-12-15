@@ -20,9 +20,20 @@ const SCOPE = [
 ];
 
 // 숫자 문자 검사 대상 기술 파일 경로 목록 정의
-const SKILLS = ["action", "contact", "direction", "grip", "pulling", "impeded"].map((name) =>
-    join(AGENT, "skills", `${name}.ts`)
-);
+const SKILLS = [
+    ...["action", "contact", "direction", "grip", "pulling", "impeded"].map((name) =>
+        join(AGENT, "skills", `${name}.ts`)
+    ),
+    ...["action", "contact", "extension", "motion"].map((name) =>
+        join(AGENT, "skills", "pushing", `${name}.ts`)
+    ),
+    ...["action", "leg", "foot", "challenge", "ball", "contact", "order"].map((name) =>
+        join(AGENT, "skills", "tackle", `${name}.ts`)
+    ),
+    ...["action", "contact", "move", "view", "goal"].map((name) =>
+        join(AGENT, "skills", "handball", `${name}.ts`)
+    )
+];
 
 // 경로 아래 파일 목록 반환
 function files(path: string): string[] {

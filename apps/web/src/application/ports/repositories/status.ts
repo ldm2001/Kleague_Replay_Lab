@@ -8,6 +8,7 @@ import type {
     EvaluationResult,
     PerceptionRun,
     PipelineFilterResult,
+    PublicIncidentEvaluation,
     ReviewAssistView,
     RuleCitation,
     SceneEvent,
@@ -38,6 +39,8 @@ export type CandidateView = Readonly<{
     broadcastCue?: BroadcastCue | null;
     // 전체 반칙 판단과 별개인 영상 판독 범주 평가
     varScopeEvaluation?: VarScopeEvaluation | null;
+    // 질문별로 분리된 완료 사건 규정 평가 목록
+    incidentEvaluations?: readonly PublicIncidentEvaluation[] | undefined;
     // 원시 후보에 대한 규정 필터 결과
     filter?: PipelineFilterResult;
     // 최신 사실은 판정이 없어도 보정과 재시도에 사용

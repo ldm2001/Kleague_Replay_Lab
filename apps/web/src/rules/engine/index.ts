@@ -2,10 +2,22 @@
 export { pushAccounts } from "./interpreter/accounts";
 // 잡기 규정 평가 기능를 공통 진입점에 공개
 export { holdingVerdict, incidentPublic } from "./incidents/holding";
+// 밀기 규정 평가 기능을 공통 진입점에 공개
+export { pushingVerdict } from "./incidents/pushing";
+// 태클 규정 평가 기능을 공통 진입점에 공개
+export { tackleVerdict } from "./incidents/tackle";
+// 핸드볼 규정 평가 기능과 행위자 역할 자료형을 공통 진입점에 공개
+export { handballVerdict, type HandballActorRole } from "./incidents/handball";
+// 행위 유형별 사건 평가 분기 기능을 공통 진입점에 공개
+export { incidentVerdict } from "./incidents/dispatch";
 // 사실 승인과 영상 근거 기능를 공통 진입점에 공개
-export { incidentDigest, incidentClaim } from "./incidents/evidence";
+export { incidentDigest, incidentClaim, riskClaim } from "./incidents/evidence";
 // 사실 승인과 영상 근거 기능를 공통 진입점에 공개
-export type { IncidentAdmission, IncidentAssertionRead } from "./incidents/evidence";
+export type {
+    IncidentAdmission,
+    IncidentAssertionRead,
+    IncidentRiskInput
+} from "./incidents/evidence";
 // 판정 기준별 설명를 공통 진입점에 공개
 export type { PushAccountView } from "./interpreter/accounts";
 // 밀기 적용 조건 검사를 공통 진입점에 공개

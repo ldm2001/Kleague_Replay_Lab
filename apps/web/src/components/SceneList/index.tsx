@@ -45,6 +45,9 @@ const SceneRow = React.memo(function SceneRow({
     const scope = candidate.varScopeEvaluation;
     // 자동 규정 평가 완료 여부 확인
     const automaticCompleted = candidate.automaticJudgment?.status === "COMPLETED";
+    // 질문별 사건 규정 평가 완료 여부 확인
+    const incidentCompleted =
+        candidate.incidentEvaluations?.some((item) => item.conclusions.length > 0) ?? false;
     // 대회 비디오 판독 범위 평가 완료 여부 확인
     const scopeCompleted = scope?.kind === "COMPETITION_VAR_SCOPE" && scope.status === "COMPLETED";
     // 코너킥 사건의 관측 완료 여부 확인
@@ -59,30 +62,34 @@ const SceneRow = React.memo(function SceneRow({
     // 완료된 평가와 관측 사건에 맞는 장면 이름 선택
     const sceneLabel = automaticCompleted
         ? "밀기 평가 장면"
-        : scopeCompleted && scope.topic === "GOAL_RELATED"
-          ? "득점 관련 장면"
-          : cornerObserved
-            ? "코너킥 장면"
-            : "후보 장면";
+        : incidentCompleted
+          ? "반칙 평가 장면"
+          : scopeCompleted && scope.topic === "GOAL_RELATED"
+            ? "득점 관련 장면"
+            : cornerObserved
+              ? "코너킥 장면"
+              : "후보 장면";
     // 규정 평가와 범위 평가 및 근거 부족 상태를 구분한 문구 선택
     const filterLabel = automaticCompleted
         ? "밀기 규정 평가 완료"
-        : scopeCompleted
-          ? "VAR 범위 분석 완료"
-          : candidate.filter
-            ? {
-                  // 표시 대상 제외 의미의 내부 코드를 화면 문구에 연결
-                  EXCLUDED: "표시 대상 제외",
-                  // 영상 근거 부재와 그 외 규정 판단 근거 부족의 안내 구분
-                  UNDETERMINED: cornerEvidenceUnavailable
-                      ? "영상 근거 제공 불가"
-                      : "규정 판단 근거 부족",
-                  // 재개 장면 관찰 · 참고 규정 의미의 내부 코드를 화면 문구에 연결
-                  OBSERVED: "재개 장면 관찰 · 참고 규정",
-                  // 검토할 규정 연결 의미의 내부 코드를 화면 문구에 연결
-                  APPLICABLE: "검토할 규정 연결"
-              }[candidate.filter.status]
-            : "파이프라인 후보";
+        : incidentCompleted
+          ? "규정 평가 완료"
+          : scopeCompleted
+            ? "VAR 범위 분석 완료"
+            : candidate.filter
+              ? {
+                    // 표시 대상 제외 의미의 내부 코드를 화면 문구에 연결
+                    EXCLUDED: "표시 대상 제외",
+                    // 영상 근거 부재와 그 외 규정 판단 근거 부족의 안내 구분
+                    UNDETERMINED: cornerEvidenceUnavailable
+                        ? "영상 근거 제공 불가"
+                        : "규정 판단 근거 부족",
+                    // 재개 장면 관찰 · 참고 규정 의미의 내부 코드를 화면 문구에 연결
+                    OBSERVED: "재개 장면 관찰 · 참고 규정",
+                    // 검토할 규정 연결 의미의 내부 코드를 화면 문구에 연결
+                    APPLICABLE: "검토할 규정 연결"
+                }[candidate.filter.status]
+              : "파이프라인 후보";
 
     // 선택 상태가 바뀌면 활성 행을 보이도록 화면 효과 연결
     React.useEffect(() => {
@@ -139,7 +146,7 @@ const SceneRow = React.memo(function SceneRow({
                     <em>{filterLabel}</em>
                 </span>
                 {/* 완료 평가와 재개 장면은 상태 문구만 두고 변화 점수는 원시 후보에만 표시 */}
-                {automaticCompleted || scopeCompleted || cornerObserved ? null : (
+                {automaticCompleted || incidentCompleted || scopeCompleted || cornerObserved ? null : (
                     // 화면 변화 점수의 짧은 문구 표시
                     <span className="rail-score" aria-label="화면 변화 점수이며 파울 확률이 아님">
                         {candidate.signalScore === null

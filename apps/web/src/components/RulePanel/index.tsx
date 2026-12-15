@@ -2,6 +2,7 @@
 import * as React from "react";
 import type { AnalysisView, CandidateView, JudgmentView } from "@replay/application";
 import type {
+    IncidentQuestion,
     PipelineFilterReason,
     RuleCitation,
     ScopeNotAssessed
@@ -254,10 +255,22 @@ export function RulePanel({
     const scope = candidate.varScopeEvaluation;
     // 선택 후보의 자동 규정 평가 읽음
     const automatic = candidate.automaticJudgment;
+    // 완료된 질문별 사건 규정 평가 목록 선별
+    const incidents = (candidate.incidentEvaluations ?? []).filter(
+        (item) => item.conclusions.length > 0
+    );
+    // 완료된 질문별 사건 평가 카드 목록 구성
+    const incidentCards = incidents.map((item, idx) => (
+        <IncidentCard
+            key={`${item.incidentId}:${item.actionId}:${idx}`}
+            incident={item}
+            scene={scene}
+        />
+    ));
     // 자동 규정 평가를 완료한 결과인지 확인
     if (automatic?.status === "COMPLETED") {
-        // 현재 상태에 맞는 규정 평가와 인용 화면 반환
-        return (
+        // 완료된 자동 밀기 규정 평가 화면 구성
+        const panel = (
             <section className="rule-panel" aria-label="완료된 밀기 규정 평가">
                 {/* 선택 장면 규정 평가 제목의 제목 영역 표시 */}
                 <header className="rule-heading">
@@ -334,11 +347,20 @@ export function RulePanel({
                 </div>
             </section>
         );
+        // 질문별 사건 평가가 함께 있으면 나란히 반환
+        return incidents.length > 0 ? (
+            <>
+                {incidentCards}
+                {panel}
+            </>
+        ) : (
+            panel
+        );
     }
     // 완료된 대회요강 범위 평가는 전체 파울 판단의 미완료 필터와 별도로 표시
     if (scope?.kind === "COMPETITION_VAR_SCOPE" && scope.status === "COMPLETED") {
-        // 현재 상태에 맞는 규정 평가와 인용 화면 반환
-        return (
+        // 완료된 대회요강 범위 분석 화면 구성
+        const panel = (
             <section className="rule-panel" aria-label="완료된 VAR 범위 분석">
                 {/* 선택 장면 범위 분석 제목의 제목 영역 표시 */}
                 <header className="rule-heading">
@@ -443,6 +465,19 @@ export function RulePanel({
                 </div>
             </section>
         );
+        // 질문별 사건 평가가 함께 있으면 나란히 반환
+        return incidents.length > 0 ? (
+            <>
+                {incidentCards}
+                {panel}
+            </>
+        ) : (
+            panel
+        );
+    }
+    // 완료된 질문별 사건 규정 평가가 있으면 사건 카드 목록 반환
+    if (incidents.length > 0) {
+        return <>{incidentCards}</>;
     }
     // 선택 후보의 규정 필터 결과 읽음
     const filter = candidate.filter;
@@ -806,5 +841,320 @@ export function RulePanel({
                 </section>
             </div>
         </div>
+    );
+}
+
+// 사건 재개 결론 값의 자료 구조 정의
+export type IncidentRestartValue = Readonly<{
+    // 경기 재개 방식
+    type: string;
+    // 재개 수혜 팀 식별자
+    beneficiaryTeamId: string;
+}>;
+
+// 질문별 완료 사건 결론 한 건의 자료 구조 정의
+export type IncidentPublicConclusion = Readonly<{
+    // 이번 규정 평가가 답하는 질문
+    question: IncidentQuestion;
+    // 질문별 완료 결론 값
+    value: string | IncidentRestartValue;
+    // 연결된 증거 식별자 목록
+    evidenceIds: readonly string[];
+    // 결론에 연결된 규정 인용 목록
+    citations: readonly RuleCitation[];
+}>;
+
+// 공개 직전 필터를 거친 질문별 사건 평가 결과의 자료 구조 정의
+export type IncidentPublicView = Readonly<{
+    // 전송 자료의 구조 버전
+    schemaVersion: string;
+    // 판정 계산기의 버전
+    evaluatorVersion: string;
+    // 현재 평가 범위
+    scope: string;
+    // 경합 사건 식별자
+    incidentId: string;
+    // 사건 안의 행위 식별자
+    actionId: string;
+    // 실제로 적용한 규정 판본 식별자
+    ruleVersionId: string | null;
+    // 완료된 질문별 규정 결론 목록
+    conclusions: readonly IncidentPublicConclusion[];
+    // 이번 평가에서 판단하지 않은 질문 목록
+    notAssessed: readonly IncidentQuestion[];
+}>;
+
+// 질문별 사건 평가 카드의 입력 속성 정의
+export type IncidentCardProps = Readonly<{
+    // 공개 직전 필터를 거친 질문별 사건 평가 결과
+    incident: IncidentPublicView;
+    // 선택 장면 이름과 시각의 짧은 문구
+    scene?: string | undefined;
+}>;
+
+// 질문 결론 강조 강도 구분 정의
+type ConclusionTone = "foul" | "clear" | "info";
+
+// 질문 결론 표시 문구 묶음 정의
+type ConclusionSummary = Readonly<{
+    // 질문 결론의 핵심 문구
+    verdict: string;
+    // 재개 수혜 팀 같은 보조 설명 문구
+    detail: string | null;
+    // 결론 강조 강도
+    tone: ConclusionTone;
+}>;
+
+// 독립 평가 질문별 한글 표시 이름 정의
+const INCIDENT_QUESTIONS: Readonly<Record<IncidentQuestion, string>> = {
+    // 반칙 성립 질문 이름
+    offence: "반칙 성립",
+    // 위험성 질문 이름
+    risk: "위험성",
+    // 경기 재개 질문 이름
+    restart: "경기 재개",
+    // 징계 질문 이름
+    disciplinary: "징계",
+    // 원심 비교 질문 이름
+    originalDecisionComparison: "원심 비교",
+    // VAR 개입 질문 이름
+    varIntervention: "VAR 개입"
+};
+
+// 사건 평가 범위별 한글 제목 정의
+const INCIDENT_SCOPES: Readonly<Record<string, string>> = {
+    // 잡기 반칙 평가 범위 제목
+    HOLDING_ONLY: "잡기 반칙 평가",
+    // 밀기 반칙 평가 범위 제목
+    PUSHING_ONLY: "밀기 반칙 평가",
+    // 태클 반칙 평가 범위 제목
+    TACKLE_ONLY: "태클 반칙 평가",
+    // 핸드볼 반칙 평가 범위 제목
+    HANDBALL_ONLY: "핸드볼 반칙 평가",
+    // 차징 반칙 평가 범위 제목
+    CHARGING_ONLY: "차징 반칙 평가"
+};
+
+// 반칙 성립 결론 값별 한글 문구와 강조 강도 정의
+const OFFENCE_VALUES: Readonly<
+    Record<string, Readonly<{ verdict: string; tone: ConclusionTone }>>
+> = {
+    // 잡기 반칙 성립 표기
+    HOLDING_OFFENCE: { verdict: "잡기 반칙 성립", tone: "foul" },
+    // 잡기 반칙 아님 표기
+    NO_HOLDING_OFFENCE: { verdict: "잡기 반칙 아님", tone: "clear" },
+    // 밀기 반칙 성립 표기
+    PUSHING_OFFENCE: { verdict: "밀기 반칙 성립", tone: "foul" },
+    // 밀기 반칙 아님 표기
+    NO_PUSHING_OFFENCE: { verdict: "밀기 반칙 아님", tone: "clear" },
+    // 태클 반칙 성립 표기
+    TACKLE_OFFENCE: { verdict: "태클 반칙 성립", tone: "foul" },
+    // 태클 반칙 아님 표기
+    NO_TACKLE_OFFENCE: { verdict: "태클 반칙 아님", tone: "clear" },
+    // 핸드볼 반칙 성립 표기
+    HANDBALL_OFFENCE: { verdict: "핸드볼 반칙 성립", tone: "foul" },
+    // 핸드볼 반칙 아님 표기
+    NO_HANDBALL_OFFENCE: { verdict: "핸드볼 반칙 아님", tone: "clear" },
+    // 차징 반칙 성립 표기
+    CHARGING_OFFENCE: { verdict: "차징 반칙 성립", tone: "foul" },
+    // 차징 반칙 아님 표기
+    NO_CHARGING_OFFENCE: { verdict: "차징 반칙 아님", tone: "clear" },
+    // 일반 반칙 성립 표기
+    FOUL: { verdict: "반칙 성립", tone: "foul" },
+    // 일반 반칙 아님 표기
+    NO_FOUL: { verdict: "반칙 아님", tone: "clear" }
+};
+
+// 징계 완료 결론 값별 한글 문구와 강조 강도 정의
+const DISCIPLINARY_VALUES: Readonly<
+    Record<string, Readonly<{ verdict: string; tone: ConclusionTone }>>
+> = {
+    // 경고 표기
+    CAUTION: { verdict: "경고", tone: "foul" },
+    // 두 번째 경고 표기
+    SECOND_CAUTION: { verdict: "두 번째 경고", tone: "foul" },
+    // 퇴장 표기
+    SEND_OFF: { verdict: "퇴장", tone: "foul" },
+    // 징계 평가 완료 후 카드 없음 표기
+    NONE: { verdict: "카드 없음", tone: "clear" }
+};
+
+// VAR 개입 완료 결론 값별 한글 문구와 강조 강도 정의
+const VAR_VALUES: Readonly<Record<string, Readonly<{ verdict: string; tone: ConclusionTone }>>> = {
+    // 개입 대상 아님 표기
+    NO_INTERVENTION: { verdict: "VAR 개입 대상 아님", tone: "clear" },
+    // 개입 권고 표기
+    INTERVENTION_RECOMMENDED: { verdict: "VAR 개입 권고", tone: "foul" },
+    // 원심 변경 표기
+    OVERTURNED: { verdict: "원심 변경", tone: "foul" },
+    // 원심 유지 표기
+    CONFIRMED: { verdict: "원심 유지", tone: "clear" },
+    // 판단 보류 표기
+    UNDETERMINED: { verdict: "판단 보류", tone: "info" }
+};
+
+// 평가하지 않은 질문의 고정 경계 안내 문구 정의
+const UNASSESSED_QUESTION_NOTICE =
+    "이 질문은 이번 분석에서 평가하지 않았습니다 (반칙 없음이나 카드 없음을 뜻하지 않습니다)";
+
+// 사전의 직접 속성 값 조회
+const dictionary = <T,>(table: Readonly<Record<string, T>>, key: string): T | undefined =>
+    Object.hasOwn(table, key) ? table[key] : undefined;
+
+// 적용 규정 판본 식별자의 표시 이름 변환
+const editionLabel = (versionId: string): string =>
+    versionId.startsWith("ifab-") ? `IFAB ${versionId.slice(5)}` : versionId;
+
+// 평가 범위 코드의 한글 제목 반환
+const scopeTitle = (scope: string): string => dictionary(INCIDENT_SCOPES, scope) ?? "질문별 규정 평가";
+
+// 완료된 질문 결론 한 건의 표시 문구와 강조 강도 변환
+const conclusionSummary = (item: IncidentPublicConclusion): ConclusionSummary => {
+    // 경기 재개 결론의 재개 방식과 수혜 팀 표기 변환
+    if (item.question === "restart") {
+        // 재개 방식과 수혜 팀이 담긴 객체 값 처리
+        if (typeof item.value === "object" && item.value !== null) {
+            const typeLabel = dictionary(labels, item.value.type) ?? item.value.type;
+            const teamLabel =
+                dictionary(labels, item.value.beneficiaryTeamId) ?? item.value.beneficiaryTeamId;
+            return {
+                verdict: typeLabel,
+                detail: teamLabel ? `수혜 팀 · ${teamLabel}` : null,
+                tone: "info"
+            };
+        }
+        return {
+            verdict: dictionary(labels, item.value) ?? item.value,
+            detail: null,
+            tone: "info"
+        };
+    }
+    // 문자열 결론 값 정규화
+    const code = typeof item.value === "string" ? item.value : item.value.type;
+    // 반칙 성립 결론 표기 변환
+    if (item.question === "offence") {
+        const entry = dictionary(OFFENCE_VALUES, code);
+        return entry
+            ? { verdict: entry.verdict, detail: null, tone: entry.tone }
+            : { verdict: code, detail: null, tone: "info" };
+    }
+    // 징계 완료 결론 표기 변환
+    if (item.question === "disciplinary") {
+        const entry = dictionary(DISCIPLINARY_VALUES, code);
+        return entry
+            ? { verdict: entry.verdict, detail: null, tone: entry.tone }
+            : { verdict: dictionary(labels, code) ?? code, detail: null, tone: "info" };
+    }
+    // VAR 개입 완료 결론 표기 변환
+    if (item.question === "varIntervention") {
+        const entry = dictionary(VAR_VALUES, code);
+        return entry
+            ? { verdict: entry.verdict, detail: null, tone: entry.tone }
+            : { verdict: dictionary(labels, code) ?? code, detail: null, tone: "info" };
+    }
+    // 위험성 완료 결론 표기 변환
+    if (item.question === "risk") {
+        return {
+            verdict: dictionary(labels, code) ?? code,
+            detail: null,
+            tone: code === "CARELESS" ? "info" : "foul"
+        };
+    }
+    // 원심 비교 완료 결론 표기 변환
+    return {
+        verdict: dictionary(labels, code) ?? code,
+        detail: null,
+        tone: code === "MATCH" ? "clear" : code === "MISMATCH" ? "foul" : "info"
+    };
+};
+
+// 완료된 질문별 결론과 평가하지 않은 질문을 분리해 표시하는 사건 평가 카드
+export function IncidentCard({ incident, scene }: IncidentCardProps) {
+    // 중복 없는 미평가 질문 목록 구성
+    const unassessedList = [...new Set(incident.notAssessed)];
+    // 질문별 규정 평가 카드 화면 반환
+    return (
+        <section className="rule-panel incident-card" aria-label="질문별 규정 평가">
+            {/* 사건 평가 범위 제목과 적용 판본 영역 표시 */}
+            <header className="rule-heading">
+                <div>
+                    <p>질문별 규정 평가</p>
+                    <h2>{scopeTitle(incident.scope)}</h2>
+                </div>
+                <div className="rule-heading-meta">
+                    {scene ? <span className="rule-scene">{scene}</span> : null}
+                    <span>
+                        {incident.ruleVersionId
+                            ? editionLabel(incident.ruleVersionId)
+                            : "규정 판본 미확인"}
+                    </span>
+                </div>
+            </header>
+            {/* 완료 질문 카드 목록과 미평가 질문 구역의 본문 표시 */}
+            <div className="incident-body">
+                {/* 완료된 질문별 결론 구역 표시 */}
+                <section className="incident-completed" aria-label="완료된 질문별 평가">
+                    <div className="incident-section-head">
+                        <h3>완료된 질문</h3>
+                        <span className="incident-count">{incident.conclusions.length}개</span>
+                    </div>
+                    {incident.conclusions.length > 0 ? (
+                        // 질문마다 분리된 결론 카드 목록 표시
+                        <div className="incident-question-list">
+                            {incident.conclusions.map((item) => {
+                                // 질문 이름과 완료 결론 표시 문구 계산
+                                const questionName = INCIDENT_QUESTIONS[item.question];
+                                const summary = conclusionSummary(item);
+                                // 질문별 독립 결론 카드 반환
+                                return (
+                                    <article
+                                        key={item.question}
+                                        className="incident-question-card"
+                                        aria-label={questionName}
+                                    >
+                                        <div className="incident-question-head">
+                                            <h4>{questionName}</h4>
+                                            <span className="incident-status-badge">평가 완료</span>
+                                        </div>
+                                        <p className={`incident-verdict tone-${summary.tone}`}>
+                                            {summary.verdict}
+                                        </p>
+                                        {summary.detail ? (
+                                            <p className="incident-detail">{summary.detail}</p>
+                                        ) : null}
+                                        {/* 질문별 근거 규정 인용 목록 표시 */}
+                                        <Citations citations={item.citations} />
+                                    </article>
+                                );
+                            })}
+                        </div>
+                    ) : (
+                        <p className="rule-empty">
+                            완료된 질문 평가가 없습니다 (반칙 없음이나 카드 없음을 뜻하지 않습니다)
+                        </p>
+                    )}
+                </section>
+                {unassessedList.length > 0 ? (
+                    // 평가하지 않은 질문을 완료 결론과 분리해 명시하는 구역 표시
+                    <section className="incident-unassessed" aria-label="평가하지 않은 질문">
+                        <div className="incident-section-head">
+                            <h3>평가하지 않은 질문</h3>
+                            <span className="unassessed-count">{unassessedList.length}개</span>
+                        </div>
+                        <ul className="unassessed incident-unassessed-list">
+                            {unassessedList.map((item) => (
+                                <li key={item}>
+                                    <div className="incident-unassessed-head">
+                                        <strong>{INCIDENT_QUESTIONS[item]}</strong>
+                                        <span className="incident-unassessed-badge">미평가</span>
+                                    </div>
+                                    <p>{UNASSESSED_QUESTION_NOTICE}</p>
+                                </li>
+                            ))}
+                        </ul>
+                    </section>
+                ) : null}
+            </div>
+        </section>
     );
 }

@@ -36,6 +36,8 @@ export type SideKeys = Readonly<{
     actorElbows: readonly string[];
     // 대상 화면 속도 키
     targetSpeed: string;
+    // 대상 카메라 보정 속도 키
+    targetCompensatedSpeed: string;
 }>;
 
 // 만드는 중인 연속 구간의 자료 구조 정의
@@ -48,14 +50,16 @@ const SIDES: Readonly<Record<AgentView["actorSide"], SideKeys>> = {
         actorWrists: ["aLeftWristToBTorso", "aRightWristToBTorso"],
         targetWrists: ["bLeftWristToATorso", "bRightWristToATorso"],
         actorElbows: ["aLeftElbowAngle", "aRightElbowAngle"],
-        targetSpeed: "participantBSpeed"
+        targetSpeed: "participantBSpeed",
+        targetCompensatedSpeed: "participantBCompensatedSpeed"
     },
     // 둘째 참여자 행위자 대응
     B: {
         actorWrists: ["bLeftWristToATorso", "bRightWristToATorso"],
         targetWrists: ["aLeftWristToBTorso", "aRightWristToBTorso"],
         actorElbows: ["bLeftElbowAngle", "bRightElbowAngle"],
-        targetSpeed: "participantASpeed"
+        targetSpeed: "participantASpeed",
+        targetCompensatedSpeed: "participantACompensatedSpeed"
     }
 };
 

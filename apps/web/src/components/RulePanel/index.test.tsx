@@ -3,13 +3,71 @@ import "@testing-library/jest-dom/vitest";
 import * as React from "react";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { scopeVerdict, pipelineFilter } from "@replay/rule-engine";
+import {
+    holdingVerdict,
+    incidentDigest,
+    incidentPublic,
+    pipelineFilter,
+    scopeVerdict
+} from "@replay/rule-engine";
 import { competitionRules, ruleSet } from "@replay/rule-data";
-import { VAR_SCOPE_NOT_ASSESSED, videoSource } from "@replay/shared-types";
+import {
+    VAR_SCOPE_NOT_ASSESSED,
+    videoSource,
+    type IncidentAssertion,
+    type PublicIncidentEvaluation
+} from "@replay/shared-types";
 import { analysis, candidate, judgment } from "../../../test/fixtures/result";
-import { RulePanel } from "./index";
+import { incidentAssertion, incidentFixture } from "../../../test/fixtures/incident";
+import { IncidentCard, RulePanel, type IncidentPublicView } from "./index";
 import { delegationNote, question, unassessed } from "./model";
 import { automaticJudgment } from "../../../test/fixtures/automatic";
+
+// 잡기 엔진 실제 출력을 만들기 위한 사건 기록과 승인 정보 구성
+const holdingOutput = (
+    options?: Readonly<{
+        inside?: IncidentAssertion["state"];
+        impeded?: IncidentAssertion["state"];
+    }>
+) => {
+    // 2026-27 판본으로 맞춘 기본 잡기 사건 기록 생성
+    const record = incidentFixture();
+    record.match.ifabVersionId = "ifab-2026-27";
+    const action = record.actions[0]!;
+    if (options?.inside) {
+        action.context.insideOwnPenaltyArea = incidentAssertion(
+            "action-1.context.insideOwnPenaltyArea",
+            options.inside
+        );
+    }
+    if (options?.impeded && action.type === "HOLDING_MOTION") {
+        action.observations.movementImpeded = incidentAssertion(
+            "action-1.observations.movementImpeded",
+            options.impeded
+        );
+    }
+    // 사건 안 모든 사실 식별자를 승인 집합에 수집
+    const factIds = new Set<string>([
+        ...record.actors.map((actor) => actor.teamAssignment.id),
+        ...Object.values(action.context).map((item) => item.id),
+        ...Object.values(action.observations).map((item) => item.id)
+    ]);
+    // 증거 해시와 사건 해시를 결합한 서버 승인 정보 구성
+    const admission = {
+        incidentId: record.incidentId,
+        sourceSha256: record.sourceSha256,
+        recordSha256: incidentDigest(record),
+        factIds,
+        evidenceHashes: new Map(record.evidence.map((item) => [item.id, item.contentSha256]))
+    };
+    // 실제 잡기 규정 엔진 평가와 공개 필터 결과 반환
+    return incidentPublic(
+        holdingVerdict(record, action.id, {
+            rules: ruleSet("ifab-2026-27")!,
+            admission
+        })
+    );
+};
 
 // 득점 표시 단서와 클립 근거를 실제 엔진에 전달해 만든 완료된 범위 평가 생성
 const completedScope = () => {
@@ -644,4 +702,355 @@ describe("RulePanel", () => {
         // 화면의 영상 근거 제공 불가 요소의 화면에 표시되지 않음 확인
         expect(screen.queryByText("영상 근거 제공 불가")).not.toBeInTheDocument();
     });
+
+    it("completed candidate incident evaluations render incident cards", () => {
+        // 잡기와 핸드볼 완료 사건 평가 준비
+        const rules = ruleSet("ifab-2026-27")!;
+        const evaluations: readonly PublicIncidentEvaluation[] = [
+            {
+                schemaVersion: "incident-evaluation-v1",
+                evaluatorVersion: "holding-criteria-v2",
+                scope: "HOLDING_ONLY",
+                incidentId: "inc-hold",
+                actionId: "act-1",
+                ruleVersionId: "ifab-2026-27",
+                conclusions: [
+                    {
+                        question: "offence",
+                        value: "HOLDING_OFFENCE",
+                        evidenceIds: ["ev-1"],
+                        citations: rules.citations("LAW_12_HOLDING_OFFENCE")
+                    }
+                ],
+                notAssessed: [
+                    "risk",
+                    "restart",
+                    "disciplinary",
+                    "originalDecisionComparison",
+                    "varIntervention"
+                ]
+            },
+            {
+                schemaVersion: "incident-evaluation-v1",
+                evaluatorVersion: "handball-criteria-v1",
+                scope: "HANDBALL_ONLY",
+                incidentId: "inc-hand",
+                actionId: "act-2",
+                ruleVersionId: "ifab-2026-27",
+                conclusions: [
+                    {
+                        question: "offence",
+                        value: "NO_HANDBALL_OFFENCE",
+                        evidenceIds: ["ev-2"],
+                        citations: rules.citations("LAW_12_HANDBALL")
+                    }
+                ],
+                notAssessed: [
+                    "risk",
+                    "restart",
+                    "disciplinary",
+                    "originalDecisionComparison",
+                    "varIntervention"
+                ]
+            }
+        ];
+        // 완료 사건 평가 목록을 가진 후보 렌더링
+        render(
+            <RulePanel
+                analysis={analysis()}
+                candidate={{ ...candidate(0), incidentEvaluations: evaluations }}
+                scene="반칙 평가 장면 01 · 00:00 ~ 00:02"
+            />
+        );
+        // 잡기와 핸드볼 사건 평가 카드가 각각 렌더링됨 확인
+        expect(screen.getByRole("heading", { name: "잡기 반칙 평가" })).toBeInTheDocument();
+        expect(screen.getByRole("heading", { name: "핸드볼 반칙 평가" })).toBeInTheDocument();
+        expect(screen.getByText("잡기 반칙 성립")).toBeInTheDocument();
+        expect(screen.getByText("핸드볼 반칙 아님")).toBeInTheDocument();
+        expect(screen.queryByText("규정 판단 근거 부족")).not.toBeInTheDocument();
+    });
+
+    it("candidate incident evaluations alongside completed VAR scope", () => {
+        // 태클 완료 사건 평가와 완료된 VAR 범위 평가를 함께 준비
+        const rules = ruleSet("ifab-2026-27")!;
+        const scope = completedScope();
+        const tackle: PublicIncidentEvaluation = {
+            schemaVersion: "incident-evaluation-v1",
+            evaluatorVersion: "tackle-criteria-v1",
+            scope: "TACKLE_ONLY",
+            incidentId: "inc-tackle",
+            actionId: "act-3",
+            ruleVersionId: "ifab-2026-27",
+            conclusions: [
+                {
+                    question: "offence",
+                    value: "TACKLE_OFFENCE",
+                    evidenceIds: ["ev-3"],
+                    citations: rules.citations("LAW_12_DANGEROUS_PLAY")
+                }
+            ],
+            notAssessed: [
+                "risk",
+                "restart",
+                "disciplinary",
+                "originalDecisionComparison",
+                "varIntervention"
+            ]
+        };
+        render(
+            <RulePanel
+                analysis={analysis()}
+                candidate={{
+                    ...candidate(0),
+                    varScopeEvaluation: scope,
+                    incidentEvaluations: [tackle]
+                }}
+            />
+        );
+        // 사건 평가 카드와 VAR 범위 분석 카드가 모두 유지됨 확인
+        expect(screen.getByRole("heading", { name: "태클 반칙 평가" })).toBeInTheDocument();
+        expect(screen.getByText("태클 반칙 성립")).toBeInTheDocument();
+        expect(
+            screen.getByRole("heading", { name: "득점 관련 VAR 검토 범위" })
+        ).toBeInTheDocument();
+    });
+});
+
+// 질문별 사건 평가 카드 테스트
+describe("IncidentCard", () => {
+    afterEach(() => {
+        // 테스트 문서 구조 정리
+        cleanup();
+    });
+
+    it("completed holding offence separates unassessed questions without no-card collapse", () => {
+        // 재개 위치 사실이 미확인이라 반칙 성립만 완료된 실제 잡기 엔진 결과 준비
+        const publicResult = holdingOutput({ inside: "UNKNOWN" });
+        expect(publicResult.conclusions.map((item) => item.question)).toEqual(["offence"]);
+        expect(publicResult.notAssessed).toEqual([
+            "risk",
+            "restart",
+            "disciplinary",
+            "originalDecisionComparison",
+            "varIntervention"
+        ]);
+
+        // 실제 공개 결과로 질문별 평가 카드 렌더링
+        render(<IncidentCard incident={publicResult} scene="경합 장면 01 · 00:12 ~ 00:16" />);
+
+        // 완료된 질문 구역에 반칙 성립 카드만 근거 조항과 함께 표시됨 확인
+        const completedRegion = screen.getByRole("region", { name: "완료된 질문별 평가" });
+        const offenceCard = within(completedRegion).getByRole("article", { name: "반칙 성립" });
+        expect(offenceCard).toHaveTextContent("잡기 반칙 성립");
+        expect(offenceCard).toHaveTextContent("IFAB Law 12");
+        expect(within(completedRegion).getAllByRole("article")).toHaveLength(1);
+        expect(completedRegion).not.toHaveTextContent(/경기 재개|징계|위험성|원심 비교|VAR 개입/);
+
+        // 평가하지 않은 다섯 질문이 별도 구역에 한글 이름과 경계 안내로 표시됨 확인
+        const unassessedRegion = screen.getByRole("region", { name: "평가하지 않은 질문" });
+        const unassessedItems = [...unassessedRegion.querySelectorAll(".unassessed > li")];
+        expect(unassessedItems).toHaveLength(5);
+        for (const label of ["위험성", "경기 재개", "징계", "원심 비교", "VAR 개입"]) {
+            expect(unassessedRegion).toHaveTextContent(label);
+        }
+        expect(
+            within(unassessedRegion).getAllByText(
+                "이 질문은 이번 분석에서 평가하지 않았습니다 (반칙 없음이나 카드 없음을 뜻하지 않습니다)"
+            )
+        ).toHaveLength(5);
+
+        // 미평가 징계나 미평가 질문이 카드 없음 또는 파울 근거 없음으로 오표시되지 않음 확인
+        expect(screen.queryByText("카드 없음")).not.toBeInTheDocument();
+        expect(screen.queryByText("파울 근거 없음")).not.toBeInTheDocument();
+        expect(
+            screen.queryByText(/HOLDING_OFFENCE|originalDecisionComparison|varIntervention/)
+        ).not.toBeInTheDocument();
+    });
+
+    it.each([
+        ["REFUTED", "직접 프리킥"],
+        ["CONFIRMED", "페널티킥"]
+    ] as const)(
+        "completed offence and restart render separate cards while disciplinary stays unassessed (%s)",
+        (insideState, expectedRestart) => {
+            // 반칙 성립과 경기 재개가 모두 완료된 실제 잡기 엔진 결과 준비
+            const publicResult = holdingOutput({ inside: insideState });
+            expect(publicResult.conclusions.map((item) => item.question)).toEqual([
+                "offence",
+                "restart"
+            ]);
+            expect(publicResult.notAssessed).toContain("disciplinary");
+
+            // 질문별 평가 카드 렌더링
+            render(<IncidentCard incident={publicResult} />);
+
+            // 완료된 질문 구역에 반칙 성립과 경기 재개가 각각 독립 카드로 표시됨 확인
+            const completedRegion = screen.getByRole("region", { name: "완료된 질문별 평가" });
+            expect(within(completedRegion).getAllByRole("article")).toHaveLength(2);
+            const offenceCard = within(completedRegion).getByRole("article", { name: "반칙 성립" });
+            const restartCard = within(completedRegion).getByRole("article", { name: "경기 재개" });
+            expect(offenceCard).toHaveTextContent("잡기 반칙 성립");
+            expect(offenceCard).toHaveTextContent("IFAB Law 12");
+            expect(restartCard).toHaveTextContent(expectedRestart);
+            expect(restartCard).toHaveTextContent("수혜 팀 · team-2");
+            expect(restartCard).toHaveTextContent("IFAB Law 13");
+
+            // 징계와 나머지 미지원 질문은 평가하지 않은 질문 구역에만 유지됨 확인
+            const unassessedRegion = screen.getByRole("region", { name: "평가하지 않은 질문" });
+            expect(unassessedRegion).toHaveTextContent("징계");
+            expect(unassessedRegion).toHaveTextContent("위험성");
+            expect(unassessedRegion).toHaveTextContent("원심 비교");
+            expect(unassessedRegion).toHaveTextContent("VAR 개입");
+            expect(unassessedRegion).not.toHaveTextContent("반칙 성립");
+            expect(unassessedRegion).not.toHaveTextContent("경기 재개");
+            expect(screen.queryByText("카드 없음")).not.toBeInTheDocument();
+        }
+    );
+
+    it("completed non-holding offence and future offence types map cleanly", () => {
+        // 잡기 아님이 완료된 실제 잡기 엔진 결과 준비
+        const noHolding = holdingOutput({ impeded: "REFUTED" });
+        const { unmount } = render(<IncidentCard incident={noHolding} />);
+        expect(screen.getByRole("article", { name: "반칙 성립" })).toHaveTextContent(
+            "잡기 반칙 아님"
+        );
+        expect(screen.getByRole("region", { name: "평가하지 않은 질문" })).toHaveTextContent(
+            "경기 재개"
+        );
+        unmount();
+
+        // 밀기 반칙과 징계 완료 결과도 질문별 독립 카드로 표시됨 확인
+        const rules = ruleSet("ifab-2026-27")!;
+        const futureView: IncidentPublicView = {
+            schemaVersion: "incident-evaluation-v1",
+            evaluatorVersion: "pushing-criteria-v1",
+            scope: "PUSHING_ONLY",
+            incidentId: "incident-2",
+            actionId: "action-2",
+            ruleVersionId: "ifab-2026-27",
+            conclusions: [
+                {
+                    question: "offence",
+                    value: "PUSHING_OFFENCE",
+                    evidenceIds: ["e1"],
+                    citations: rules.citations("LAW_12_DIRECT_FREE_KICK")
+                },
+                {
+                    question: "disciplinary",
+                    value: "CAUTION",
+                    evidenceIds: ["e1"],
+                    citations: rules.citations("LAW_12_DISCIPLINE")
+                }
+            ],
+            notAssessed: ["risk", "restart", "originalDecisionComparison", "varIntervention"]
+        };
+        render(<IncidentCard incident={futureView} />);
+        expect(screen.getByRole("heading", { name: "밀기 반칙 평가" })).toBeInTheDocument();
+        expect(screen.getByRole("article", { name: "반칙 성립" })).toHaveTextContent(
+            "밀기 반칙 성립"
+        );
+        expect(screen.getByRole("article", { name: "징계" })).toHaveTextContent("경고");
+        expect(screen.getByRole("region", { name: "평가하지 않은 질문" })).toHaveTextContent(
+            "경기 재개"
+        );
+    });
+
+    it.each([
+        [
+            "HOLDING_ONLY",
+            "holding-criteria-v2",
+            "잡기 반칙 평가",
+            "HOLDING_OFFENCE",
+            "잡기 반칙 성립",
+            "NO_HOLDING_OFFENCE",
+            "잡기 반칙 아님",
+            "LAW_12_HOLDING_OFFENCE"
+        ],
+        [
+            "PUSHING_ONLY",
+            "pushing-criteria-v1",
+            "밀기 반칙 평가",
+            "PUSHING_OFFENCE",
+            "밀기 반칙 성립",
+            "NO_PUSHING_OFFENCE",
+            "밀기 반칙 아님",
+            "LAW_12_DIRECT_FREE_KICK"
+        ],
+        [
+            "TACKLE_ONLY",
+            "tackle-criteria-v1",
+            "태클 반칙 평가",
+            "TACKLE_OFFENCE",
+            "태클 반칙 성립",
+            "NO_TACKLE_OFFENCE",
+            "태클 반칙 아님",
+            "LAW_12_DANGEROUS_PLAY"
+        ],
+        [
+            "HANDBALL_ONLY",
+            "handball-criteria-v1",
+            "핸드볼 반칙 평가",
+            "HANDBALL_OFFENCE",
+            "핸드볼 반칙 성립",
+            "NO_HANDBALL_OFFENCE",
+            "핸드볼 반칙 아님",
+            "LAW_12_HANDBALL"
+        ]
+    ] as const)(
+        "all four foul scopes render offence and clear cards (%s)",
+        (scope, evaluatorVersion, title, foulCode, foulText, clearCode, clearText, concept) => {
+            // 해당 반칙 유형의 성립과 아님 공개 평가 준비
+            const rules = ruleSet("ifab-2026-27")!;
+            const citations = rules.citations(concept);
+            const foulView: PublicIncidentEvaluation = {
+                schemaVersion: "incident-evaluation-v1",
+                evaluatorVersion,
+                scope,
+                incidentId: `inc-${scope}-1`,
+                actionId: "act-1",
+                ruleVersionId: "ifab-2026-27",
+                conclusions: [
+                    {
+                        question: "offence",
+                        value: foulCode,
+                        evidenceIds: ["ev-1"],
+                        citations
+                    }
+                ],
+                notAssessed: [
+                    "risk",
+                    "restart",
+                    "disciplinary",
+                    "originalDecisionComparison",
+                    "varIntervention"
+                ]
+            };
+            const { unmount } = render(<IncidentCard incident={foulView} />);
+            // 반칙 성립 제목과 문구 및 강조 클래스 확인
+            expect(screen.getByRole("heading", { name: title })).toBeInTheDocument();
+            const foulCard = screen.getByRole("article", { name: "반칙 성립" });
+            expect(foulCard).toHaveTextContent(foulText);
+            expect(foulCard.querySelector(".tone-foul")).not.toBeNull();
+            unmount();
+
+            // 반칙 아님 평가 렌더링 확인
+            const clearView: PublicIncidentEvaluation = {
+                ...foulView,
+                incidentId: `inc-${scope}-2`,
+                conclusions: [
+                    {
+                        question: "offence",
+                        value: clearCode,
+                        evidenceIds: ["ev-2"],
+                        citations
+                    }
+                ]
+            };
+            render(<IncidentCard incident={clearView} />);
+            expect(screen.getByRole("heading", { name: title })).toBeInTheDocument();
+            const clearCard = screen.getByRole("article", { name: "반칙 성립" });
+            expect(clearCard).toHaveTextContent(clearText);
+            expect(clearCard.querySelector(".tone-clear")).not.toBeNull();
+        }
+    );
 });

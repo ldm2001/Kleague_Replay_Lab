@@ -1,0 +1,58 @@
+{
+  "schemaVersion": "pushing-calibration-v1",
+  "method": {
+    "id": "brain-agent",
+    "version": "1"
+  },
+  "status": "UNCALIBRATED",
+  "reportSha256": null,
+  "facts": {
+    "actionObserved": {
+      "skill": "pushAction",
+      "priority": 1,
+      "requires": [],
+      "rule": {
+        "nearBelow": 0.15,
+        "farAbove": 0.3,
+        "minMs": 120,
+        "minCoverage": 0.6
+      }
+    },
+    "bodyContact": {
+      "skill": "pushContact",
+      "priority": 2,
+      "requires": ["actionObserved"],
+      "rule": {
+        "confirmBelow": 0.04,
+        "confirmMinMs": 100,
+        "refuteAbove": 0.12,
+        "minCoverage": 0.6
+      }
+    },
+    "extensionTowardOpponent": {
+      "skill": "pushExtension",
+      "priority": 3,
+      "requires": ["bodyContact"],
+      "rule": {
+        "confirmExtendDeg": 20,
+        "refuteExtendDeg": 5,
+        "confirmWristSpeed": 0.6,
+        "refuteWristSpeed": 0.1,
+        "minCoverage": 0.6
+      }
+    },
+    "opponentMotionChanged": {
+      "skill": "pushMotion",
+      "priority": 4,
+      "requires": ["bodyContact"],
+      "rule": {
+        "confirmRecoil": 0.5,
+        "refuteRecoil": 0.1,
+        "confirmLeanDeg": 12,
+        "refuteLeanDeg": 3,
+        "postWindowMs": 300,
+        "minCoverage": 0.6
+      }
+    }
+  }
+}

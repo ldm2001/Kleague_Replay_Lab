@@ -11,14 +11,17 @@ from replay_video.application.ports import PipelinePorts
 from replay_video.domain.models import Candidate, Evidence, Shot, VideoMetadata
 from replay_video.infrastructure import sounds
 from replay_video.infrastructure.audio import AudioScan, AudioScanStatus
+from replay_video.infrastructure.camera import CameraAdapter
 from replay_video.infrastructure.evidence import evidence
 from replay_video.infrastructure.interactions import enrichment
 from replay_video.infrastructure.perception import (
     PerceptionAdapter,
     adaptation,
     cacheReset,
+    cameraEnabled,
     candidateWindows,
     localScan,
+    sampleIntervalMs,
 )
 from replay_video.worker import job
 
@@ -664,3 +667,166 @@ def test_model_cache(tmp_path, monkeypatch):
         assert loads == {"detector": 2, "role": 2, "pose": 2, "runs": 3}
     finally:
         cacheReset()
+
+# 환경 변수 기반 표본 간격과 카메라 보정 활성화 설정 검증 확인
+def test_sample_interval(monkeypatch):
+    monkeypatch.delenv("WORKER_PERCEPTION_INTERVAL_MS", raising=False)
+    assert sampleIntervalMs() == 100
+    monkeypatch.setenv("WORKER_PERCEPTION_INTERVAL_MS", "")
+    assert sampleIntervalMs() == 100
+    for text, expected in (("50", 50), ("100", 100), ("250", 250), ("500", 500)):
+        monkeypatch.setenv("WORKER_PERCEPTION_INTERVAL_MS", text)
+        assert sampleIntervalMs() == expected
+    for invalid in ("49", "501", "0", "-50", "abc", "50.5"):
+        monkeypatch.setenv("WORKER_PERCEPTION_INTERVAL_MS", invalid)
+        with pytest.raises(ValueError, match="WORKER_PERCEPTION_INTERVAL_MS_INVALID"):
+            sampleIntervalMs()
+    monkeypatch.delenv("WORKER_CAMERA_COMPENSATION", raising=False)
+    assert cameraEnabled() is True
+    for text in ("", "1", "true", "YES", "on"):
+        monkeypatch.setenv("WORKER_CAMERA_COMPENSATION", text)
+        assert cameraEnabled() is True
+    for text in ("0", "false", "NO", "off"):
+        monkeypatch.setenv("WORKER_CAMERA_COMPENSATION", text)
+        assert cameraEnabled() is False
+    monkeypatch.setenv("WORKER_CAMERA_COMPENSATION", "maybe")
+    with pytest.raises(ValueError, match="WORKER_CAMERA_COMPENSATION_INVALID"):
+        cameraEnabled()
+
+# 휘슬 음향 단서의 우선 구간 포함과 어댑터 음향 연동 확인
+def test_whistle_windows(tmp_path):
+    # 세트피스·득점·일반 변화 후보 구성
+    corner = Candidate(
+        1,
+        "OTHER",
+        50000,
+        62000,
+        52000,
+        0.3,
+        "MEDIUM",
+        ("corner_geometry_motion",),
+        (1,),
+        scene_event={"kind": "CORNER_KICK", "status": "OBSERVED"},
+    )
+    goal = Candidate(
+        2,
+        "OTHER",
+        100000,
+        132000,
+        120000,
+        0.2,
+        "MEDIUM",
+        ("broadcast_goal_graphic",),
+        (2,),
+        broadcast_cue={"kind": "GOAL_GRAPHIC"},
+    )
+    motion = Candidate(3, "OTHER", 200000, 202000, 201000, 0.9, "MEDIUM", ("motion",), (3,))
+    # 휘슬 단서와 비휘슬 단서 혼합 입력 구성
+    cues = [
+        {"id": "whistle-1", "kind": "WHISTLE", "startMs": 20000, "endMs": 20500},
+        {"id": "crowd-1", "kind": "CROWD_NOISE", "startMs": 80000, "endMs": 81000},
+    ]
+    # 12초 예산에서 휘슬 5초와 코너 7초가 득점 후보보다 우선 선별되는지 확인
+    windows = candidateWindows(
+        (motion, goal, corner), 400000, max_total_ms=12000, audio_cues=cues
+    )
+    assert windows == ((17000, 22000), (50500, 57500))
+    # 종류 키 없는 원시 음향 단서와 빈 시각 후보 조합의 휘슬 구간 생성 확인
+    raw_cues = [
+        {"id": "audio-1", "startMs": 1000, "endMs": 1400, "peakFrequenciesHz": [3800], "frameCount": 4},
+        {"id": "audio-2", "kind": "WHISTLE_LIKE_AUDIO", "startMs": 9000, "endMs": 9500},
+    ]
+    assert candidateWindows((), 10000, audio_cues=raw_cues) == ((0, 2900), (6000, 10000))
+    # 음향 활성화 어댑터가 음향 입력의 휘슬 구간을 관측기에 전달하는지 확인
+    source, metadata, shots = setup(tmp_path)
+    root = tmp_path / "out"
+    source_sha = hashlib.sha256(source.read_bytes()).hexdigest()
+    captured = {}
+
+    # 휘슬 단서를 포함한 시험 음향 관측 반환
+    def stubAudio(_src, *, duration_ms, check_cancelled=None):
+        return {
+            "observations": {
+                "sourceSha256": source_sha,
+                "durationMs": duration_ms,
+                "cues": [{"id": "w-1", "kind": "WHISTLE", "startMs": 5000, "endMs": 5400}],
+            }
+        }
+
+    # 관측 호출 인자를 기록하고 버전 2 음향 보고서 반환
+    def stubObserve(src, _output, **kwargs):
+        captured.update(kwargs)
+        raw = localPayload(src, root, observations=[])
+        raw.update(
+            schemaVersion="perception-run-v2",
+            pipelineVersion="video-local-observers-av-v1",
+            audio={"sourceSha256": source_sha, "cues": []},
+        )
+        return raw
+
+    adapter = PerceptionAdapter(observe=stubObserve, audio_enabled=True, observe_audio=stubAudio)
+    adapter(source, root, metadata, (), shots)
+    assert captured["windows"] == ((2000, 6900),)
+
+# 로컬 스캔의 카메라 어댑터 연결과 표본 간격 및 비활성화 설정 전달 확인
+def test_camera_wiring(tmp_path, monkeypatch):
+    recorded = []
+
+    # 모델 생성 대역 선언
+    class StubModel:
+
+        # 경로와 장치 보관
+        def __init__(self, path, device="cpu"):
+            self.path, self.device = path, device
+
+    # 모델 묶음 대역 선언
+    class StubBundle:
+
+        # 세 모델 보관
+        def __init__(self, detector, role, pose):
+            self.detector, self.role, self.pose = detector, role, pose
+
+    # 관측 호출 인자 수집
+    def stubObservations(source, output, models, **kwargs):
+        recorded.append(kwargs)
+        return {"ok": True}
+
+    modules = {
+        "replay_perception": ModuleType("replay_perception"),
+        "replay_perception.detector": ModuleType("replay_perception.detector"),
+        "replay_perception.assets": ModuleType("replay_perception.assets"),
+        "replay_perception.weights": ModuleType("replay_perception.weights"),
+        "replay_perception.operational": ModuleType("replay_perception.operational"),
+        "replay_perception.pose": ModuleType("replay_perception.pose"),
+        "replay_perception.roles": ModuleType("replay_perception.roles"),
+    }
+    modules["replay_perception.detector"].RtdetrDetector = StubModel
+    modules["replay_perception.assets"].directory = lambda: tmp_path / "detector"
+    modules["replay_perception.weights"].directory = lambda kind: tmp_path / kind
+    modules["replay_perception.operational"].ObserverModels = StubBundle
+    modules["replay_perception.operational"].observations = stubObservations
+    modules["replay_perception.pose"].VitPoseEstimator = StubModel
+    modules["replay_perception.roles"].YoloRoleDetector = StubModel
+    for name, module in modules.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.delenv("WORKER_PERCEPTION_INTERVAL_MS", raising=False)
+    monkeypatch.delenv("WORKER_CAMERA_COMPENSATION", raising=False)
+    cacheReset()
+    try:
+        localScan(tmp_path / "a.mp4", tmp_path / "o1", duration_ms=1000)
+        monkeypatch.setenv("WORKER_PERCEPTION_INTERVAL_MS", "50")
+        localScan(tmp_path / "b.mp4", tmp_path / "o2", duration_ms=1000)
+        monkeypatch.setenv("WORKER_CAMERA_COMPENSATION", "0")
+        localScan(tmp_path / "c.mp4", tmp_path / "o3", duration_ms=1000)
+    finally:
+        cacheReset()
+    assert len(recorded) == 3
+    first_observer = recorded[0]["frame_observer"]
+    second_observer = recorded[1]["frame_observer"]
+    assert recorded[0]["sample_interval_ms"] == 100
+    assert isinstance(getattr(first_observer, "__self__", None), CameraAdapter)
+    assert first_observer.__name__ == "update"
+    assert recorded[1]["sample_interval_ms"] == 50
+    assert isinstance(getattr(second_observer, "__self__", None), CameraAdapter)
+    assert first_observer.__self__ is not second_observer.__self__
+    assert recorded[2]["frame_observer"] is None

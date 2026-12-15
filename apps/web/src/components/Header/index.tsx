@@ -124,11 +124,7 @@ export function Header({ mode }: Props) {
                 </>
             ) : (
                 <div className="analysis-actions">
-                    {/* 판례 아카이브 이동 링크 표시 */}
-                    <a className="analysis-back" href="/archive">
-                        판례·규정 아카이브
-                    </a>
-                    {/* 분석 화면 복귀 링크 표시 */}
+                    {/* 홈 화면 복귀 링크 표시 */}
                     <a className="analysis-back" href="/">
                         홈으로
                     </a>

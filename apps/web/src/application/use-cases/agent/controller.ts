@@ -11,6 +11,8 @@ import {
 import { agentMemory, memoryFile, type AgentMemory, type AgentSlot } from "./memory";
 // 기술 이름별 판단 함수 가져오기
 import { SKILLS } from "./skills";
+// 표본 측정 확인과 행위자 쪽 측정 키 대응 가져오기
+import { measured, side } from "./skills/series";
 // 결합 시점 자료형 가져오기
 import type { AgentView } from "./view";
 
@@ -84,19 +86,31 @@ function factSlot(
     return skillSlot(entry, bound.view, memory);
 }
 
+// 결합 시점 전체 표본의 대상 카메라 보정 속도 측정 확인
+function compensated(view: AgentView | null): boolean {
+    // 결합 시점 없음과 빈 표본 목록의 미보정 반환
+    if (view === null || view.samples.length === 0) return false;
+    // 대상 카메라 보정 속도 키 참조
+    const key = side(view.actorSide).targetCompensatedSpeed;
+    // 모든 표본의 대상 카메라 보정 속도 측정 여부 반환
+    return view.samples.every((sample) => measured(sample, [key]));
+}
+
 // 보정 우선순위 순서의 사실 칸 판단과 기억 기록과 실행 이력 반환
 export function agentSession(bound: AgentBound, calibration: AgentCalibration): AgentRun {
     // 보정 우선순위 오름차순 사실 목록 생성
     const order = [...INCIDENT_OBSERVATION_KEYS.HOLDING_MOTION].sort(
         (x, y) => calibration.facts[x].priority - calibration.facts[y].priority
     );
+    // 결합 시점 보정 속도 측정 여부의 미보정 사유 목록 생성
+    const camera = compensated(bound.view) ? [] : [CAMERA];
     // 사실별 판단과 기억 기록과 이력 추가 결과 반환
     return order.reduce<AgentRun>(
         (done, fact, index) => {
             // 사실 칸 판단 생성
             const slot = factSlot(fact, bound, calibration, done.memory);
-            // 카메라 움직임 미보정 사유를 더한 사유 목록 생성
-            const reasons = [...slot.reasons, CAMERA];
+            // 미보정 사유를 더한 사유 목록 생성
+            const reasons = [...slot.reasons, ...camera];
             // 미확인 칸 사유 보강과 결정 칸 그대로의 저장 칸 생성
             const stored = slot.state === "UNKNOWN" ? { ...slot, reasons } : slot;
             // 기록한 기억과 추가한 이력 반환
@@ -109,7 +123,7 @@ export function agentSession(bound: AgentBound, calibration: AgentCalibration): 
                         factKey: fact,
                         skill: calibration.facts[fact].skill,
                         state: stored.state,
-                        reasons: stored.state === "UNKNOWN" ? reasons : [CAMERA],
+                        reasons: stored.state === "UNKNOWN" ? reasons : [...camera],
                         startMs: stored.startMs,
                         endMs: stored.endMs,
                         frames: stored.frames,

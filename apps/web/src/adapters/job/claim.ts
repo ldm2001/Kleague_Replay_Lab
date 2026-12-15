@@ -14,6 +14,8 @@ import type {
 import { liveJob } from "../visibility";
 // 저장소 연결 계약 가져옴
 import type { DatabaseHandle } from "./connection";
+// 작업 임대 만료 조건 조각 가져옴
+import { expiredLease } from "./lease";
 
 // 작업 선점과 임대 상태 조회 행 정의
 type JobRow = Readonly<{
@@ -94,10 +96,11 @@ export async function jobLease(
     const rows = await client.db.transaction(async (transaction) => {
         // 마지막 시도에서 만료된 작업을 작은 배치로 종료
         await transaction.execute(termination(sql`
-        select id from processing_jobs
-        where job_type = ${command.jobType} and status = 'PROCESSING'
-          and lease_until <= ${command.now} and attempt >= max_attempts
-        order by lease_until, id
+        select job.id from processing_jobs as job
+        where job.job_type = ${command.jobType}
+          and ${expiredLease(command.now)}
+          and job.attempt >= job.max_attempts
+        order by job.lease_until, job.id
         for update skip locked limit 100
       `, timeout, command.now));
         // 대상 원본이나 소유 세션이 보존 규칙을 벗어나 다시 살아날 수 없는 선점 가능 작업을 작은 배치로 종료
@@ -107,7 +110,7 @@ export async function jobLease(
           and (
             job.status = 'QUEUED'
             or (
-              job.status = 'PROCESSING' and job.lease_until <= ${command.now}
+              ${expiredLease(command.now)}
               and job.attempt < job.max_attempts
             )
           )
@@ -118,17 +121,17 @@ export async function jobLease(
         // 보존 규칙 안의 선점 대상을 잠가 다음 시도로 갱신하고 잠근 행의 직전 시도 값 반환
         const selected = await transaction.execute(sql`
         with picked as (
-          select id, status, job_revision, attempt, lease_until
+          select job.id, job.status, job.job_revision, job.attempt, job.lease_until
           from processing_jobs as job
-          where job_type = ${command.jobType}
+          where job.job_type = ${command.jobType}
             and (
-              (status = 'QUEUED' and (next_attempt_at is null or next_attempt_at <= ${command.now}))
+              (job.status = 'QUEUED' and (job.next_attempt_at is null or job.next_attempt_at <= ${command.now}))
               or
-              (status = 'PROCESSING' and lease_until <= ${command.now})
+              ${expiredLease(command.now)}
             )
-            and attempt < max_attempts
+            and job.attempt < job.max_attempts
             and ${liveJob(command.now)}
-          order by next_attempt_at nulls first, created_at, id
+          order by job.next_attempt_at nulls first, job.created_at, job.id
           for update skip locked
           limit 1
         )

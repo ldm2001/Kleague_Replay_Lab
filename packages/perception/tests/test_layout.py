@@ -315,3 +315,68 @@ def test_package_imports():
         (5, "observercache"),
         (9, "inspection"),
     ]
+
+# 다른 시험 모듈을 직접 가져오는 줄 번호와 모듈 이름 목록 생성
+def siblings(text):
+    # 줄 번호와 시험 모듈 이름
+    found = []
+    # 함수 안 가져오기까지 모든 노드 순회
+    for node in ast.walk(ast.parse(text)):
+        # 모듈 가져오기의 시험 모듈 이름 기록
+        if isinstance(node, ast.Import):
+            found += [
+                (node.lineno, alias.name)
+                for alias in node.names
+                if any(part.startswith("test_") for part in alias.name.split("."))
+            ]
+            continue
+        # 이름 가져오기가 아니면 건너뜀
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        # 모듈 경로에 시험 모듈이 있으면 기록
+        if node.module and any(part.startswith("test_") for part in node.module.split(".")):
+            found.append((node.lineno, node.module))
+            continue
+        # 모듈 경로 없이 시험 모듈을 이름으로 가져오면 기록
+        found += [
+            (node.lineno, alias.name)
+            for alias in node.names
+            if alias.name.startswith("test_")
+        ]
+    # 줄 번호 순서의 시험 모듈 가져오기 목록 반환
+    return sorted(found)
+
+# 시험 폴더 파일이 다른 시험 모듈을 직접 가져오지 않음 확인
+def test_sibling_boundary():
+    # 시험 폴더 파일별 다른 시험 모듈 가져오기 위치
+    breaches = [
+        (name, line, target)
+        for name, text in sources().items()
+        if name.startswith("tests/")
+        for line, target in siblings(text)
+    ]
+
+    # 시험 모듈 사이 직접 가져오기 없음 확인
+    assert breaches == []
+
+# 시험 모듈 직접 가져오기와 공용 시험자료 가져오기의 판별 확인
+def test_sibling_imports():
+    # 시험 모듈 가져오기와 공용 시험자료 가져오기를 섞은 원본 문자열
+    text = "\n".join(
+        [
+            "from fixtures.scene import scene",
+            "from fixtures.pipeline import bundle",
+            "from test_objects import scene",
+            "import test_operational",
+            "from . import test_assets",
+            "from tests.test_weights import helper",
+        ]
+    )
+
+    # 시험 모듈 가져오기만 줄 번호 순서로 기록 확인
+    assert siblings(text) == [
+        (3, "test_objects"),
+        (4, "test_operational"),
+        (5, "test_assets"),
+        (6, "tests.test_weights"),
+    ]

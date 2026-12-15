@@ -29,6 +29,10 @@ PIPELINE_VERSION = "video-local-observers-v1"
 SCHEMA_VERSION = "perception-run-v1"
 # 원본 화면을 읽을 밀리초 표본 간격 정의
 SAMPLE_INTERVAL_MS = 100
+# 허용하는 최소 밀리초 표본 간격 정의
+MIN_SAMPLE_INTERVAL_MS = 50
+# 허용하는 최대 밀리초 표본 간격 정의
+MAX_SAMPLE_INTERVAL_MS = 500
 # 한 관측 실행의 전체 시간 상한 정의
 MAX_RUNTIME_SECONDS = 1800
 # 원본 관측의 최대 처리 표본 수 정의
@@ -415,6 +419,8 @@ def observations(
     progress: Callable[[dict[str, Any]], None] | None = None,
     check_cancelled: Callable[[], None] | None = None,
     audio_input: dict[str, Any] | None = None,
+    sample_interval_ms: int = SAMPLE_INTERVAL_MS,
+    frame_observer: Callable[[Any, int, int], dict[str, Any] | None] | None = None,
 ) -> dict[str, Any]:
     # 원본 영상의 실제 절대 경로 확인
     source_path = Path(source).expanduser().resolve()
@@ -441,6 +447,13 @@ def observations(
     ):
         # 영상 길이를 벗어나거나 역전된 분석 구간 거부
         raise ValueError("SCAN_RANGE_INVALID")
+    # 요청한 표본 간격이 허용 범위의 정수 밀리초인지 확인
+    if (
+        type(sample_interval_ms) is not int
+        or not MIN_SAMPLE_INTERVAL_MS <= sample_interval_ms <= MAX_SAMPLE_INTERVAL_MS
+    ):
+        # 허용 범위 밖의 표본 간격 거부
+        raise ValueError("SAMPLE_INTERVAL_INVALID")
     # 후보 한정 구간이 지정된 경우 요청 범위와 정렬 유효성 확인
     active_windows = None if windows is None else timeWindows(windows, start_ms, requested_end)
     # 해시 계산 전 파일 상태를 변경 감지 기준으로 보존
@@ -468,7 +481,7 @@ def observations(
     # 전송 요약에 넣을 세 모델의 검증된 출처 생성
     compact_models = modelRecords(models)
     # 분석 표본 주기에 맞춘 검출 추적 연결기 생성
-    tracker = TrackAssociator(frame_rate=1000 / SAMPLE_INTERVAL_MS)
+    tracker = TrackAssociator(frame_rate=1000 / sample_interval_ms)
     # 화면 연속 구간 판별기와 심판 동작 관측기 생성
     continuity, official_observer = AppearanceContinuity(), OfficialObserver()
     # 화면 근접 구간 추적기와 관측 사건 시간 연결기 생성
@@ -480,13 +493,13 @@ def observations(
         _SummaryStore(),
     )
     # 요청 구간에서 기대하는 전체 표본 수 계산
-    expected = math.ceil((requested_end - start_ms) / SAMPLE_INTERVAL_MS)
+    expected = math.ceil((requested_end - start_ms) / sample_interval_ms)
     # 진행률 계산에 사용할 실제 대상 표본 수 계산
     planned = (
         expected
         if active_windows is None
         else sum(
-            math.ceil((window_end - window_start) / SAMPLE_INTERVAL_MS)
+            math.ceil((window_end - window_start) / sample_interval_ms)
             for window_start, window_end in active_windows
         )
     )
@@ -503,7 +516,7 @@ def observations(
         source_path,
         start_ms=start_ms,
         end_ms=requested_end,
-        interval_ms=SAMPLE_INTERVAL_MS,
+        interval_ms=sample_interval_ms,
         windows=active_windows,
     )
     # 실패 시 부분 관측을 남길 현재 프레임 기록 초기화
@@ -560,7 +573,7 @@ def observations(
             "sampling": {
                 "startMs": start_ms,
                 "endMs": requested_end,
-                "intervalMs": SAMPLE_INTERVAL_MS,
+                "intervalMs": sample_interval_ms,
                 **(
                     {
                         "scope": "CANDIDATE_WINDOWS",
@@ -634,6 +647,17 @@ def observations(
                     context = continuity.update(sample.rgb)
                     # 프레임 관측에 화면 연속 구간 연결
                     frame_record["continuityId"] = context
+                    # 선택 카메라 관측기가 제공되면 현재 표본의 카메라 변환 기록
+                    camera: dict[str, Any] | None = None
+                    if frame_observer is not None:
+                        checkpoint("CAMERA")
+                        observed = frame_observer(sample.rgb, context, sample.timestamp_ms)
+                        if observed is not None:
+                            if not isinstance(observed, dict):
+                                raise ValueError("CAMERA_OBSERVATION_INVALID")
+                            camera = observed
+                            frame_record["camera"] = camera
+                        checkpoint("DETECTOR")
                     # 일괄 검출 결과가 있으면 재사용하고 없으면 단건 추론
                     detections = (
                         pre_detections
@@ -647,7 +671,9 @@ def observations(
                     # 추적 식별자를 포함한 검출 원시 자료 보존
                     frame_record["detections"] = [item.record() for item in detections]
                     # 후속 관측기에 전달할 원본 프레임·검출·구간 문맥 조립
-                    frame = RecordedFrame(sample, detections, context, processed)
+                    frame = RecordedFrame(
+                        sample, detections, context, processed, camera=camera
+                    )
                     # 역할 관측 실행 전 처리 기한과 취소 확인
                     checkpoint("ROLE")
                     # 일괄 역할 추론 결과가 있으면 재사용하고 없으면 단건 추론
@@ -869,7 +895,7 @@ def observations(
         "coverage": {
             "startMs": start_ms,
             "endMs": requested_end,
-            "sampleIntervalMs": SAMPLE_INTERVAL_MS,
+            "sampleIntervalMs": sample_interval_ms,
             "expectedSamples": expected,
             "processedSamples": processed,
             "failedSamples": (

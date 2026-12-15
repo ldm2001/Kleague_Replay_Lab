@@ -1,0 +1,78 @@
+{
+  "schemaVersion": "handball-calibration-v1",
+  "method": {
+    "id": "brain-agent",
+    "version": "1"
+  },
+  "status": "UNCALIBRATED",
+  "reportSha256": null,
+  "facts": {
+    "actionObserved": {
+      "skill": "handAction",
+      "priority": 1,
+      "requires": [],
+      "rule": {
+        "nearBelow": 0.6,
+        "farAbove": 1.2,
+        "maxFrameGapMs": 120,
+        "minCoverage": 0.6
+      }
+    },
+    "ballHandArmContact": {
+      "skill": "handContact",
+      "priority": 2,
+      "requires": ["actionObserved"],
+      "rule": {
+        "confirmArmDist": 0.15,
+        "refuteArmDist": 0.5,
+        "confirmDeflectDeg": 15,
+        "confirmDecelRatio": 0.25,
+        "minCoverage": 0.6
+      }
+    },
+    "armMovesTowardBall": {
+      "skill": "handMove",
+      "priority": 3,
+      "requires": ["ballHandArmContact"],
+      "rule": {
+        "confirmTowardSpeed": 0.5,
+        "refuteAwaySpeed": -0.1,
+        "minCoverage": 0.6
+      }
+    },
+    "armPositionObserved": {
+      "skill": "handArmView",
+      "priority": 4,
+      "requires": ["actionObserved"],
+      "rule": {
+        "confirmCoverage": 0.6,
+        "refuteCoverage": 0.2
+      }
+    },
+    "bodyMotionObserved": {
+      "skill": "handBodyView",
+      "priority": 5,
+      "requires": ["actionObserved"],
+      "rule": {
+        "confirmCoverage": 0.6,
+        "refuteCoverage": 0.2
+      }
+    },
+    "directGoalByActor": {
+      "skill": "handDirectGoal",
+      "priority": 6,
+      "requires": ["ballHandArmContact"],
+      "rule": {
+        "maxGoalDeltaMs": 3000
+      }
+    },
+    "immediateGoalByActor": {
+      "skill": "handImmediateGoal",
+      "priority": 7,
+      "requires": ["ballHandArmContact"],
+      "rule": {
+        "maxGoalDeltaMs": 5000
+      }
+    }
+  }
+}

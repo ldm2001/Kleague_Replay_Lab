@@ -5,7 +5,7 @@
     "additionalProperties": false,
     "required": ["schemaVersion", "cases"],
     "properties": {
-        "schemaVersion": {"const": "holding-labels-v1"},
+        "schemaVersion": {"const": "holding-labels-v2"},
         "cases": {"type": "array", "items": {"$ref": "#/$defs/case"}}
     },
     "$defs": {
@@ -13,6 +13,12 @@
         "hash": {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$"},
         "state": {"enum": ["CONFIRMED", "REFUTED", "UNKNOWN"]},
         "time": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "box": {
+            "type": "array",
+            "minItems": 4,
+            "maxItems": 4,
+            "items": {"type": "number", "minimum": 0}
+        },
         "fact": {
             "enum": [
                 "observations.actionObserved", "observations.directionObserved",
@@ -25,7 +31,8 @@
             "additionalProperties": false,
             "required": [
                 "id", "sourceSha256", "matchId", "eventId", "split", "actorId",
-                "targetId", "startMs", "endMs", "factKey", "expected", "provenance"
+                "targetId", "startMs", "endMs", "referenceTimeMs", "actorBox",
+                "targetBox", "factKey", "expected", "provenance"
             ],
             "properties": {
                 "id": {"$ref": "#/$defs/identifier"},
@@ -37,6 +44,9 @@
                 "targetId": {"$ref": "#/$defs/identifier"},
                 "startMs": {"$ref": "#/$defs/time"},
                 "endMs": {"$ref": "#/$defs/time"},
+                "referenceTimeMs": {"$ref": "#/$defs/time"},
+                "actorBox": {"$ref": "#/$defs/box"},
+                "targetBox": {"$ref": "#/$defs/box"},
                 "factKey": {"$ref": "#/$defs/fact"},
                 "expected": {"$ref": "#/$defs/state"},
                 "provenance": {
@@ -50,7 +60,7 @@
                     }
                 }
             },
-            "$comment": "추가 실행 검사에서 정수 토큰과 endMs > startMs와 actorId != targetId 및 사례 ID와 동일 명제 중복과 원본 경기 사건의 분할 누수 확인"
+            "$comment": "추가 실행 검사에서 정수 토큰과 endMs > startMs와 startMs <= referenceTimeMs <= endMs와 상자 x2 > x1 및 y2 > y1과 actorId != targetId 및 사례 ID와 동일 명제 중복과 같은 원본 기준 시각 인물 ID 상자 일치와 원본 경기 사건의 분할 누수 확인"
         }
     }
 }
