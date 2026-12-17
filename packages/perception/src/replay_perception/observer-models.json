@@ -79,6 +79,31 @@
           "url": "https://huggingface.co/usyd-community/vitpose-plus-small/resolve/0c30b6534bb621af0162b481176742577264e36e/README.md"
         }
       ]
+    },
+    "pitch": {
+      "model_id": "mguti97/PnLCalib",
+      "slug": "pnlcalib_sv",
+      "revision": "v1.0.0",
+      "license": "CC-BY-4.0",
+      "architecture": "HRNetV2-W48",
+      "pitch_size": [
+        105.0,
+        68.0
+      ],
+      "files": [
+        {
+          "name": "SV_kp",
+          "size": 264964645,
+          "sha256": "7ea78fa76aaf94976a8eca428d6e3c59697a93430cba1a4603e20284b61f5113",
+          "url": "https://github.com/mguti97/PnLCalib/releases/download/v1.0.0/SV_kp"
+        },
+        {
+          "name": "SV_lines",
+          "size": 264857893,
+          "sha256": "d72f4ed71734a2e3df9fa084f666e9b8adaef21bf69bac8952d6d3f970ff7455",
+          "url": "https://github.com/mguti97/PnLCalib/releases/download/v1.0.0/SV_lines"
+        }
+      ]
     }
   }
 }

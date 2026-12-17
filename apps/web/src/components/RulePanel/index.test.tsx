@@ -271,6 +271,67 @@ describe("RulePanel", () => {
         expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     });
 
+    it("goal scope scenes render distinct headlines and explanations from per-clip cues", () => {
+        // 득점 직전 잡기 신호가 있는 골 장면과 접촉 없는 골 장면 준비
+        const scope = completedScope();
+        const goalTwoCandidate = {
+            ...candidate(0),
+            broadcastCue: {
+                kind: "GOAL_GRAPHIC" as const,
+                method: "broadcast-goal-glyphs-v1" as const,
+                startMs: 382000,
+                endMs: 386000,
+                evidenceTimestampsMs: [382000]
+            },
+            varScopeEvaluation: scope
+        };
+        const { unmount } = render(
+            <RulePanel
+                analysis={analysis()}
+                candidate={goalTwoCandidate}
+                cues={{
+                    startMs: 377200,
+                    endMs: 381700,
+                    durationMs: 4500,
+                    frameCount: 70,
+                    actionFrames: 20,
+                    actions: ["HOLDING"],
+                    bodyOverlap: true,
+                    handClose: true,
+                    armBent: true,
+                    fastMotion: true
+                }}
+            />
+        );
+        const holdingGoal = screen.getByRole("region", { name: "범위 평가 결과" }).textContent ?? "";
+        expect(holdingGoal).toContain("득점 직전 06:17~06:21 잡기 의심 동작(20프레임)이 포착된 골 장면");
+        expect(holdingGoal).toContain("잡기 반칙 확인 → 득점 취소 (VAR)");
+        unmount();
+
+        // 경합과 휘슬이 없는 깔끔한 골 장면은 오프사이드와 핸드볼 중심 설명 표시
+        const cleanGoalCandidate = {
+            ...candidate(1),
+            broadcastCue: {
+                kind: "GOAL_GRAPHIC" as const,
+                method: "broadcast-goal-glyphs-v1" as const,
+                startMs: 702000,
+                endMs: 706000,
+                evidenceTimestampsMs: [702000]
+            },
+            varScopeEvaluation: scope
+        };
+        render(
+            <RulePanel
+                analysis={analysis()}
+                candidate={cleanGoalCandidate}
+            />
+        );
+        const cleanGoal = screen.getByRole("region", { name: "범위 평가 결과" }).textContent ?? "";
+        expect(cleanGoal).not.toBe(holdingGoal);
+        expect(cleanGoal).toContain("11:42 득점 장면 · 근접 경합·휘슬 미포착 (오프사이드·핸드볼 중심)");
+        expect(cleanGoal).toContain("신체 접촉 반칙보다는 패스 순간 오프사이드");
+    });
+
     it("separate unassessed questions", () => {
         // 완료된 득점 관련 범위 평가 준비
         const scope = completedScope();

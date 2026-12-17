@@ -36,3 +36,11 @@ class PoseModel(Protocol):
     def predict(
         self, rgb: np.ndarray, detections: tuple[Detection, ...]
     ) -> tuple[PoseObservation, ...]: ...
+
+# 피치 호모그래피 보정 모델의 필드와 동작을 묶을 자료형 선언
+class PitchModel(Protocol):
+    # 출처 정보를 보관할 자료형 선언
+    provenance: dict[str, Any]
+
+    # 고정된 로컬 모델로 현재 삼원색 표본의 피치 호모그래피 추정
+    def predict(self, rgb: np.ndarray) -> Any: ...

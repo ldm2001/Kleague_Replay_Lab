@@ -1198,4 +1198,117 @@ describe("pushingEpisodes and annotatedPushingObservations", () => {
         expect(run.memory.actionObserved?.state).toBe("CONFIRMED");
         expect(run.memory.extensionTowardOpponent?.state).toBe("CONFIRMED");
     });
+
+    it("rejects arm extension without opponent motion change false positive", () => {
+        // 상대 이동 변화 없는 단순 팔 흔들기 표본의 밀기 오탐 차단 확인
+        const wave = pushTrajectory({
+            direction: "A_TO_B",
+            targetRadial: TIMES.map(() => 0),
+            targetTilt: TIMES.map(() => 4)
+        });
+        expect(pushingEpisodes(wave, PRESET)).toEqual([]);
+    });
+
+    it("rejects 2D depth-crossing chase occlusion collapse and far-wrist arm swap false positives", () => {
+        // 1080p 실측 추격 교차와 가림 팔꿈치 붕괴 오탐 차단 확인
+        const chase = [217818, 217918, 218018, 218118, 218218].map((timestampMs, i) =>
+            v3Sample({
+                timestampMs,
+                height: 1080,
+                base: {
+                    boxGap: 0,
+                    aLeftWristToBTorso: [10.2, 14.2, 25.4, 28.5, 13.4][i]!,
+                    aRightWristToBTorso: [18.0, 22.0, 31.0, 34.0, 19.0][i]!,
+                    bLeftWristToATorso: [32.0, 41.9, 41.3, 39.6, 45.0][i]!,
+                    bRightWristToATorso: [40.0, 48.0, 46.0, 45.0, 50.0][i]!,
+                    aLeftElbowAngle: [119, 93, 26, 12, 121][i]!,
+                    aRightElbowAngle: [91, 90, 53, 3, 100][i]!,
+                    bLeftElbowAngle: [167, 167, 157, 118, 115][i]!,
+                    bRightElbowAngle: [152, 77, 120, 145, 121][i]!
+                },
+                extra: {
+                    aBoxHeight: [95.9, 89.8, 100.6, 102.3, 102.6][i]!,
+                    bBoxHeight: [102.2, 100.0, 94.0, 97.1, 89.5][i]!,
+                    aTorsoTiltAngle: [1.6, 5.9, 8.1, 5.4, 5.4][i]!,
+                    bTorsoTiltAngle: [27.2, 32.4, 23.7, 26.9, 30.9][i]!,
+                    aCompensatedRadialSpeedTowardB: [null, 78.6, 115.1, 227.4, 246.1][i]!,
+                    bCompensatedRadialSpeedTowardA: [null, -118.2, -43.8, -160.7, -192.7][i]!,
+                    aLeftWristRadialSpeedTowardB: [null, 87.4, -33.7, 127.5, 132.8][i]!,
+                    aRightWristRadialSpeedTowardB: [null, 40.0, 0, 80.0, 90.0][i]!,
+                    bLeftWristRadialSpeedTowardA: [null, -46.5, -175.2, -178.7, -215.2][i]!,
+                    bRightWristRadialSpeedTowardA: [null, -30.0, -90.0, -100.0, -120.0][i]!
+                }
+            })
+        );
+        expect(pushingEpisodes(chase, PRESET)).toEqual([]);
+        // 원거리 손목과 좌우 팔 뒤바뀜과 기준 없는 기울기 지터 오탐 차단 확인
+        const swap = [219720, 219820, 219920].map((timestampMs, i) =>
+            v3Sample({
+                timestampMs,
+                height: 1080,
+                base: {
+                    boxGap: 0,
+                    aLeftWristToBTorso: [82.0, 27.6, 60.0][i]!,
+                    aRightWristToBTorso: [90.0, 45.0, 72.0][i]!,
+                    bLeftWristToATorso: [27.5, 36.7, 39.8][i]!,
+                    bRightWristToATorso: [38.0, 42.0, 44.0][i]!,
+                    aLeftElbowAngle: [176, 180, 174][i]!,
+                    aRightElbowAngle: [176, 171, 172][i]!,
+                    bLeftElbowAngle: [172, 89, 170][i]!,
+                    bRightElbowAngle: [88, 177, 91][i]!
+                },
+                extra: {
+                    aBoxHeight: [75.4, 82.9, 93.8][i]!,
+                    bBoxHeight: [91.0, 96.4, 92.2][i]!,
+                    aTorsoTiltAngle: [0.6, 12.9, 18.5][i]!,
+                    bTorsoTiltAngle: [34.8, 34.4, 32.0][i]!,
+                    aCompensatedRadialSpeedTowardB: [null, -66.9, -221.9][i]!,
+                    bCompensatedRadialSpeedTowardA: [null, 154.9, 144.5][i]!,
+                    aLeftWristRadialSpeedTowardB: [null, -53.4, -80.0][i]!,
+                    aRightWristRadialSpeedTowardB: [null, -20.0, -40.0][i]!,
+                    bLeftWristRadialSpeedTowardA: [null, 199.1, 166.5][i]!,
+                    bRightWristRadialSpeedTowardA: [null, 120.0, 110.0][i]!
+                }
+            })
+        );
+        expect(pushingEpisodes(swap, PRESET)).toEqual([]);
+    });
+
+    it("rejects 2D pushing episodes separated by more than 2.2m on calibrated pitch while keeping close duels", () => {
+        // 피치 보정 지면 거리 측정 추가 도우미
+        const withPitch = (
+            samples: readonly InteractionObservationV1[],
+            distM: number,
+            reprojPx: number
+        ): InteractionObservationV1[] =>
+            samples.map((sample) => ({
+                ...sample,
+                measurements: {
+                    ...sample.measurements,
+                    pitchFootDistanceM: {
+                        state: "MEASURED",
+                        value: distM,
+                        unit: "m",
+                        startMs: sample.endMs,
+                        endMs: sample.endMs,
+                        reasons: []
+                    },
+                    pitchReprojErrorPx: {
+                        state: "MEASURED",
+                        value: reprojPx,
+                        unit: "px",
+                        startMs: sample.endMs,
+                        endMs: sample.endMs,
+                        reasons: []
+                    }
+                }
+            }));
+        const clear = pushTrajectory({ direction: "A_TO_B" });
+        // 실제 지면 거리 0.8m 근접 밀기는 정상 유지
+        expect(pushingEpisodes(withPitch(clear, 0.8, 2.5), PRESET)).toHaveLength(1);
+        // 신뢰 재투영 오차(2.5px)에서 지면 거리 7.4m는 2D 깊이 착시로 즉시 차단
+        expect(pushingEpisodes(withPitch(clear, 7.4, 2.5), PRESET)).toEqual([]);
+        // 재투영 오차가 10px 초과로 신뢰 불가이면 기존 2D 판별로 안전 폴백
+        expect(pushingEpisodes(withPitch(clear, 7.4, 15.0), PRESET)).toHaveLength(1);
+    });
 });

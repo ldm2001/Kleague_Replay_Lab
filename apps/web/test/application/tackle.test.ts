@@ -1529,6 +1529,19 @@ describe("tackleEpisodes and annotatedTackleObservations", () => {
             targetTilt: filled(6)
         });
         expect(tackleEpisodes(ballOnly, PRESET)).toHaveLength(1);
+        // 공 경합과 슬라이딩 없는 직립 저속 보행의 편 무릎 태클 오탐 차단 확인
+        const uprightWalk = tackleTrajectory({
+            direction: "A_TO_B",
+            actorTilt: filled(8),
+            actorAnkleHeight: filled(5),
+            actorFootBall: filled(400),
+            actorBallApproach: filled(0),
+            ballTurn: filled(0),
+            ballSpeed: filled(0),
+            targetCompSpeed: filled(40),
+            targetTilt: filled(6)
+        });
+        expect(tackleEpisodes(uprightWalk, PRESET)).toEqual([]);
     });
 });
 

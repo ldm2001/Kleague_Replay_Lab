@@ -268,4 +268,43 @@ describe("private interaction observations", () => {
         // 혼합 판본 거부 확인
         expect(interactionData(row)).toBe(false);
     });
+
+    it("accepts v4 worker pitch meter observations across Python and TypeScript schemas", () => {
+        const row = JSON.parse(
+            execFileSync(
+                python(),
+                [
+                    "-c",
+                    `
+import json
+from fixtures.interaction import frame
+from replay_video.domain.interactions import InteractionObservations
+engine = InteractionObservations('a'*64, compensated=True, rich=True, pitch=True)
+first = frame(0)
+first['pitch'] = {'status': 'CALIBRATED', 'reprojErrorPx': 2.1, 'i2w': [[0.1,0,0],[0,0.1,0],[0,0,1]]}
+engine.update(first, 's1')
+second = frame(100, shift=20)
+second['camera'] = {'state': 'MEASURED', 'fromTimestampMs': 0, 'affine': [1.0,0.0,20.0,0.0,1.0,0.0]}
+second['pitch'] = {'status': 'CALIBRATED', 'reprojErrorPx': 2.3, 'i2w': [[0.1,0,0],[0,0.1,0],[0,0,1]]}
+row = engine.update(second, 's1')[0]
+row['upstream'] = {'artifactSha256':'b'*64,'lineNumber':3,'rowSha256':'c'*64}
+print(json.dumps(row))
+`
+                ],
+                {
+                    env: {
+                        ...process.env,
+                        PYTHONPATH: ["apps/video-worker/src", "apps/video-worker/tests"]
+                            .map((path) => resolve(path))
+                            .join(delimiter)
+                    },
+                    encoding: "utf8"
+                }
+            )
+        );
+        expect(row.schemaVersion).toBe("interaction-observation-v4");
+        expect(row.measurements.pitchFootDistanceM.unit).toBe("m");
+        expect(row.measurements.penaltyBoxMarginM.state).toBe("MEASURED");
+        expect(interactionData(row)).toBe(true);
+    });
 });

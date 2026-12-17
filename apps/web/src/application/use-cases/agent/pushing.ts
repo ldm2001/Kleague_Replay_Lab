@@ -16,10 +16,10 @@ import { CAMERA, type AgentBound } from "./controller";
 import type { AgentSlot } from "./memory";
 // 밀기 기술 이름별 판단 함수 가져오기
 import { PUSHING_SKILL_MAP } from "./skills/pushing";
-// 밀기 기억 자료형과 행위자 쪽 측정 키 대응 가져오기
-import { pushSide, type PushingMemory } from "./skills/pushing/keys";
-// 표본 측정 확인과 연속 구간 분리 도구 가져오기
-import { measured, streaks, type Run } from "./skills/series";
+// 밀기 기억 자료형과 행위자 쪽 측정 키와 원값과 반동 계산 도구 가져오기
+import { pushSide, raw, recoil, type PushingMemory } from "./skills/pushing/keys";
+// 표본 측정 확인과 연속 구간 분리와 중앙값과 범위와 깊이 착시 확인 도구 가져오기
+import { depthSeparated, measured, median, streaks, windowed, type Run } from "./skills/series";
 // 결합 시점 자료형 가져오기
 import type { AgentView } from "./view";
 
@@ -295,13 +295,134 @@ function directionView(
     };
 }
 
-// 실행 결과의 동작과 상대 방향 신전 동시 확인 여부 확인
-function confirmedRun(run: PushingRun): boolean {
+// 양방향 모호 판별용 동작과 상대 방향 신전 동시 확인
+function directionalRun(run: PushingRun): boolean {
     // 동작 관측과 상대 방향 신전의 모두 확인 상태 반환
     return (
         run.memory.actionObserved?.state === "CONFIRMED" &&
         run.memory.extensionTowardOpponent?.state === "CONFIRMED"
     );
+}
+
+// 가림 붕괴와 좌우 팔 뒤바뀜을 제외한 유효 팔꿈치 신전량과 최고 각도 계산
+function cleanExtension(
+    samples: readonly Sample[],
+    key: string
+): Readonly<{ gain: number; peak: number }> | null {
+    // 앞선 유효 각도와 최솟값과 최대 증가량과 최고 각도 보관
+    let prev: Readonly<{ angle: number; ts: number }> | null = null;
+    let floor: number | null = null;
+    let gain: number | null = null;
+    let peak = 0;
+    // 표본별 해부학 범위와 단일 프레임 급변을 거른 신전량 갱신
+    for (const sample of samples) {
+        const angle = raw(sample, key);
+        if (angle === null || angle < 35 || angle > 180) continue;
+        const ts = sample.frame.timestampMs;
+        if (prev !== null && ts - prev.ts <= 150 && Math.abs(angle - prev.angle) > 75) continue;
+        if (floor !== null) {
+            const delta = angle - floor;
+            if (gain === null || delta > gain) gain = delta;
+        }
+        floor = floor === null ? angle : Math.min(floor, angle);
+        if (angle > peak) peak = angle;
+        prev = { angle, ts };
+    }
+    // 유효 신전량 없음의 빈 값과 계산 결과 반환
+    return gain === null ? null : { gain, peak };
+}
+
+// 판본 3 실측 영상의 선수 키 대비 접촉과 유효 신전과 추격·지터·깊이 착시 차단 확인
+function plausiblePushing(
+    episode: Run,
+    run: PushingRun,
+    actorSide: AgentView["actorSide"],
+    calibration: PushingCalibration
+): boolean {
+    // 피치 보정 지면 거리가 2미터 넘게 떨어진 2D 깊이 착시 차단
+    if (depthSeparated(episode.samples)) return false;
+    // 선수 상자 높이 측정 표본 선별과 구판 합성 표본 유지
+    const heights = episode.samples.flatMap((sample) => {
+        const a = raw(sample, "aBoxHeight");
+        const b = raw(sample, "bBoxHeight");
+        return a !== null && b !== null && a > 0 && b > 0 ? [{ sample, avg: (a + b) / 2 }] : [];
+    });
+    if (heights.length < Math.ceil(episode.samples.length * 0.6)) return true;
+    const touch = run.memory.bodyContact;
+    if (!touch || touch.startMs === null || touch.endMs === null) return false;
+    const keys = pushSide(actorSide);
+    const contact = windowed(episode.samples, { startMs: touch.startMs, endMs: touch.endMs });
+    // 선수 키 대비 손목 밀착과 상자 근접 프레임 수 확인
+    const closeFrames = contact.filter((sample) => {
+        const a = raw(sample, "aBoxHeight");
+        const b = raw(sample, "bBoxHeight");
+        const gap = raw(sample, keys.gap);
+        if (a === null || b === null || a <= 0 || b <= 0 || gap === null) return false;
+        const avg = (a + b) / 2;
+        const wrists = keys.actorWrists.flatMap((key) => raw(sample, key) ?? []);
+        return wrists.length > 0 && Math.min(...wrists) / avg <= 0.18 && gap / avg <= 0.12;
+    }).length;
+    if (closeFrames < 2) return false;
+    // 가림 붕괴와 좌우 키포인트 뒤바뀜 없는 실제 팔 뻗음 확인
+    const extendRule = calibration.facts.extensionTowardOpponent.rule;
+    const extended = keys.actorElbows.some((key) => {
+        const ext = cleanExtension(contact, key);
+        return ext !== null && ext.gain >= extendRule.confirmExtendDeg && ext.peak >= 125;
+    });
+    if (!extended) return false;
+    // 접촉 전 기준 구간 대비 이미 달아나는 추격과 기준 없는 1프레임 기울기 지터 차단
+    const motionRule = calibration.facts.opponentMotionChanged.rule;
+    const preSamples = episode.samples.filter((s) => s.frame.timestampMs < touch.startMs!);
+    const baseSamples = windowed(episode.samples, {
+        startMs: episode.startMs,
+        endMs: touch.startMs
+    });
+    const postSamples = windowed(episode.samples, {
+        startMs: touch.startMs,
+        endMs: Math.min(episode.endMs, touch.endMs + motionRule.postWindowMs)
+    });
+    const baseRecoil = median(baseSamples.flatMap((s) => recoil(s, keys) ?? []));
+    const postRecoils = postSamples.flatMap((s) => recoil(s, keys) ?? []);
+    const baseTilt = median(baseSamples.flatMap((s) => raw(s, keys.targetTilt) ?? []));
+    const postTilts = postSamples.flatMap((s) => raw(s, keys.targetTilt) ?? []);
+    const recoilDelta =
+        baseRecoil !== null && postRecoils.length > 0
+            ? Math.max(...postRecoils) - baseRecoil
+            : null;
+    const tiltDelta =
+        baseTilt !== null && postTilts.length > 0 ? Math.max(...postTilts) - baseTilt : null;
+    if (
+        baseRecoil !== null &&
+        baseRecoil >= 0.8 &&
+        (tiltDelta === null || tiltDelta < motionRule.confirmLeanDeg)
+    ) {
+        return false;
+    }
+    if (
+        preSamples.length === 0 &&
+        (recoilDelta === null || recoilDelta < motionRule.confirmRecoil)
+    ) {
+        return false;
+    }
+    return true;
+}
+
+// 단방향 확정 밀기의 실제 신체 접촉과 상대 움직임 변화와 실측 타당성 확인
+function verifiedRun(
+    episode: Run,
+    run: PushingRun,
+    actorSide: AgentView["actorSide"],
+    calibration: PushingCalibration
+): boolean {
+    // 상대 움직임 변화 없는 단순 팔 흔들기 오탐 차단
+    if (
+        run.memory.bodyContact?.state !== "CONFIRMED" ||
+        run.memory.opponentMotionChanged?.state !== "CONFIRMED"
+    ) {
+        return false;
+    }
+    // 판본 3 실측 표본의 선수 키 대비 접촉과 신전과 추격 오탐 차단 반환
+    return plausiblePushing(episode, run, actorSide, calibration);
 }
 
 // 연속 구간의 양방향 검사로 유일하게 확정된 밀기 후보 반환
@@ -324,10 +445,14 @@ function episodeCandidate(
         calibration
     );
     // 양방향 동작과 신전 동시 확인 여부 계산
-    const okA = confirmedRun(runA);
-    const okB = confirmedRun(runB);
-    // 양쪽 모두 확인과 양쪽 모두 미확인의 빈 값 반환
+    const okA = directionalRun(runA);
+    const okB = directionalRun(runB);
+    // 양쪽 동시 확인 모호 구간과 양쪽 미확인의 빈 값 반환
     if (okA === okB) return null;
+    // 선택 방향의 실제 접촉과 상대 움직임 변화와 실측 타당성 확인
+    const actorSide: AgentView["actorSide"] = okA ? "A" : "B";
+    const chosen = okA ? runA : runB;
+    if (!verifiedRun(episode, chosen, actorSide, calibration)) return null;
     // 유일 확정 방향과 행위자와 대상 추적 식별자와 실행 결과 반환
     return {
         candidateId: first.candidateId,

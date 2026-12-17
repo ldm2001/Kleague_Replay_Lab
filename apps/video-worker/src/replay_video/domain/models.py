@@ -1,4 +1,5 @@
 from __future__ import annotations
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -112,6 +113,8 @@ class PerceptionOutput:
     candidates: tuple[Candidate, ...]
     # 규정 판단과 분리된 모델·음향 관측 자료 보존
     perception: dict[str, object]
+    # 추적 조각별 유니폼 팀 표지 사전 보존
+    track_teams: Mapping[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)

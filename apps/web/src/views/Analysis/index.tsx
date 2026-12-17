@@ -20,8 +20,8 @@ export function AnalysisView() {
             const analysis = view?.analysis;
             // 분석 결과 없는 상태 종료
             if (!analysis) return;
-            // 서버 파이프라인이 끝나면 사용자 설정 없이 결과 화면으로 이동
-            if (analysis.status === "CANDIDATES_READY" || analysis.status === "COMPLETED") {
+            // 전체 정밀 분석이 끝나면 사용자 설정 없이 최종 결과 화면으로 이동
+            if (analysis.status === "COMPLETED") {
                 // 완료된 분석 식별자의 결과 화면으로 이동
                 router.push(`/results/${analysis.analysisId}`);
             }

@@ -34,12 +34,14 @@ PREFIXES = [
     ("detector", "MODEL"),
     ("role", "OBSERVER_MODEL"),
     ("pose", "OBSERVER_MODEL"),
+    ("pitch", "OBSERVER_MODEL"),
 ]
 # 모델 키별 승인 파일 이름의 기대 대응표
 FILES = {
     "detector": "config.json",
     "role": "yolo-football-player-detection.pt",
     "pose": "model.safetensors",
+    "pitch": "SV_kp",
 }
 # 자식 프로세스가 부모에게 전달하는 거부 코드 접미사의 기대 목록
 REJECTED = [
@@ -1061,7 +1063,7 @@ def test_stderr_fallback(
 # 전송 모듈이 허용하는 모델 키 집합 고정 확인
 def test_model_keys():
     # 허용 모델 키 집합의 기대 자료 일치 확인
-    assert set(transport.MODEL_KEYS) == {"detector", "role", "pose"}
+    assert set(transport.MODEL_KEYS) == {"detector", "role", "pose", "pitch"}
     # 시험 대응표가 같은 키 집합을 다루는지 확인
     assert set(FILES) == set(transport.MODEL_KEYS)
     # 접두사 대응표가 같은 키 집합을 다루는지 확인

@@ -38,6 +38,24 @@ print(json.dumps(row))
     encoding: "utf8"
 }));
 
+// 실제 파이썬 생산자로 구조가 유효한 판본 3 관측 생성
+const observationV3 = (ms = 100) => JSON.parse(execFileSync(python(), ["-c", `
+import json, sys
+from fixtures.interaction import frame
+from replay_video.domain.interactions import InteractionObservations
+ms = int(sys.argv[1])
+engine = InteractionObservations('a'*64, compensated=True, rich=True)
+engine.update(frame(0), 's1')
+second = frame(ms, shift=20)
+second['camera'] = {'state': 'MEASURED', 'fromTimestampMs': 0, 'affine': [1.0, 0.0, 20.0, 0.0, 1.0, 0.0]}
+row = engine.update(second, 's1')[0]
+row['upstream'] = {'artifactSha256':'b'*64,'lineNumber':3,'rowSha256':'c'*64}
+print(json.dumps(row))
+`, String(ms)], {
+    env: { ...process.env, PYTHONPATH: ["apps/video-worker/src", "apps/video-worker/tests"].map((path) => resolve(path)).join(delimiter) },
+    encoding: "utf8"
+}));
+
 // 비공개 산출물의 실제 압축 바이트와 검증 문맥 구성
 const fixture = (rows: unknown[]) => {
     const body = gzipSync(rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
@@ -203,6 +221,27 @@ describe("private incident archive", () => {
         const result = await incidentArchive(chunks(data.body), data.context);
         expect(result.observations).toEqual([row]);
         expect(result.observations[0]!.schemaVersion).toBe("interaction-observation-v2");
+    });
+
+    it("v3 rich camera-compensated archive retention", async () => {
+        const row = observationV3();
+        const data = fixture([
+            { kind: "HEADER", sourceSha256: row.sourceSha256 },
+            {
+                kind: "INTERACTION_OBSERVATION_HEADER",
+                schemaVersion: "interaction-observation-v3",
+                sourceSha256: row.sourceSha256
+            },
+            row,
+            {
+                kind: "INTERACTION_OBSERVATION_SUMMARY",
+                sourceSha256: row.sourceSha256,
+                observationCount: 1
+            }
+        ]);
+        const result = await incidentArchive(chunks(data.body), data.context);
+        expect(result.observations).toEqual([row]);
+        expect(result.observations[0]!.schemaVersion).toBe("interaction-observation-v3");
     });
 
     it.each([

@@ -14,6 +14,8 @@ from typing import Any
 _ROLE_REVISION = "5e83fafa8d564243001ce8e063612a618a138fbe"
 # 자세 고정 판본을 고정 식별 문자열 값으로 설정
 _POSE_REVISION = "0c30b6534bb621af0162b481176742577264e36e"
+# 피치 보정 고정 판본을 고정 식별 문자열 값으로 설정
+_PITCH_REVISION = "v1.0.0"
 # 고정 학습 규격의 관절 출력 순서를 다음 항목으로 구성
 _COCO_KEYPOINTS = [
     "nose",
@@ -148,6 +150,50 @@ _APPROVED_MODELS: dict[str, dict[str, Any]] = {
                 "url": (
                     "https://huggingface.co/usyd-community/vitpose-plus-small/resolve/"
                     f"{_POSE_REVISION}/README.md"
+                ),
+            },
+        ],
+    },
+    # 피치 보정 필드 기록
+    "pitch": {
+        # 모델 식별자 필드 기록
+        "model_id": "mguti97/PnLCalib",
+        # 캐시 폴더 이름 필드 기록
+        "slug": "pnlcalib_sv",
+        # 고정 판본 필드 기록
+        "revision": _PITCH_REVISION,
+        # 사용 허가 필드 기록
+        "license": "CC-BY-4.0",
+        # 모델 구조 필드 기록
+        "architecture": "HRNetV2-W48",
+        # 표준 구장 크기 미터 기록
+        "pitch_size": [105.0, 68.0],
+        # 파일 목록 필드 기록
+        "files": [
+            {
+                # 이름 필드 기록
+                "name": "SV_kp",
+                # 크기 필드 기록
+                "size": 264964645,
+                # 내용 해시 필드 기록
+                "sha256": "7ea78fa76aaf94976a8eca428d6e3c59697a93430cba1a4603e20284b61f5113",
+                # 주소 필드 기록
+                "url": (
+                    "https://github.com/mguti97/PnLCalib/releases/download/"
+                    f"{_PITCH_REVISION}/SV_kp"
+                ),
+            },
+            {
+                # 이름 필드 기록
+                "name": "SV_lines",
+                # 크기 필드 기록
+                "size": 264857893,
+                # 내용 해시 필드 기록
+                "sha256": "d72f4ed71734a2e3df9fa084f666e9b8adaef21bf69bac8952d6d3f970ff7455",
+                # 주소 필드 기록
+                "url": (
+                    "https://github.com/mguti97/PnLCalib/releases/download/"
+                    f"{_PITCH_REVISION}/SV_lines"
                 ),
             },
         ],

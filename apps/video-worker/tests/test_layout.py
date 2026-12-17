@@ -12,6 +12,7 @@ DEFERRED = {
     # PyAV 없는 기본 워커 환경과 선택 복호화 도구 경계 분리
     ("src/replay_video/infrastructure/inspection.py", "optionalAv"),
     # 영상 검증과 일반 단위 시험에서 모델 불러오기 분리
+    ("src/replay_video/infrastructure/perception.py", "cachedDetector"),
     ("src/replay_video/infrastructure/perception.py", "localScan"),
     # 검증 경로의 OpenCV와 수치 배열 및 운영 관측 포트 적재 차단
     ("src/replay_video/worker.py", "operating"),

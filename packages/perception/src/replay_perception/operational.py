@@ -13,7 +13,8 @@ from typing import Any, Callable
 from .continuity import AppearanceContinuity
 from .artifact import DiagnosticArtifact
 from .incidents import IncidentLinker, InteractionTracker
-from .ports import Detector, PoseModel, RoleModel
+from .pitch import PitchEstimate, propagatePitch
+from .ports import Detector, PitchModel, PoseModel, RoleModel
 from .media import VideoReader, timeWindows
 from .observations import PoseObservation
 from .objects import OfficialObserver
@@ -45,6 +46,8 @@ MAX_RETAINED_EPISODES = 128
 MAX_INDEXED_EPISODES = 30_000
 # 전송 요약에 보존할 음향 단서 수 상한 정의
 MAX_RETAINED_AUDIO_CUES = 256
+# 피치 호모그래피 희소 키프레임 재추론 최소 간격 밀리초 정의
+PITCH_KEYFRAME_INTERVAL_MS = 500
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +58,8 @@ class ObserverModels:
     role: RoleModel
     # 검출 영역에서 관절 좌표를 관측할 로컬 모델 계약
     pose: PoseModel
+    # 선택적 피치 호모그래피 보정을 담당할 로컬 모델 계약
+    pitch: PitchModel | None = None
 
 # 파일을 읽어 원본 대조용 해시 계산
 def fileDigest(path: Path) -> str:
@@ -421,6 +426,7 @@ def observations(
     audio_input: dict[str, Any] | None = None,
     sample_interval_ms: int = SAMPLE_INTERVAL_MS,
     frame_observer: Callable[[Any, int, int], dict[str, Any] | None] | None = None,
+    track_observer: Callable[[Any, Any, int, int], None] | None = None,
 ) -> dict[str, Any]:
     # 원본 영상의 실제 절대 경로 확인
     source_path = Path(source).expanduser().resolve()
@@ -507,6 +513,10 @@ def observations(
     processed, role_count, pose_count = 0, 0, 0
     # 직전 표본이 속한 후보 구간 순번 초기화
     previous_window: int | None = None
+    # 희소 키프레임 피치 호모그래피 상태 초기화
+    last_pitch: PitchEstimate | None = None
+    last_pitch_ms: int | None = None
+    last_pitch_continuity: int | None = None
     # 관측 실패가 아직 없음을 기록
     failure = None
     # 벽시계 변경에 영향받지 않는 실행 경과 시간 기준 보존
@@ -568,6 +578,7 @@ def observations(
                 "detector": models.detector.provenance,
                 "role": models.role.provenance,
                 "pose": models.pose.provenance,
+                **({"pitch": models.pitch.provenance} if models.pitch is not None else {}),
             },
             "tracker": tracker.provenance,
             "sampling": {
@@ -617,6 +628,7 @@ def observations(
                     pre_roles: tuple[tuple[Any, ...], dict[str, Any]] | None = None,
                 ) -> None:
                     nonlocal frame_record, previous_window, processed, role_count, pose_count, stage
+                    nonlocal last_pitch, last_pitch_ms, last_pitch_continuity
                     # 현재 프레임의 원본 좌표와 시간 및 미확인 리플레이 상태 기록
                     frame_record = {
                         "kind": "FRAME",
@@ -658,6 +670,34 @@ def observations(
                             camera = observed
                             frame_record["camera"] = camera
                         checkpoint("DETECTOR")
+                    # 피치 보정 모델이 제공되면 500ms 키프레임 추론과 중간 프레임 전파 수행
+                    if models.pitch is not None:
+                        need_keyframe = (
+                            last_pitch is None
+                            or context != last_pitch_continuity
+                            or last_pitch_ms is None
+                            or (sample.timestamp_ms - last_pitch_ms) >= PITCH_KEYFRAME_INTERVAL_MS
+                        )
+                        if need_keyframe:
+                            checkpoint("PITCH")
+                            last_pitch = models.pitch.predict(sample.rgb)
+                            last_pitch_ms = sample.timestamp_ms
+                            last_pitch_continuity = context
+                            checkpoint("DETECTOR")
+                        elif (
+                            camera is not None
+                            and camera.get("state") == "MEASURED"
+                            and camera.get("affine") is not None
+                        ):
+                            propagated = propagatePitch(
+                                last_pitch,
+                                camera["affine"],
+                                int(sample.rgb.shape[1]),
+                                int(sample.rgb.shape[0]),
+                            )
+                            last_pitch = propagated
+                        if last_pitch is not None:
+                            frame_record["pitch"] = last_pitch.record()
                     # 일괄 검출 결과가 있으면 재사용하고 없으면 단건 추론
                     detections = (
                         pre_detections
@@ -668,6 +708,9 @@ def observations(
                     checkpoint("TRACKING")
                     # 같은 연속 구간의 검출을 원본 시각에 따라 추적 조각으로 연결
                     detections = tracker.tracks(detections, sample.timestamp_ms, context)
+                    # 선택 추적 관측기가 제공되면 팀 색상 표본 등 프레임 단위 추적 정보 전달
+                    if track_observer is not None:
+                        track_observer(sample.rgb, detections, context, sample.timestamp_ms)
                     # 추적 식별자를 포함한 검출 원시 자료 보존
                     frame_record["detections"] = [item.record() for item in detections]
                     # 후속 관측기에 전달할 원본 프레임·검출·구간 문맥 조립

@@ -14,8 +14,8 @@ import rawCalibration from "./calibration-tackle.json" with { type: "json" };
 import { CAMERA, type AgentBound } from "./controller";
 // 사실 칸 자료형 가져오기
 import type { AgentSlot } from "./memory";
-// 표본 측정 확인과 연속 구간 분리 도구 가져오기
-import { measured, streaks, type Run } from "./skills/series";
+// 표본 측정 확인과 연속 구간 분리와 깊이 착시 확인 도구 가져오기
+import { depthSeparated, measured, streaks, type Run } from "./skills/series";
 // 태클 기술 이름별 판단 함수 가져오기
 import { TACKLE_SKILLS } from "./skills/tackle";
 // 태클 기억 자료형과 행위자 쪽 측정 키 대응과 미보정 확인 도구 가져오기
@@ -297,8 +297,8 @@ function directionView(
     };
 }
 
-// 실행 결과의 태클 동작과 다리 신전 또는 접촉 확인 여부 확인
-function confirmedRun(run: TackleRun): boolean {
+// 양방향 모호 판별용 태클 동작과 다리 신전 또는 접촉 확인
+function directionalRun(run: TackleRun): boolean {
     // 동작 관측 확인과 다리 신전 또는 상대 접촉 또는 공 접촉 확인 여부 반환
     return (
         run.memory.actionObserved?.state === "CONFIRMED" &&
@@ -306,6 +306,64 @@ function confirmedRun(run: TackleRun): boolean {
             run.memory.opponentContact?.state === "CONFIRMED" ||
             run.memory.ballContact?.state === "CONFIRMED")
     );
+}
+
+// 측정 상태 유한 원값 추출
+function measureValue(sample: Sample, key: string): number | null {
+    const entry = sample.measurements[key];
+    return entry?.state === "MEASURED" &&
+        typeof entry.value === "number" &&
+        Number.isFinite(entry.value)
+        ? entry.value
+        : null;
+}
+
+// 단방향 확정 태클의 실제 접촉과 태클 자세와 활동성 및 피치 지면 거리 확인
+function verifiedRun(
+    episode: Run,
+    run: TackleRun,
+    actorSide: AgentView["actorSide"]
+): boolean {
+    // 피치 보정 지면 거리가 2미터 넘게 떨어진 2D 깊이 착시 차단
+    if (depthSeparated(episode.samples)) return false;
+    // 단순 직립 보행의 편 무릎 오탐 차단을 위한 접촉과 태클 자세 동시 확인
+    const contact =
+        run.memory.opponentContact?.state === "CONFIRMED" ||
+        run.memory.ballContact?.state === "CONFIRMED";
+    const intent =
+        run.memory.footRaised?.state === "CONFIRMED" ||
+        run.memory.challengingForBall?.state === "CONFIRMED";
+    if (!contact || !intent) return false;
+    // 공 경합 또는 공 접촉 확인 구간의 통과 반환
+    if (
+        run.memory.ballContact?.state === "CONFIRMED" ||
+        run.memory.challengingForBall?.state === "CONFIRMED"
+    ) {
+        return true;
+    }
+    // 판본 3 실측 표본에서 저속 직립 보행 오탐 차단을 위한 기울기와 활동 속도 확인
+    const heights = episode.samples.flatMap((sample) => {
+        const a = measureValue(sample, "aBoxHeight");
+        const b = measureValue(sample, "bBoxHeight");
+        return a !== null && b !== null && a > 0 && b > 0 ? [{ sample, avg: (a + b) / 2 }] : [];
+    });
+    if (heights.length < Math.ceil(episode.samples.length * 0.6)) return true;
+    const tiltKey = actorSide === "A" ? "aTorsoTiltAngle" : "bTorsoTiltAngle";
+    const targetComp =
+        actorSide === "A" ? "participantBCompensatedSpeed" : "participantACompensatedSpeed";
+    const targetRaw = actorSide === "A" ? "participantBSpeed" : "participantASpeed";
+    const tilts = heights.flatMap(({ sample }) => {
+        const val = measureValue(sample, tiltKey);
+        return val !== null ? [val] : [];
+    });
+    const peakTilt = tilts.length > 0 ? Math.max(...tilts) : 0;
+    if (peakTilt >= 25) return true;
+    const speedRatios = heights.flatMap(({ sample, avg }) => {
+        const speed = measureValue(sample, targetComp) ?? measureValue(sample, targetRaw);
+        return speed !== null ? [speed / avg] : [];
+    });
+    const peakRatio = speedRatios.length > 0 ? Math.max(...speedRatios) : 0;
+    return peakRatio >= 0.75;
 }
 
 // 연속 구간의 양방향 검사로 유일하게 확정된 태클 후보 반환
@@ -328,10 +386,14 @@ function episodeCandidate(
         calibration
     );
     // 양방향 태클 핵심 사실 확인 여부 계산
-    const okA = confirmedRun(runA);
-    const okB = confirmedRun(runB);
-    // 양쪽 모두 확인과 양쪽 모두 미확인의 빈 값 반환
+    const okA = directionalRun(runA);
+    const okB = directionalRun(runB);
+    // 양쪽 동시 경합 구간과 양쪽 미확인의 빈 값 반환
     if (okA === okB) return null;
+    // 선택 방향의 실제 접촉과 태클 자세와 활동성 확인
+    const actorSide: AgentView["actorSide"] = okA ? "A" : "B";
+    const chosen = okA ? runA : runB;
+    if (!verifiedRun(episode, chosen, actorSide)) return null;
     // 유일 확정 방향과 행위자와 대상 추적 식별자와 실행 결과 반환
     return {
         candidateId: first.candidateId,

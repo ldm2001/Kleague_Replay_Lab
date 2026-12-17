@@ -110,7 +110,8 @@ export function incidentRecord(input: unknown): Conversion {
                 reasons: known ? [] : m.state === "UNKNOWN"
                     ? [...m.reasons] : ["MEASUREMENT_WINDOW_EVIDENCE_MISSING"],
                 quantity: m.unit === "px" ? "IMAGE_DISTANCE"
-                    : m.unit === "px_per_s" ? "IMAGE_SPEED" : "ANGLE",
+                    : m.unit === "px_per_s" ? "IMAGE_SPEED"
+                    : m.unit === "m" ? "PITCH_DISTANCE" : "ANGLE",
                 unit: m.unit,
                 value: known ? m.value : null
             };

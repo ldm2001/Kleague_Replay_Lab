@@ -474,8 +474,54 @@ describe("ResultView", () => {
         expect(screen.queryByText(/협회 공식 결론/)).not.toBeInTheDocument();
     });
 
-    it("side-by-side scene guide tabs", async () => {
-        // 완료 장면과 쉬운 규정 가이드가 함께 있는 응답 구성
+    it("withheld review scenes count wording", async () => {
+        // 원본 시험용 영상 원본 결과 준비
+        const source = videoSource(
+            "2242f5fc1b0e61e7b6ef9e184aab7ef4ff3dc13bfc9e03f9a16ab0e015b00857"
+        )!;
+        // 테스트용 단서와 실제 규정 엔진으로 화면 계약만 검증하며 실제 영상 분석 결과를 모사 범위에서 제외
+        const scope = scopeVerdict(
+            {
+                source,
+                startMs: 0,
+                endMs: 2000,
+                broadcastCue: {
+                    kind: "GOAL_GRAPHIC",
+                    method: "broadcast-goal-glyphs-v1",
+                    startMs: 1000,
+                    endMs: 1400,
+                    evidenceTimestampsMs: [1000, 1200, 1400]
+                },
+                evidence: [{ evidenceId: "scope-clip", kind: "CLIP", startMs: 0, endMs: 2000 }]
+            },
+            competitionRules(source.competition, source.season)
+        )!;
+        // 검토 후보와 득점 단서가 비공개인 응답에서 완료 득점 1건만 남는 응답 구성
+        const result: AnalysisView = {
+            ...view,
+            resultPolicy: "COMPLETED_ONLY",
+            completedScopeCount: 1,
+            evaluatedCount: 0,
+            judgmentStatus: "NOT_EVALUATED",
+            candidates: [{ ...view.candidates[0]!, judgment: null, varScopeEvaluation: scope }],
+            reviewAssist: {
+                editionNotice: DUAL_EDITION_NOTICE,
+                matchedMatchKey: null,
+                ruleGuides: reviewRuleGuides(),
+                reviewScenes: [],
+                precedents: officialPrecedents()
+            }
+        };
+        vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(JSON.stringify(result)));
+        // 결과 화면 렌더링
+        render(<ResultView analysisId={ANALYSIS} />);
+        // 후보가 없다는 단정 대신 표시할 장면이 없다는 중립 건수 문구 표시 확인
+        expect(await screen.findByText("표시할 경합·문제 장면 0건")).toBeInTheDocument();
+        expect(screen.queryByText("경합·문제 후보 0건")).not.toBeInTheDocument();
+    });
+
+    it("unified scene explanation with folded other-situations guide", async () => {
+        // 완료 장면과 검토 보조 규정이 함께 있는 응답 구성
         vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
             new Response(
                 JSON.stringify({
@@ -492,41 +538,41 @@ describe("ResultView", () => {
         );
         // 결과 화면 렌더링
         render(<ResultView analysisId={ANALYSIS} />);
-        // 초기 상태에서 우측 패널에 장면 설명 탭이 활성화되어 표시됨 확인
-        const guideTab = await screen.findByRole("tab", { name: "쉬운 규정 기준" });
-        expect(screen.getByRole("tab", { name: "이 장면 설명" })).toHaveAttribute(
-            "aria-selected",
-            "true"
+        // 별도 쉬운 규정 기준 탭 분리가 없고 장면 설명과 접이식 다른 규정 찾아보기가 함께 표시됨 확인
+        const otherGuideSummary = await screen.findByText(
+            "다른 상황 IFAB 규정 찾아보기 (프리킥·PK · VAR · 코너킥)"
         );
+        expect(screen.queryByRole("tab", { name: "쉬운 규정 기준" })).not.toBeInTheDocument();
         expect(screen.getByText("01 / 03")).toBeInTheDocument();
 
-        // 두 번째 장면으로 이동한 뒤 쉬운 규정 기준 탭 전환 시 선택 장면과 재생기 유지 확인
+        // 두 번째 장면으로 이동해도 재생기와 접이식 규정 안내가 유지되고 판례는 노출되지 않음 확인
         fireEvent.click(screen.getByRole("button", { name: "다음 장면" }));
         expect(screen.getByText("02 / 03")).toBeInTheDocument();
-        fireEvent.click(guideTab);
-        expect(guideTab).toHaveAttribute("aria-selected", "true");
-        expect(screen.getByText("02 / 03")).toBeInTheDocument();
+        fireEvent.click(otherGuideSummary);
         expect(screen.getByRole("heading", { name: "반칙인가, 그냥 진행인가?" })).toBeInTheDocument();
-        // 결과 화면의 규정 가이드에 공식 판례가 노출되지 않음 확인
         expect(screen.queryByText(/협회 공식 결론/)).not.toBeInTheDocument();
         expect(screen.queryByText("경합 과정 팔 가격 장면")).not.toBeInTheDocument();
     });
 
-    // 후보 준비 상태의 배경 재조회와 완료 전환 및 선택 장면 유지 확인
+    // 정밀 분석 중 직접 진입 시 단일 대기 화면 유지와 완료 시 최종 결과 전환 확인
     it("CANDIDATES_READY live refresh to COMPLETED", async () => {
         // 가짜 타이머 활성화
         vi.useFakeTimers();
-        // 1단계 후보 준비 응답과 2단계 완료 응답 구성
+        // 2단계 정밀 분석 진행 중 응답과 최종 완료 응답 구성
         const phase1: AnalysisView = {
             ...view,
             status: "CANDIDATES_READY",
+            stage: "EXTRACTING_FACTS",
+            progressPercent: 40,
             resultPolicy: "COMPLETED_ONLY",
             evaluatedCount: 0,
-            completedScopeCount: 0
+            completedScopeCount: 5
         };
         const phase2: AnalysisView = {
             ...view,
             status: "COMPLETED",
+            stage: "SUCCEEDED",
+            progressPercent: 100,
             resultPolicy: "COMPLETED_ONLY",
             evaluatedCount: 1,
             completedScopeCount: 2,
@@ -535,11 +581,13 @@ describe("ResultView", () => {
                 ...view.candidates.slice(1)
             ]
         };
-        // 초기 조회와 유지 재조회 및 완료 응답 순서 구성
+        // 초기 조회와 진행 갱신 재조회 및 최종 완료 응답 순서 구성
         const network = vi
             .spyOn(globalThis, "fetch")
             .mockResolvedValueOnce(new Response(JSON.stringify(phase1), { status: 200 }))
-            .mockResolvedValueOnce(new Response(JSON.stringify(phase1), { status: 200 }))
+            .mockResolvedValueOnce(
+                new Response(JSON.stringify({ ...phase1, progressPercent: 75 }), { status: 200 })
+            )
             .mockResolvedValueOnce(new Response(JSON.stringify(phase2), { status: 200 }));
 
         // 결과 화면 렌더링 및 초기 응답 반영
@@ -548,19 +596,14 @@ describe("ResultView", () => {
             await vi.advanceTimersByTimeAsync(0);
         });
 
-        // 1단계 후보와 배경 정밀 분석 진행 안내 표시 확인
-        expect(
-            screen.getByText(
-                "기초 후보를 먼저 표시하고 있습니다 · 정밀 분석이 완료되면 자동으로 갱신됩니다"
-            )
-        ).toBeInTheDocument();
-        expect(screen.getByText("01 / 03")).toBeInTheDocument();
+        // 미완료 상태에서는 기초 후보 배너나 득점 참고 먼저 보기 없이 단일 진행 대기 화면만 표시
+        expect(screen.getByRole("heading", { name: "영상을 분석하고 있습니다" })).toBeInTheDocument();
+        expect(screen.getByText("정밀 관절·피치·반칙 분석 중 · 67%")).toBeInTheDocument();
+        expect(screen.queryByText(/기초 후보를 먼저 표시하고 있습니다/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/기초 득점 VAR 참고 먼저 보기/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/완료된 VAR 범위 분석/)).not.toBeInTheDocument();
 
-        // 사용자가 두 번째 후보 장면으로 이동
-        fireEvent.click(screen.getByRole("button", { name: "다음 장면" }));
-        expect(screen.getByText("02 / 03")).toBeInTheDocument();
-
-        // 첫 배경 재조회 주기 도달 시 후보 준비 상태 유지 확인
+        // 첫 배경 재조회 주기 도달 시 진행률 갱신 유지 확인
         await act(async () => {
             await vi.advanceTimersByTimeAsync(2500);
         });
@@ -569,26 +612,16 @@ describe("ResultView", () => {
             `/api/analyses/${ANALYSIS}`,
             expect.objectContaining({ cache: "no-store" })
         );
-        expect(
-            screen.getByText(
-                "기초 후보를 먼저 표시하고 있습니다 · 정밀 분석이 완료되면 자동으로 갱신됩니다"
-            )
-        ).toBeInTheDocument();
-        expect(screen.getByText("02 / 03")).toBeInTheDocument();
+        expect(screen.getByText("정밀 관절·피치·반칙 분석 중 · 86%")).toBeInTheDocument();
 
-        // 두 번째 배경 재조회 주기에서 완료 상태로 자동 갱신 확인
+        // 두 번째 배경 재조회 주기에서 완료 상태로 최종 결과 즉시 전환 확인
         await act(async () => {
             await vi.advanceTimersByTimeAsync(2500);
         });
         expect(network).toHaveBeenCalledTimes(3);
         expect(screen.getByText("밀기 규정 평가 1건 · VAR 범위 분석 2건")).toBeInTheDocument();
-        expect(
-            screen.queryByText(
-                "기초 후보를 먼저 표시하고 있습니다 · 정밀 분석이 완료되면 자동으로 갱신됩니다"
-            )
-        ).not.toBeInTheDocument();
-        // 갱신 뒤에도 사용자가 선택한 후보 위치 유지 확인
-        expect(screen.getByText("02 / 03")).toBeInTheDocument();
+        expect(screen.queryByRole("heading", { name: "영상을 분석하고 있습니다" })).not.toBeInTheDocument();
+        expect(screen.getByText("01 / 03")).toBeInTheDocument();
 
         // 완료 뒤 추가 시간이 지나도 배경 재조회 중단 확인
         await act(async () => {
@@ -767,9 +800,7 @@ describe("ResultView", () => {
         expect(
             screen.queryByRole("heading", { name: "결과를 불러오지 못했습니다" })
         ).not.toBeInTheDocument();
-        expect(
-            screen.getByText("기초 후보를 먼저 표시하고 있습니다 · 자동 갱신이 중단되었습니다")
-        ).toBeInTheDocument();
+        expect(screen.queryByText(/기초 후보를 먼저 표시하고 있습니다/)).not.toBeInTheDocument();
 
         // 상한 이후 추가 시간 경과에도 재조회 중단 유지 확인
         await act(async () => {

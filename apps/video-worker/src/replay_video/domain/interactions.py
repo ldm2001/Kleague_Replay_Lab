@@ -12,12 +12,16 @@ SCHEMA_V1 = "interaction-observation-v1"
 SCHEMA_V2 = "interaction-observation-v2"
 # 확장 기하·공 관측 자료의 판본 식별자 정의
 SCHEMA_V3 = "interaction-observation-v3"
+# 피치 미터 좌표 관측 자료의 판본 식별자 정의
+SCHEMA_V4 = "interaction-observation-v4"
 # 화면 좌표 측정 방법의 판본 식별자 정의
 METHOD = "interaction-image-measurements-v1"
 # 카메라 보정 화면 좌표 측정 방법의 판본 식별자 정의
 METHOD_V2 = "interaction-image-measurements-v2"
 # 확장 기하·공 화면 좌표 측정 방법의 판본 식별자 정의
 METHOD_V3 = "interaction-image-measurements-v3"
+# 피치 미터 좌표 측정 방법의 판본 식별자 정의
+METHOD_V4 = "interaction-image-measurements-v4"
 # 보정 없는 원본 화면 좌표계 식별자 정의
 SPACE_V1 = "SOURCE_IMAGE_PIXELS_UNCOMPENSATED"
 # 카메라 보정이 포함된 원본 화면 좌표계 식별자 정의
@@ -87,6 +91,15 @@ UNITS_V3 = {
     "aFootApproachSpeedToBall": "px_per_s",
     "bFootApproachSpeedToBall": "px_per_s",
 }
+# 판본 4 피치 미터 측정 항목별 허용 단위 정의
+UNITS_V4 = {
+    **UNITS_V3,
+    "pitchFootDistanceM": "m",
+    "pitchMidX": "m",
+    "pitchMidY": "m",
+    "penaltyBoxMarginM": "m",
+    "pitchReprojErrorPx": "px",
+}
 # 음수 값을 허용하는 부호 있는 측정 항목 이름 집합 정의
 SIGNED_MEASUREMENTS = frozenset(
     {
@@ -99,6 +112,9 @@ SIGNED_MEASUREMENTS = frozenset(
         "bRightWristRadialSpeedTowardA",
         "aFootApproachSpeedToBall",
         "bFootApproachSpeedToBall",
+        "pitchMidX",
+        "pitchMidY",
+        "penaltyBoxMarginM",
     }
 )
 # 판본별 좌표계·방법·허용 측정 항목 계약 정의
@@ -106,6 +122,7 @@ SCHEMAS = {
     SCHEMA_V1: (SPACE_V1, METHOD, UNITS_V1),
     SCHEMA_V2: (SPACE_V2, METHOD_V2, UNITS_V2),
     SCHEMA_V3: (SPACE_V2, METHOD_V3, UNITS_V3),
+    SCHEMA_V4: (SPACE_V2, METHOD_V4, UNITS_V4),
 }
 
 # 정규화된 자료에서 관측 식별용 해시 생성
@@ -337,21 +354,82 @@ def ballCenter(detections, width, height):
     top_box = candidates[0][1]
     return ((top_box[0] + top_box[2]) / 2, (top_box[1] + top_box[3]) / 2), None
 
+# 프레임 피치 보정 블록에서 3x3 지면 사영 행렬과 재투영 오차 추출
+def pitchTransform(pitch_row):
+    if not isinstance(pitch_row, dict) or pitch_row.get("status") != "CALIBRATED":
+        return None, None, "PITCH_CALIBRATION_UNAVAILABLE"
+    matrix = pitch_row.get("i2w")
+    reproj = pitch_row.get("reprojErrorPx")
+    if (
+        not isinstance(matrix, list)
+        or len(matrix) != 3
+        or any(
+            not isinstance(row, list) or len(row) != 3 or not all(number(v) for v in row)
+            for row in matrix
+        )
+        or not number(reproj)
+        or reproj < 0
+    ):
+        return None, None, "PITCH_CALIBRATION_INVALID"
+    return matrix, float(reproj), None
+
+# 검출 상자 하단 발끝 중심을 FIFA 105x68m 지면 좌표로 사영
+def footMeters(matrix, box):
+    u = (box[0] + box[2]) / 2.0
+    v = box[3]
+    r0, r1, r2 = matrix
+    w = r2[0] * u + r2[1] * v + r2[2]
+    if not isfinite(w) or abs(w) < 1e-12:
+        return None
+    x_m = (r0[0] * u + r0[1] * v + r0[2]) / w
+    y_m = (r1[0] * u + r1[1] * v + r1[2]) / w
+    if not (isfinite(x_m) and isfinite(y_m)):
+        return None
+    if not (-10.0 <= x_m <= 115.0 and -10.0 <= y_m <= 78.0):
+        return None
+    return x_m, y_m
+
+# FIFA 105x68m 지면 좌표에서 가장 가까운 페널티박스 경계까지의 부호 있는 미터 거리 계산
+def penaltyMargin(x_m, y_m):
+    # 단일 페널티박스 사각형까지의 음수 내부 및 양수 외부 거리 계산
+    def rectDistance(x0, x1, y0, y1):
+        dx = max(x0 - x_m, 0.0, x_m - x1)
+        dy = max(y0 - y_m, 0.0, y_m - y1)
+        if dx == 0.0 and dy == 0.0:
+            return -min(x_m - x0, x1 - x_m, y_m - y0, y1 - y_m)
+        return hypot(dx, dy)
+
+    left = rectDistance(0.0, 16.5, 13.84, 54.16)
+    right = rectDistance(88.5, 105.0, 13.84, 54.16)
+    return left if abs(left) <= abs(right) else right
+
 
 class InteractionObservations:
 
     # 초기 상태·입력 계약 구성
-    def __init__(self, source_sha256, *, compensated=False, rich=False):
+    def __init__(
+        self,
+        source_sha256,
+        *,
+        compensated=False,
+        rich=False,
+        pitch=False,
+        track_teams=None,
+    ):
         # 서로 다른 원본을 섞지 않도록 원본 해시 형식 확인
         if not isinstance(source_sha256, str) or not re.fullmatch("[a-f0-9]{64}", source_sha256):
             # 유효하지 않은 원본 식별 해시 거부
             raise ValueError("SOURCE_HASH_INVALID")
         # 후속 관측의 원본 일치 검사 기준 보존
         self.source = source_sha256
+        # 피치 미터 좌표 측정 활성화 여부 보존
+        self.pitch = bool(pitch)
         # 확장 기하·공 측정 활성화 여부 보존
-        self.rich = bool(rich)
+        self.rich = bool(rich) or self.pitch
         # 카메라 보정 측정 활성화 여부 보존
         self.compensated = bool(compensated) or self.rich
+        # 추적 조각별 유니폼 팀 표지 사전 보존
+        self.track_teams = dict(track_teams) if track_teams else {}
         # 직전 표본의 참여자 쌍별 측정 이력 초기화
         self.previous = {}
         # 직전 표본의 공 위치와 보정 속도 이력 초기화
@@ -551,13 +629,27 @@ class InteractionObservations:
                 next_ball = {"ms": ms, "center": ball_center, "velocity": ball_velocity}
         # 판본별 계약 식별자 선택
         schema_version = (
-            SCHEMA_V3 if self.rich else (SCHEMA_V2 if self.compensated else SCHEMA_V1)
+            SCHEMA_V4
+            if self.pitch
+            else (SCHEMA_V3 if self.rich else (SCHEMA_V2 if self.compensated else SCHEMA_V1))
         )
         method_id = (
-            METHOD_V3 if self.rich else (METHOD_V2 if self.compensated else METHOD)
+            METHOD_V4
+            if self.pitch
+            else (METHOD_V3 if self.rich else (METHOD_V2 if self.compensated else METHOD))
+        )
+        # 피치 보정 판본일 때 현재 프레임 지면 사영 행렬 준비
+        pitch_matrix, pitch_reproj, pitch_reason = (
+            pitchTransform(row.get("pitch")) if self.pitch else (None, None, None)
         )
         # 일관된 쌍 순서로 각 화면 측정 생성
         for pair, upstream_ids in sorted(pairs.items()):
+            # 같은 아군 팀으로 확정된 선수 쌍은 경합 관측에서 제외하고 이상치·미확정은 보존
+            if self.track_teams:
+                tag_a = self.track_teams.get(pair[0])
+                tag_b = self.track_teams.get(pair[1])
+                if tag_a in ("A", "B") and tag_a == tag_b:
+                    continue
             # 같은 연속 범위에 있는 직전 참여자 쌍 측정 읽음
             old = previous.get(pair)
             # 카메라 보정 판본에서 사용할 아핀 변환과 불가 사유 준비
@@ -961,6 +1053,29 @@ class InteractionObservations:
                     ball_dir_reason,
                     temporal=True,
                 )
+            # 피치 보정 판본의 지면 발끝 거리·중점·페널티박스 경계 거리 기록
+            if self.pitch:
+                if pitch_matrix is None:
+                    p_dist = p_mx = p_my = p_margin = p_err = None
+                    p_reason = pitch_reason
+                else:
+                    foot_a = footMeters(pitch_matrix, boxes[0])
+                    foot_b = footMeters(pitch_matrix, boxes[1])
+                    if foot_a is None or foot_b is None:
+                        p_dist = p_mx = p_my = p_margin = p_err = None
+                        p_reason = "PITCH_PROJECTION_OUT_OF_BOUNDS"
+                    else:
+                        p_dist = round(hypot(foot_a[0] - foot_b[0], foot_a[1] - foot_b[1]), 3)
+                        p_mx = round((foot_a[0] + foot_b[0]) / 2.0, 3)
+                        p_my = round((foot_a[1] + foot_b[1]) / 2.0, 3)
+                        p_margin = round(penaltyMargin(p_mx, p_my), 3)
+                        p_err = round(pitch_reproj, 3)
+                        p_reason = None
+                measurement("pitchFootDistanceM", p_dist, "m", p_reason)
+                measurement("pitchMidX", p_mx, "m", p_reason)
+                measurement("pitchMidY", p_my, "m", p_reason)
+                measurement("penaltyBoxMarginM", p_margin, "m", p_reason)
+                measurement("pitchReprojErrorPx", p_err, "px", p_reason)
             # 실제 선수 신원 대신 구간 내 추적 조각으로 참여자 표시
             participant = lambda track: {
                 "trackId": track,

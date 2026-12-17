@@ -400,4 +400,50 @@ describe("holding automatic candidate detector", () => {
         expect(evaluated.evaluations[0]!.conclusions.offence.status).toBe("UNDETERMINED");
         expect(evaluated.publicResults).toEqual([]);
     });
+
+    it("rejects non-pulling contact and slow v3 dead-ball walking or celebration hugs", () => {
+        // 팔꿈치 당기기 없는 단순 근접 표본의 잡기 오탐 차단 확인
+        const noPull = trajectory({
+            direction: "A_TO_B",
+            elbow: TIMES.map(() => 170)
+        });
+        expect(holdingEpisodes(noPull, agentPreset)).toEqual([]);
+        // 판본 3 실측 크기 대비 저속 걷기와 골 세리머니 포옹의 잡기 오탐 차단 확인
+        const walkingHug = trajectory({
+            direction: "A_TO_B",
+            aWrist: [200, 120, 80, 12, 10, 10, 12, 12, 120, 200, 200],
+            rawSpeed: TIMES.map(() => 40),
+            compensatedSpeed: TIMES.map(() => 40)
+        }).map((sample) => ({
+            ...sample,
+            measurements: {
+                ...sample.measurements,
+                boxGap: {
+                    state: "MEASURED" as const,
+                    value: 0,
+                    unit: "px" as const,
+                    startMs: sample.startMs,
+                    endMs: sample.endMs,
+                    reasons: []
+                },
+                aBoxHeight: {
+                    state: "MEASURED" as const,
+                    value: 130,
+                    unit: "px" as const,
+                    startMs: sample.startMs,
+                    endMs: sample.endMs,
+                    reasons: []
+                },
+                bBoxHeight: {
+                    state: "MEASURED" as const,
+                    value: 130,
+                    unit: "px" as const,
+                    startMs: sample.startMs,
+                    endMs: sample.endMs,
+                    reasons: []
+                }
+            }
+        }));
+        expect(holdingEpisodes(walkingHug, agentPreset)).toEqual([]);
+    });
 });

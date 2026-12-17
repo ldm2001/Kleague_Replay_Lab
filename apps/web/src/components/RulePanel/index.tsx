@@ -5,9 +5,11 @@ import type {
     IncidentQuestion,
     PipelineFilterReason,
     RuleCitation,
+    SceneCues,
     ScopeNotAssessed
 } from "@replay/shared-types";
-import { clause, delegationNote, names, question } from "./model";
+import { clause, delegationNote, question } from "./model";
+import { goalStory } from "../SceneView/guide";
 
 // 규정 필터 사유별 사용자 안내 문구 연결
 const filterReasons: Record<PipelineFilterReason, string> = {
@@ -244,12 +246,15 @@ const Unassessed = ({
 export function RulePanel({
     analysis,
     candidate,
-    scene
+    scene,
+    cues
 }: Readonly<{
     analysis: AnalysisView;
     candidate: CandidateView;
     // 선택 장면 이름과 시각의 짧은 문구이며 범위 분석 제목 옆에 표시
     scene?: string;
+    // 이 득점 장면에서 실제 측정된 중립 관찰 단서 요약
+    cues?: SceneCues | undefined;
 }>) {
     // 선택 후보의 비디오 판독 범위 평가 읽음
     const scope = candidate.varScopeEvaluation;
@@ -359,109 +364,169 @@ export function RulePanel({
     }
     // 완료된 대회요강 범위 평가는 전체 파울 판단의 미완료 필터와 별도로 표시
     if (scope?.kind === "COMPETITION_VAR_SCOPE" && scope.status === "COMPLETED") {
+        // 이 득점 장면만의 실제 관찰 단서로 고유한 3단 설명 구성
+        const story =
+            scope.topic === "GOAL_RELATED"
+                ? goalStory(
+                      candidate.broadcastCue,
+                      cues,
+                      scope.competition,
+                      scope.season,
+                      candidate.startMs,
+                      candidate.endMs
+                  )
+                : null;
         // 완료된 대회요강 범위 분석 화면 구성
         const panel = (
-            <section className="rule-panel" aria-label="완료된 VAR 범위 분석">
-                {/* 선택 장면 범위 분석 제목의 제목 영역 표시 */}
-                <header className="rule-heading">
-                    {/* 범위 분석 완료 안내와 제목의 화면 묶음 표시 */}
-                    <div>
-                        {/* 범위 분석 완료의 안내 문구 표시 */}
-                        <p>VAR 범위 분석 완료</p>
-                        {/* 범위 분석의 구역 제목 표시 */}
-                        <h2>
-                            {scope.topic === "GOAL_RELATED"
-                                ? "득점 관련 VAR 검토 범위"
-                                : "VAR 검토 범위"}
-                        </h2>
-                    </div>
-                    {/* 선택 장면과 대회요강 표기의 화면 묶음 표시 */}
-                    <div className="rule-heading-meta">
-                        {scene ? (
-                            // 선택 장면 이름과 시각의 짧은 문구 표시
-                            <span className="rule-scene">{scene}</span>
-                        ) : null}
-                        {/* 대회와 시즌 및 대회요강의 짧은 문구 표시 */}
-                        <span>
+            <section
+                className="rule-panel studio-inspector-card"
+                aria-label="완료된 VAR 범위 분석"
+            >
+                {/* 한눈에 들어오는 압축 헤더 표시 */}
+                <header className="studio-card-top">
+                    <div className="scope-meta-row">
+                        <div className="scope-title-inline">
+                            <span className="scope-badge">VAR 범위 분석 완료</span>
+                            <h2>
+                                {scope.topic === "GOAL_RELATED"
+                                    ? "득점 관련 VAR 검토 범위"
+                                    : "VAR 검토 범위"}
+                            </h2>
+                        </div>
+                        <span className="scope-sub-meta">
                             {scope.competition} {scope.season} · 대회요강
                         </span>
                     </div>
                 </header>
-                {/* 질문과 답 및 근거의 화면 묶음 표시 */}
+                {/* 한 화면에 담기는 핵심 3단 요약과 접이식 상세 근거 표시 */}
                 <div className="scope-body">
-                    {/* 질문과 답 및 이유의 범위 평가 결과 구역 표시 */}
                     <section className="scope-answer" aria-label="범위 평가 결과">
-                        {/* 범위 분석이 답한 질문 표시 */}
-                        <p>
-                            {/* 질문 항목 이름 표시 */}
-                            <span>질문</span>
-                            {scope.question}
-                        </p>
-                        {/* 질문에 대한 범위 분석의 답 표시 */}
                         <h3
                             className={
                                 scope.included ? "scope-verdict" : "scope-verdict excluded"
                             }
                         >
                             {scope.included
-                                ? "대회요강의 적용 범주에 해당"
-                                : "대회요강의 적용 범주에 해당하지 않음"}
+                                ? (story?.headline ?? "VAR로 확인할 수 있는 득점 장면입니다")
+                                : "VAR 검토 대상에 해당하지 않는 장면입니다"}
                         </h3>
-                        {/* 범위 분석 답의 이유 표시 */}
-                        <p>
-                            {/* 이유 항목 이름 표시 */}
-                            <span>이유</span>
-                            {scope.explanation}
-                        </p>
-                    </section>
-                    {/* 영상 관찰과 근거 조항의 화면 묶음 표시 */}
-                    <div className="scope-side">
-                        {scope.topic === "GOAL_RELATED" ? (
-                            // 영상에서 확인한 단서의 분석 근거 구역 표시
-                            <section aria-label="분석 근거">
-                                {/* 분석 근거의 항목 제목 표시 */}
-                                <h3>영상에서 확인한 것</h3>
-                                {/* 중계의 득점 표시가 관찰된 영상 구간의 안내 문구 표시 */}
-                                <p>중계의 GOAL 표시가 관찰된 영상 구간</p>
-                            </section>
+                        {story && story.chips.length > 0 ? (
+                            <ul className="fact-chip-list" aria-label="이 장면 관측 단서">
+                                {story.chips.map((chip) => (
+                                    <li key={chip.label}>
+                                        <span className={`scene-check-tag tone-${chip.tone}`}>
+                                            {chip.label}
+                                        </span>
+                                    </li>
+                                ))}
+                            </ul>
                         ) : null}
-                        {/* 대회요강 근거 조항의 내용 구역 표시 */}
-                        <section aria-label="K리그 대회요강">
-                            {/* 근거 조항의 항목 제목 표시 */}
-                            <h3>근거 조항</h3>
-                            {/* 규정 인용 목록 표시 */}
-                            <Citations citations={scope.citations} />
-                        </section>
-                    </div>
-                    {/* 범위 분석이 뜻하지 않는 내용의 안내 문구 표시 */}
-                    <p className="scope-note">
-                        제공된 대회요강의 적용 범주 분석이며 실제 득점 인정·VAR 실시·원심
-                        오류·개입 필요성을 뜻하지 않습니다
-                    </p>
-                    {/* 평가하지 않은 질문의 접이식 내용 구역 표시 */}
-                    <section className="unassessed-section" aria-label="평가하지 않은 질문">
-                        {/* 세부 미평가 항목을 필요할 때 펼치는 접이식 목록 표시 */}
-                        <details className="unassessed-details">
-                            {/* 평가하지 않은 질문 수와 이름의 요약 줄 표시 */}
+                        {story ? (
+                            <div className="studio-step-stack" aria-label="득점 장면 규정 풀이">
+                                <div className="studio-step-item">
+                                    <div className="studio-step-head">
+                                        <span className="evidence-num">1</span>
+                                        <strong>핵심 관측</strong>
+                                    </div>
+                                    <p>{story.why}</p>
+                                </div>
+                                <div className="studio-step-item rule">
+                                    <div className="studio-step-head">
+                                        <span className="evidence-num">2</span>
+                                        <strong>적용 규정</strong>
+                                        <span className="studio-rule-pill">{story.ruleTitle}</span>
+                                    </div>
+                                    <p>{story.ruleBody}</p>
+                                </div>
+                                <div className="studio-step-item">
+                                    <div className="studio-step-head">
+                                        <span className="evidence-num">3</span>
+                                        <strong>판단 기준</strong>
+                                    </div>
+                                    <ul className="studio-outcome-list">
+                                        {story.outcomes.map((item) => (
+                                            <li
+                                                key={item.verdict}
+                                                className={`studio-outcome-row tone-${item.tone}`}
+                                            >
+                                                <span className="studio-outcome-tag">
+                                                    <span
+                                                        className="outcome-dot"
+                                                        aria-hidden="true"
+                                                    />
+                                                    {item.verdict}
+                                                </span>
+                                                <p>{item.when}</p>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </div>
+                            </div>
+                        ) : (
+                            <p className="scope-plain">
+                                {scope.included
+                                    ? `${scope.competition} ${scope.season} 대회요강의 VAR 적용 범주에 해당하는 장면입니다`
+                                    : `${scope.competition} ${scope.season} 대회요강의 VAR 적용 범주에 해당하지 않는 장면입니다`}
+                            </p>
+                        )}
+                        {/* 필요할 때만 펼쳐 확인하는 공식 대회요강 근거 표시 */}
+                        <details className="scope-raw-details">
                             <summary>
-                                {/* 평가하지 않은 질문의 항목 제목 표시 */}
+                                <span>공식 근거 조항 · 상세 보기</span>
+                                <small>
+                                    {scope.competition} {scope.season} 제25조 1항
+                                </small>
+                            </summary>
+                            <div className="scope-side">
+                                <div className="scope-formal-copy">
+                                    <p>
+                                        <strong>확인한 질문</strong>
+                                        {scope.question}
+                                    </p>
+                                    <p>
+                                        <strong>범위 결론</strong>
+                                        {scope.included
+                                            ? "대회요강의 적용 범주에 해당"
+                                            : "대회요강의 적용 범주에 해당하지 않음"}
+                                    </p>
+                                    <p>
+                                        <strong>판정 설명</strong>
+                                        {scope.explanation}
+                                    </p>
+                                </div>
+                                {scope.topic === "GOAL_RELATED" ? (
+                                    <section aria-label="분석 근거">
+                                        <h3>영상에서 확인한 것</h3>
+                                        <p>중계의 GOAL 표시가 관찰된 영상 구간</p>
+                                    </section>
+                                ) : null}
+                                <section aria-label="K리그 대회요강">
+                                    <h3>근거 조항</h3>
+                                    <Citations citations={scope.citations} />
+                                </section>
+                            </div>
+                        </details>
+                    </section>
+                    {/* 평가하지 않은 질문의 한 줄 접이식 구역 표시 */}
+                    <section className="unassessed-section" aria-label="평가하지 않은 질문">
+                        <details className="unassessed-details">
+                            <summary>
                                 <h3>평가하지 않은 질문</h3>
-                                {/* 평가하지 않은 질문 수의 짧은 문구 표시 */}
                                 <span className="unassessed-count">
                                     {scope.notAssessed.length}개
                                 </span>
-                                {/* 평가하지 않은 질문 이름의 한 줄 목록 표시 */}
-                                <span className="unassessed-names">
-                                    {names(scope.notAssessed)}
-                                </span>
                             </summary>
-                            {/* 질문별 사유와 판본 위임 조항 표시 */}
                             <Unassessed
                                 codes={scope.notAssessed}
                                 delegations={scope.delegations}
                             />
                         </details>
                     </section>
+                    {/* 자동 분석 범위 경계 한 줄 안내 표시 */}
+                    <p className="scope-note">
+                        제공된 대회요강의 적용 범주 분석이며 실제 득점 인정·VAR 실시·원심
+                        오류·개입 필요성을 뜻하지 않습니다
+                    </p>
                 </div>
             </section>
         );
@@ -663,7 +728,7 @@ export function RulePanel({
     // 케이리그 인용 분리
     const kleague = judgment.citations.filter((citation) => citation.authority === "KLEAGUE");
     // 사실 묶음 선택
-    const facts = judgment.facts.push;
+    const push = judgment.facts.push;
     // 관측 판정 묶음 선택
     const observed = judgment.facts.observed;
 
@@ -700,9 +765,9 @@ export function RulePanel({
                             <dt>접촉</dt>
                             {/* 규정 대조의 항목 설명 표시 */}
                             <dd>
-                                {facts.contactDetected.value === null
+                                {push.contactDetected.value === null
                                     ? "미확인"
-                                    : facts.contactDetected.value
+                                    : push.contactDetected.value
                                       ? "확인"
                                       : "없음"}
                             </dd>
@@ -712,21 +777,21 @@ export function RulePanel({
                             {/* 강도의 항목 이름 표시 */}
                             <dt>강도</dt>
                             {/* 규정 대조의 항목 설명 표시 */}
-                            <dd>{labels[facts.severity.value]}</dd>
+                            <dd>{labels[push.severity.value]}</dd>
                         </div>
                         {/* 규정 대조의 화면 묶음 표시 */}
                         <div>
                             {/* 밀림의 항목 이름 표시 */}
                             <dt>밀림</dt>
                             {/* 규정 대조의 항목 설명 표시 */}
-                            <dd>{labels[facts.opponentDisplacement.value]}</dd>
+                            <dd>{labels[push.opponentDisplacement.value]}</dd>
                         </div>
                         {/* 규정 대조의 화면 묶음 표시 */}
                         <div>
                             {/* 관측 속도의 항목 이름 표시 */}
                             <dt>관측 속도</dt>
                             {/* 규정 대조의 항목 설명 표시 */}
-                            <dd>{labels[facts.severity.observedAtSpeed]}</dd>
+                            <dd>{labels[push.severity.observedAtSpeed]}</dd>
                         </div>
                     </dl>
                     {/* 규정 대조 보충 안내의 안내 문구 표시 */}

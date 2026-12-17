@@ -15,6 +15,7 @@ import {
     completedIncidents,
     publicAnalysis
 } from "../../src/application/use-cases/status/report";
+import { mediaView } from "../../src/application/use-cases/status/view";
 import { mediaSnapshot } from "../fixtures/status";
 
 // 세션 시험용 11111111 1111 4111 8111 111111111111 준비
@@ -479,7 +480,7 @@ describe("analysis result", () => {
                 supportedEventTypes: ["CORNER_KICK", "GOAL_GRAPHIC"],
                 reasons: []
             }
-        });
+        }, true);
         // 완료 평가 후보 목록과 검토 보조 장면 목록의 분리 확인
         expect(published.candidates).toHaveLength(1);
         expect(published.reviewAssist).toBeDefined();
@@ -548,7 +549,7 @@ describe("analysis result", () => {
                 supportedEventTypes: ["CORNER_KICK"],
                 reasons: []
             }
-        });
+        }, true);
         // 완료 결과 정책과 공개 후보 비어 있음 확인
         expect(published).toMatchObject({
             resultPolicy: "COMPLETED_ONLY",
@@ -635,7 +636,7 @@ describe("analysis result", () => {
                 supportedEventTypes: ["CORNER_KICK"],
                 reasons: []
             }
-        });
+        }, true);
         // 완료 후보 비어 있음과 검토 장면 최대 개수 유지 확인
         expect(published.candidates).toEqual([]);
         const scenes = published.reviewAssist!.reviewScenes;
@@ -871,7 +872,7 @@ describe("analysis result", () => {
                 supportedEventTypes: [],
                 reasons: []
             }
-        });
+        }, true);
         // 완료 후보와 검토 보조 장면의 분리와 네 가지 반칙 유형 검토 구분 확인
         expect(published.candidates).toEqual([]);
         const scenes = published.reviewAssist!.reviewScenes;
@@ -890,5 +891,1100 @@ describe("analysis result", () => {
         expect(serialized).not.toContain("TACKLE_EPISODE_DETECTED");
         expect(serialized).not.toContain("HANDBALL_EPISODE_DETECTED");
         expect(serialized).not.toContain("0.94");
+    });
+
+    it("reviewPool preserves non-goal duel and episode candidates without leaking pool", () => {
+        // 득점 후보와 미인식 경합·잡기 후보가 섞인 자동 파이프라인 스냅숏 구성
+        const raw = {
+            ...mediaSnapshot({
+                status: "COMPLETED",
+                pipelineVersion: "video-local-observers-av-v1",
+            candidates: [
+                {
+                    id: "cand-goal",
+                    index: 1,
+                    category: "OTHER",
+                    startMs: 10000,
+                    endMs: 25000,
+                    anchorMs: 18000,
+                    signalScore: 0.9,
+                    cameraSufficiency: "HIGH",
+                    reasons: ["broadcast_goal_graphic"],
+                    observation: null,
+                    tracking: null,
+                    sceneEvent: null,
+                    broadcastCue: {
+                        kind: "GOAL_GRAPHIC",
+                        method: "broadcast-goal-glyphs-v1",
+                        startMs: 12000,
+                        endMs: 22000,
+                        evidenceTimestampsMs: [12000, 15000, 22000]
+                    },
+                    shots: [],
+                    factRevisionId: null,
+                    factSource: null,
+                    facts: null,
+                    foulDecision: null,
+                    severity: null,
+                    restartType: null,
+                    disciplinaryAction: null,
+                    decisionMatch: null,
+                    confidenceLevel: null,
+                    inconclusiveReason: null,
+                    varReviewable: null,
+                    varCategory: null,
+                    varWithinTimeWindow: null,
+                    varThresholdMet: null,
+                    varIntervention: null,
+                    varNoInterventionReason: null,
+                    varNotReviewableReason: null,
+                    varWindowClosedReason: null,
+                    varWindowException: null,
+                    varReviewProcedure: null,
+                    varExplanation: null,
+                    citations: null
+                },
+                {
+                    id: "cand-holding",
+                    index: 2,
+                    category: "OTHER",
+                    startMs: 40000,
+                    endMs: 48000,
+                    anchorMs: 44000,
+                    signalScore: 0.81,
+                    cameraSufficiency: "MEDIUM",
+                    reasons: ["LOCAL_OBSERVER_EVIDENCE_REQUIRED"],
+                    episodeReasons: ["HOLDING_EPISODE_DETECTED"],
+                    observation: null,
+                    tracking: null,
+                    sceneEvent: null,
+                    broadcastCue: null,
+                    shots: [],
+                    factRevisionId: null,
+                    factSource: null,
+                    facts: null,
+                    foulDecision: null,
+                    severity: null,
+                    restartType: null,
+                    disciplinaryAction: null,
+                    decisionMatch: null,
+                    confidenceLevel: null,
+                    inconclusiveReason: null,
+                    varReviewable: null,
+                    varCategory: null,
+                    varWithinTimeWindow: null,
+                    varThresholdMet: null,
+                    varIntervention: null,
+                    varNoInterventionReason: null,
+                    varNotReviewableReason: null,
+                    varWindowClosedReason: null,
+                    varWindowException: null,
+                    varReviewProcedure: null,
+                    varExplanation: null,
+                    citations: null
+                },
+                {
+                    id: "cand-duel",
+                    index: 3,
+                    category: "OTHER",
+                    startMs: 60000,
+                    endMs: 66000,
+                    anchorMs: 63000,
+                    signalScore: 0.77,
+                    cameraSufficiency: "MEDIUM",
+                    reasons: ["LOCAL_OBSERVER_EVIDENCE_REQUIRED"],
+                    observation: null,
+                    tracking: null,
+                    sceneEvent: null,
+                    broadcastCue: null,
+                    shots: [],
+                    factRevisionId: null,
+                    factSource: null,
+                    facts: null,
+                    foulDecision: null,
+                    severity: null,
+                    restartType: null,
+                    disciplinaryAction: null,
+                    decisionMatch: null,
+                    confidenceLevel: null,
+                    inconclusiveReason: null,
+                    varReviewable: null,
+                    varCategory: null,
+                    varWithinTimeWindow: null,
+                    varThresholdMet: null,
+                    varIntervention: null,
+                    varNoInterventionReason: null,
+                    varNotReviewableReason: null,
+                    varWindowClosedReason: null,
+                    varWindowException: null,
+                    varReviewProcedure: null,
+                    varExplanation: null,
+                    citations: null
+                }
+            ],
+            evidence: [
+                {
+                    evidenceId: "ev-goal-clip",
+                    candidateIndex: 1,
+                    kind: "CLIP",
+                    objectKey: "evidence/goal.mp4",
+                    contentSha256: "a".repeat(64),
+                    startMs: 10000,
+                    endMs: 25000
+                },
+                {
+                    evidenceId: "ev-hold-clip",
+                    candidateIndex: 2,
+                    kind: "CLIP",
+                    objectKey: "evidence/hold.mp4",
+                    contentSha256: "b".repeat(64),
+                    startMs: 40000,
+                    endMs: 48000
+                },
+                {
+                    evidenceId: "ev-duel-clip",
+                    candidateIndex: 3,
+                    kind: "CLIP",
+                    objectKey: "evidence/duel.mp4",
+                    contentSha256: "c".repeat(64),
+                    startMs: 60000,
+                    endMs: 66000
+                }
+            ]
+        }),
+            sourceSha256: "2242f5fc1b0e61e7b6ef9e184aab7ef4ff3dc13bfc9e03f9a16ab0e015b00857"
+        };
+        // 내부 화면 모델 구성 뒤 공개 경계 적용
+        const internal = mediaView(raw).analysis!;
+        const published = publicAnalysis(internal, true);
+        // 내부 reviewPool이 공개 응답에 남지 않고 미확정 검토 후보가 보존되는지 확인
+        expect(published).not.toHaveProperty("reviewPool");
+        expect(published.candidates.map((item) => item.id)).toEqual(["cand-goal"]);
+        expect(
+            published.reviewAssist!.reviewScenes.map((item) => [item.id, item.kind])
+        ).toEqual([
+            ["cand-holding", "HOLDING_REVIEW"],
+            ["cand-duel", "DUEL_CONTACT"]
+        ]);
+    });
+
+    it("propagates episode focusMs and whistleMs onto review scenes without leaking onto public candidates", () => {
+        // 에피소드 핵심 시각과 휘슬 시각이 있는 비득점 후보 스냅숏 구성
+        const raw = {
+            ...mediaSnapshot({
+                status: "COMPLETED",
+                pipelineVersion: "video-local-observers-av-v1",
+                candidates: [
+                    {
+                        id: "cand-hold-whistle",
+                        index: 1,
+                        category: "OTHER",
+                        startMs: 344000,
+                        endMs: 350000,
+                        anchorMs: 347000,
+                        signalScore: 0.85,
+                        cameraSufficiency: "HIGH",
+                        reasons: ["LOCAL_OBSERVER_EVIDENCE_REQUIRED"],
+                        episodeReasons: ["HOLDING_EPISODE_DETECTED"],
+                        episodeFocusMs: 345200,
+                        whistleMs: 348700,
+                        observation: null,
+                        tracking: null,
+                        sceneEvent: null,
+                        broadcastCue: null,
+                        shots: null,
+                        factRevisionId: null,
+                        factSource: null,
+                        facts: null,
+                        foulDecision: null,
+                        severity: null,
+                        restartType: null,
+                        disciplinaryAction: null,
+                        decisionMatch: null,
+                        confidenceLevel: null,
+                        inconclusiveReason: null,
+                        varReviewable: null,
+                        varCategory: null,
+                        varWithinTimeWindow: null,
+                        varThresholdMet: null,
+                        varIntervention: null,
+                        varNoInterventionReason: null,
+                        varNotReviewableReason: null,
+                        varWindowClosedReason: null,
+                        varWindowException: null,
+                        varReviewProcedure: null,
+                        varExplanation: null,
+                        citations: null
+                    },
+                    {
+                        id: "cand-whistle-only",
+                        index: 2,
+                        category: "OTHER",
+                        startMs: 620000,
+                        endMs: 629000,
+                        anchorMs: 624000,
+                        signalScore: 0.4,
+                        cameraSufficiency: "MEDIUM",
+                        reasons: ["motion_spike"],
+                        whistleMs: 627000,
+                        observation: null,
+                        tracking: null,
+                        sceneEvent: null,
+                        broadcastCue: null,
+                        shots: null,
+                        factRevisionId: null,
+                        factSource: null,
+                        facts: null,
+                        foulDecision: null,
+                        severity: null,
+                        restartType: null,
+                        disciplinaryAction: null,
+                        decisionMatch: null,
+                        confidenceLevel: null,
+                        inconclusiveReason: null,
+                        varReviewable: null,
+                        varCategory: null,
+                        varWithinTimeWindow: null,
+                        varThresholdMet: null,
+                        varIntervention: null,
+                        varNoInterventionReason: null,
+                        varNotReviewableReason: null,
+                        varWindowClosedReason: null,
+                        varWindowException: null,
+                        varReviewProcedure: null,
+                        varExplanation: null,
+                        citations: null
+                    }
+                ],
+                evidence: [
+                    {
+                        evidenceId: "ev-hw-clip",
+                        candidateIndex: 1,
+                        kind: "CLIP",
+                        objectKey: "evidence/hw.mp4",
+                        contentSha256: "a".repeat(64),
+                        startMs: 344000,
+                        endMs: 350000
+                    },
+                    {
+                        evidenceId: "ev-wo-clip",
+                        candidateIndex: 2,
+                        kind: "CLIP",
+                        objectKey: "evidence/wo.mp4",
+                        contentSha256: "b".repeat(64),
+                        startMs: 620000,
+                        endMs: 629000
+                    }
+                ]
+            }),
+            sourceSha256: "2242f5fc1b0e61e7b6ef9e184aab7ef4ff3dc13bfc9e03f9a16ab0e015b00857"
+        };
+        const published = publicAnalysis(mediaView(raw).analysis!, true);
+        expect(published.candidates).toEqual([]);
+        expect(published.reviewAssist?.reviewScenes).toMatchObject([
+            {
+                id: "cand-hold-whistle",
+                kind: "HOLDING_REVIEW",
+                focusMs: 345200,
+                whistleMs: 348700
+            },
+            {
+                id: "cand-whistle-only",
+                kind: "WHISTLE_STOP",
+                focusMs: 625500,
+                whistleMs: 627000
+            }
+        ]);
+    });
+
+    it("scene cues separate per-clip metrics and goal cues without leaking raw fields", () => {
+        // 득점 후보와 서로 다른 관측 수치를 가진 잡기 후보 두 건의 스냅숏 준비
+        const goalCue = {
+            kind: "GOAL_GRAPHIC" as const,
+            method: "broadcast-goal-glyphs-v1" as const,
+            startMs: 382000,
+            endMs: 386000,
+            evidenceTimestampsMs: [382000, 384000]
+        };
+        const raw = {
+            ...mediaSnapshot({
+                status: "COMPLETED",
+                pipelineVersion: "video-local-observers-av-v1",
+                candidates: [
+                    {
+                        id: "cand-goal-2",
+                        index: 1,
+                        category: "GOAL_INCIDENT",
+                        startMs: 363000,
+                        endMs: 395000,
+                        anchorMs: 382000,
+                        signalScore: 0.9,
+                        cameraSufficiency: "HIGH",
+                        reasons: ["HOLDING_EPISODE_DETECTED", "GOAL_GRAPHIC"],
+                        whistleCount: 0,
+                        sceneMetric: {
+                            obsCount: 70,
+                            hypCount: 20,
+                            minMs: 377200,
+                            maxMs: 381700,
+                            minGap: 0,
+                            minWrist: 11.3,
+                            minElbow: 20.6,
+                            maxTilt: null,
+                            maxSpeed: 256.9,
+                            minBallDist: null,
+                            maxBallDeflect: null
+                        },
+                        observation: null,
+                        tracking: null,
+                        sceneEvent: null,
+                        broadcastCue: goalCue,
+                        shots: null,
+                        factRevisionId: null,
+                        factSource: null,
+                        facts: null,
+                        foulDecision: null,
+                        severity: null,
+                        restartType: null,
+                        disciplinaryAction: null,
+                        decisionMatch: null,
+                        confidenceLevel: null,
+                        inconclusiveReason: null,
+                        varReviewable: null,
+                        varCategory: null,
+                        varWithinTimeWindow: null,
+                        varThresholdMet: null,
+                        varIntervention: null,
+                        varNoInterventionReason: null,
+                        varNotReviewableReason: null,
+                        varWindowClosedReason: null,
+                        varWindowException: null,
+                        varReviewProcedure: null,
+                        varExplanation: null,
+                        citations: null
+                    },
+                    {
+                        id: "cand-hold-whistle",
+                        index: 2,
+                        category: "FOUL_CANDIDATE",
+                        startMs: 344000,
+                        endMs: 353000,
+                        anchorMs: 348000,
+                        signalScore: 0.88,
+                        cameraSufficiency: "HIGH",
+                        reasons: ["HOLDING_EPISODE_DETECTED"],
+                        episodeFocusMs: 345800,
+                        whistleMs: 348700,
+                        whistleCount: 2,
+                        sceneMetric: {
+                            obsCount: 34,
+                            hypCount: 28,
+                            minMs: 345800,
+                            maxMs: 350700,
+                            minGap: 0,
+                            minWrist: 12.7,
+                            minElbow: 48.5,
+                            maxTilt: null,
+                            maxSpeed: 171.5,
+                            minBallDist: null,
+                            maxBallDeflect: null
+                        },
+                        observation: null,
+                        tracking: null,
+                        sceneEvent: null,
+                        broadcastCue: null,
+                        shots: null,
+                        factRevisionId: null,
+                        factSource: null,
+                        facts: null,
+                        foulDecision: null,
+                        severity: null,
+                        restartType: null,
+                        disciplinaryAction: null,
+                        decisionMatch: null,
+                        confidenceLevel: null,
+                        inconclusiveReason: null,
+                        varReviewable: null,
+                        varCategory: null,
+                        varWithinTimeWindow: null,
+                        varThresholdMet: null,
+                        varIntervention: null,
+                        varNoInterventionReason: null,
+                        varNotReviewableReason: null,
+                        varWindowClosedReason: null,
+                        varWindowException: null,
+                        varReviewProcedure: null,
+                        varExplanation: null,
+                        citations: null
+                    },
+                    {
+                        id: "cand-hold-goal",
+                        index: 3,
+                        category: "FOUL_CANDIDATE",
+                        startMs: 376000,
+                        endMs: 384000,
+                        anchorMs: 379000,
+                        signalScore: 0.84,
+                        cameraSufficiency: "HIGH",
+                        reasons: ["HOLDING_EPISODE_DETECTED"],
+                        episodeFocusMs: 377200,
+                        whistleMs: null,
+                        whistleCount: 0,
+                        sceneMetric: {
+                            obsCount: 70,
+                            hypCount: 20,
+                            minMs: 377200,
+                            maxMs: 381700,
+                            minGap: 0,
+                            minWrist: 11.3,
+                            minElbow: 20.6,
+                            maxTilt: null,
+                            maxSpeed: 256.9,
+                            minBallDist: null,
+                            maxBallDeflect: null
+                        },
+                        observation: null,
+                        tracking: null,
+                        sceneEvent: null,
+                        broadcastCue: null,
+                        shots: null,
+                        factRevisionId: null,
+                        factSource: null,
+                        facts: null,
+                        foulDecision: null,
+                        severity: null,
+                        restartType: null,
+                        disciplinaryAction: null,
+                        decisionMatch: null,
+                        confidenceLevel: null,
+                        inconclusiveReason: null,
+                        varReviewable: null,
+                        varCategory: null,
+                        varWithinTimeWindow: null,
+                        varThresholdMet: null,
+                        varIntervention: null,
+                        varNoInterventionReason: null,
+                        varNotReviewableReason: null,
+                        varWindowClosedReason: null,
+                        varWindowException: null,
+                        varReviewProcedure: null,
+                        varExplanation: null,
+                        citations: null
+                    }
+                ],
+                evidence: [
+                    {
+                        evidenceId: "ev-g2",
+                        candidateIndex: 1,
+                        kind: "CLIP",
+                        objectKey: "evidence/g2.mp4",
+                        contentSha256: "a".repeat(64),
+                        startMs: 363000,
+                        endMs: 395000
+                    },
+                    {
+                        evidenceId: "ev-h1",
+                        candidateIndex: 2,
+                        kind: "CLIP",
+                        objectKey: "evidence/h1.mp4",
+                        contentSha256: "b".repeat(64),
+                        startMs: 344000,
+                        endMs: 353000
+                    },
+                    {
+                        evidenceId: "ev-h2",
+                        candidateIndex: 3,
+                        kind: "CLIP",
+                        objectKey: "evidence/h2.mp4",
+                        contentSha256: "c".repeat(64),
+                        startMs: 376000,
+                        endMs: 384000
+                    }
+                ]
+            }),
+            sourceSha256: "2242f5fc1b0e61e7b6ef9e184aab7ef4ff3dc13bfc9e03f9a16ab0e015b00857"
+        };
+        const published = publicAnalysis(mediaView(raw).analysis!, true);
+
+        // 완료된 득점 후보에는 내부 측정 원자료가 노출되지 않음 확인
+        expect(published.candidates).toHaveLength(1);
+        expect(published.candidates[0]).not.toHaveProperty("sceneMetric");
+        expect(published.candidates[0]).not.toHaveProperty("whistleCount");
+        expect(published.candidates[0]).not.toHaveProperty("whistleMs");
+        expect(published.candidates[0]).not.toHaveProperty("episodeFocusMs");
+
+        // 득점 장면별 중립 단서가 goalCues에 연결됨 확인
+        expect(published.reviewAssist?.goalCues?.["cand-goal-2"]).toMatchObject({
+            durationMs: 4500,
+            frameCount: 70,
+            actionFrames: 20,
+            actions: ["HOLDING"],
+            bodyOverlap: true,
+            handClose: true,
+            armBent: true,
+            fastMotion: true
+        });
+
+        // 같은 잡기 후보 두 건이 서로 다른 중립 단서를 갖고 확인 사실 속성은 없음을 확인
+        const scenes = published.reviewAssist!.reviewScenes;
+        expect(scenes).toHaveLength(2);
+        expect(scenes[0]?.cues).toMatchObject({
+            durationMs: 4900,
+            actionFrames: 28,
+            whistleCount: 2,
+            whistleMs: 348700,
+            fastMotion: false
+        });
+        expect(scenes[0]?.cues?.nearGoal).toBeUndefined();
+        expect(scenes[1]?.cues).toMatchObject({
+            durationMs: 4500,
+            actionFrames: 20,
+            fastMotion: true,
+            nearGoal: true
+        });
+        for (const item of scenes) {
+            expect(item).not.toHaveProperty("facts");
+            expect(item).not.toHaveProperty("sceneMetric");
+            expect(item).not.toHaveProperty("signalScore");
+        }
+        const serialized = JSON.stringify(published);
+        expect(serialized).not.toContain("HOLDING_EPISODE_DETECTED");
+        expect(serialized).not.toContain("0.88");
+        expect(serialized).not.toContain("0.84");
+    });
+
+    it("filters v3 low-speed and non-contact stored foul false positives cleanly", () => {
+        // 저장된 판본 3 오탐 네 건과 정상 활동 잡기 한 건의 정제 확인
+        const base = fixture(5);
+        const candidates = [
+            {
+                ...base.candidates[0]!,
+                reasons: ["LOCAL_OBSERVER_EVIDENCE_REQUIRED", "HOLDING_EPISODE_DETECTED"],
+                episodeFocusMs: base.candidates[0]!.startMs + 500,
+                sceneMetric: {
+                    obsCount: 27,
+                    hypCount: 8,
+                    minMs: base.candidates[0]!.startMs + 500,
+                    maxMs: base.candidates[0]!.startMs + 2400,
+                    minGap: 0,
+                    minWrist: 17,
+                    minElbow: 10,
+                    maxTilt: 29,
+                    maxSpeed: 158,
+                    minBallDist: 200,
+                    maxBallDeflect: null,
+                    avgHeight: 117,
+                    maxCompSpeed: 155,
+                    minWristRatio: 0.145,
+                    hypCloseFrames: 0,
+                    hypSpeedRatio: 0.42,
+                    hypDurationMs: 800
+                }
+            },
+            {
+                ...base.candidates[1]!,
+                endMs: base.candidates[1]!.startMs + 8000,
+                reasons: [
+                    "LOCAL_OBSERVER_EVIDENCE_REQUIRED",
+                    "HOLDING_EPISODE_DETECTED",
+                    "AUDIO_WHISTLE"
+                ],
+                episodeFocusMs: base.candidates[1]!.startMs + 500,
+                whistleMs: base.candidates[1]!.startMs + 4000,
+                whistleCount: 2,
+                sceneMetric: {
+                    obsCount: 34,
+                    hypCount: 28,
+                    minMs: base.candidates[1]!.startMs + 500,
+                    maxMs: base.candidates[1]!.startMs + 5000,
+                    minGap: 0,
+                    minWrist: 14,
+                    minElbow: 48,
+                    maxTilt: 16,
+                    maxSpeed: 171,
+                    minBallDist: 200,
+                    maxBallDeflect: 164,
+                    avgHeight: 129,
+                    maxCompSpeed: 161,
+                    minWristRatio: 0.107,
+                    hypCloseFrames: 4,
+                    hypSpeedRatio: 0.28,
+                    hypDurationMs: 4500
+                }
+            },
+            {
+                ...base.candidates[2]!,
+                reasons: ["LOCAL_OBSERVER_EVIDENCE_REQUIRED"],
+                sceneMetric: {
+                    obsCount: 10,
+                    hypCount: 0,
+                    minMs: base.candidates[2]!.startMs + 200,
+                    maxMs: base.candidates[2]!.startMs + 1800,
+                    minGap: 0,
+                    minWrist: 10,
+                    minElbow: 90,
+                    maxTilt: 12,
+                    maxSpeed: 152,
+                    minBallDist: null,
+                    maxBallDeflect: null,
+                    avgHeight: 132,
+                    maxCompSpeed: 120,
+                    minWristRatio: 0.08,
+                    hypCloseFrames: 0,
+                    hypSpeedRatio: null,
+                    hypDurationMs: null
+                }
+            },
+            {
+                ...base.candidates[3]!,
+                reasons: ["LOCAL_OBSERVER_EVIDENCE_REQUIRED", "HOLDING_EPISODE_DETECTED"],
+                episodeFocusMs: base.candidates[3]!.startMs + 400,
+                sceneMetric: {
+                    obsCount: 15,
+                    hypCount: 10,
+                    minMs: base.candidates[3]!.startMs + 400,
+                    maxMs: base.candidates[3]!.startMs + 1500,
+                    minGap: 0,
+                    minWrist: 12,
+                    minElbow: 40,
+                    maxTilt: 24,
+                    maxSpeed: 280,
+                    minBallDist: 60,
+                    maxBallDeflect: 35,
+                    avgHeight: 130,
+                    maxCompSpeed: 260,
+                    minWristRatio: 0.09,
+                    hypCloseFrames: 5,
+                    hypSpeedRatio: 1.4,
+                    hypDurationMs: 900
+                }
+            }
+        ];
+        const published = publicAnalysis({
+            ...base,
+            candidates,
+            diagnostics: {
+                rawProposalCount: 4,
+                invalidOutputCount: 0,
+                recognizedEventCount: 0,
+                supportedEventTypes: ["CORNER_KICK"],
+                reasons: []
+            }
+        }, true);
+        const scenes = published.reviewAssist!.reviewScenes;
+        // 정지 벽과 무관 근접은 화면 변화로 강등되고 휘슬 걷기는 휘슬 중단으로 정상 잡기는 유지 확인
+        expect(scenes.map((item) => item.kind)).toEqual([
+            "MOTION_REVIEW",
+            "WHISTLE_STOP",
+            "MOTION_REVIEW",
+            "HOLDING_REVIEW"
+        ]);
+        // 휘슬 중단 장면에서 거절된 잡기 가설과 원거리 공 꺾임 제거 확인
+        expect(scenes[1]?.cues?.actions).toBeUndefined();
+        expect(scenes[1]?.cues?.ballDeflectDeg).toBeUndefined();
+        expect(scenes[1]?.focusMs).toBe(base.candidates[1]!.startMs + 2500);
+        // 활동 속도와 밀착이 충분한 잡기 후보 유지 확인
+        expect(scenes[3]?.cues?.actions).toEqual(["HOLDING"]);
+        expect(scenes[3]?.cues?.ballDeflectDeg).toBe(35);
+    });
+
+    it("preserves pitch hotspot fall and ball duel candidates honestly while demoting plain v3 noise", () => {
+        // 그라운드 히트맵 낙상 후보와 공 경합 후보와 일반 v3 근접 잡음 후보 준비
+        const base = fixture(3);
+        const candidates = [
+            {
+                ...base.candidates[0]!,
+                reasons: ["PITCH_HOTSPOT", "PITCH_HOTSPOT_FALL", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"],
+                sceneMetric: {
+                    obsCount: 6,
+                    hypCount: 0,
+                    minMs: base.candidates[0]!.startMs + 200,
+                    maxMs: base.candidates[0]!.startMs + 1400,
+                    minGap: 0,
+                    minWrist: 20,
+                    minElbow: 85,
+                    maxTilt: 32,
+                    maxSpeed: 190,
+                    minBallDist: 55,
+                    maxBallDeflect: null,
+                    avgHeight: 120,
+                    maxCompSpeed: 170,
+                    minWristRatio: 0.17,
+                    hypCloseFrames: 0,
+                    hypSpeedRatio: null,
+                    hypDurationMs: null
+                }
+            },
+            {
+                ...base.candidates[1]!,
+                reasons: [
+                    "PITCH_HOTSPOT",
+                    "PITCH_HOTSPOT_BALL_DUEL",
+                    "LOCAL_OBSERVER_EVIDENCE_REQUIRED"
+                ],
+                sceneMetric: {
+                    obsCount: 5,
+                    hypCount: 0,
+                    minMs: base.candidates[1]!.startMs + 100,
+                    maxMs: base.candidates[1]!.startMs + 1000,
+                    minGap: 1,
+                    minWrist: 22,
+                    minElbow: 90,
+                    maxTilt: 16,
+                    maxSpeed: 180,
+                    minBallDist: 42,
+                    maxBallDeflect: null,
+                    avgHeight: 125,
+                    maxCompSpeed: 160,
+                    minWristRatio: 0.18,
+                    hypCloseFrames: 0,
+                    hypSpeedRatio: null,
+                    hypDurationMs: null
+                }
+            },
+            {
+                ...base.candidates[2]!,
+                reasons: ["LOCAL_OBSERVER_EVIDENCE_REQUIRED"],
+                sceneMetric: {
+                    obsCount: 8,
+                    hypCount: 0,
+                    minMs: base.candidates[2]!.startMs + 100,
+                    maxMs: base.candidates[2]!.startMs + 1200,
+                    minGap: 0,
+                    minWrist: 14,
+                    minElbow: 95,
+                    maxTilt: 11,
+                    maxSpeed: 140,
+                    minBallDist: null,
+                    maxBallDeflect: null,
+                    avgHeight: 130,
+                    maxCompSpeed: 110,
+                    minWristRatio: 0.11,
+                    hypCloseFrames: 0,
+                    hypSpeedRatio: null,
+                    hypDurationMs: null
+                }
+            }
+        ];
+        const published = publicAnalysis({
+            ...base,
+            candidates,
+            diagnostics: {
+                rawProposalCount: 3,
+                invalidOutputCount: 0,
+                recognizedEventCount: 0,
+                supportedEventTypes: ["CORNER_KICK"],
+                reasons: []
+            }
+        }, true);
+        const scenes = published.reviewAssist!.reviewScenes;
+        // 히트맵 낙상과 공 경합 후보는 근접 경합으로 보존되고 일반 근접 잡음은 화면 변화로 강등 확인
+        expect(scenes.map((item) => item.kind)).toEqual([
+            "DUEL_CONTACT",
+            "DUEL_CONTACT",
+            "MOTION_REVIEW"
+        ]);
+        expect(scenes[0]?.cues?.fallDetected).toBe(true);
+        expect(scenes[1]?.cues?.hotspotDuel).toBe(true);
+        expect(scenes[2]?.cues?.fallDetected).toBeUndefined();
+    });
+
+    it("rejects stored non-extended pushing false positive scopes action duration and drops post-goal corner replay", () => {
+        // 밀착 팔 뻗음 없는 밀기 오탐과 정상 밀기 범위 한정과 득점 직후 리플레이 코너킥 제외 확인
+        const base = fixture(4);
+        const goalCue = {
+            kind: "GOAL_GRAPHIC" as const,
+            method: "broadcast-goal-glyphs-v1" as const,
+            startMs: 533066,
+            endMs: 533400,
+            evidenceTimestampsMs: [533066, 533400]
+        };
+        const source = videoSource(
+            "2242f5fc1b0e61e7b6ef9e184aab7ef4ff3dc13bfc9e03f9a16ab0e015b00857"
+        )!;
+        const goalCand = {
+            ...base.candidates[2]!,
+            id: "cand-goal-replay",
+            startMs: 509008,
+            endMs: 535400,
+            anchorMs: 516502,
+            broadcastCue: goalCue
+        };
+        const goalScope = scopeVerdict(
+            {
+                broadcastCue: goalCue,
+                startMs: goalCand.startMs,
+                endMs: goalCand.endMs,
+                source,
+                evidence: goalCand.evidence!.map((item) => ({
+                    ...item,
+                    startMs: goalCand.startMs,
+                    endMs: goalCand.endMs
+                }))
+            },
+            competitionRules("K리그2", "2026")
+        )!;
+        const candidates = [
+            {
+                ...base.candidates[0]!,
+                startMs: 214316,
+                endMs: 228826,
+                anchorMs: 225225,
+                reasons: [
+                    "PITCH_HOTSPOT",
+                    "PITCH_HOTSPOT_BALL_DUEL",
+                    "PUSHING_EPISODE_DETECTED"
+                ],
+                episodeFocusMs: 217818,
+                sceneMetric: {
+                    obsCount: 64,
+                    hypCount: 8,
+                    minMs: 215816,
+                    maxMs: 225826,
+                    minGap: 0,
+                    minWrist: 10.2,
+                    minElbow: 3,
+                    maxTilt: 42,
+                    maxSpeed: 290,
+                    minBallDist: 28,
+                    maxBallDeflect: null,
+                    avgHeight: 100.7,
+                    maxCompSpeed: 260,
+                    minWristRatio: 0.1,
+                    hypCloseFrames: 3,
+                    hypSpeedRatio: 1.5,
+                    hypDurationMs: 2102,
+                    hypMinMs: 217818,
+                    hypMaxMs: 219920,
+                    hypMaxTilt: 34.8,
+                    hypPushExtFrames: 0,
+                    hypDirCount: 2
+                }
+            },
+            {
+                ...base.candidates[1]!,
+                startMs: 310000,
+                endMs: 322000,
+                anchorMs: 316000,
+                reasons: ["LOCAL_OBSERVER_EVIDENCE_REQUIRED", "PUSHING_EPISODE_DETECTED"],
+                episodeFocusMs: 314000,
+                sceneMetric: {
+                    obsCount: 40,
+                    hypCount: 6,
+                    minMs: 311000,
+                    maxMs: 321000,
+                    minGap: 0,
+                    minWrist: 12,
+                    minElbow: 95,
+                    maxTilt: 48,
+                    maxSpeed: 260,
+                    minBallDist: 45,
+                    maxBallDeflect: null,
+                    avgHeight: 110,
+                    maxCompSpeed: 230,
+                    minWristRatio: 0.11,
+                    hypCloseFrames: 3,
+                    hypSpeedRatio: 1.2,
+                    hypDurationMs: 600,
+                    hypMinMs: 314000,
+                    hypMaxMs: 314600,
+                    hypMaxTilt: 24,
+                    hypPushExtFrames: 2,
+                    hypDirCount: 1
+                }
+            },
+            { ...goalCand, varScopeEvaluation: goalScope, judgment: null },
+            {
+                ...base.candidates[3]!,
+                startMs: 533334,
+                endMs: 542334,
+                anchorMs: 534334,
+                reasons: ["corner_geometry_motion"],
+                sceneEvent: {
+                    kind: "CORNER_KICK" as const,
+                    status: "OBSERVED" as const,
+                    method: "corner-geometry-motion-v1" as const,
+                    startMs: 533334,
+                    endMs: 542334,
+                    restartMs: 534334,
+                    evidenceTimestampsMs: [533334, 534334]
+                }
+            }
+        ];
+        const published = publicAnalysis({
+            ...base,
+            candidates,
+            diagnostics: {
+                rawProposalCount: 2,
+                invalidOutputCount: 0,
+                recognizedEventCount: 2,
+                supportedEventTypes: ["CORNER_KICK", "GOAL_GRAPHIC"],
+                reasons: []
+            }
+        }, true);
+        const scenes = published.reviewAssist!.reviewScenes;
+        // 팔 뻗음 없는 밀기는 근접 경합으로 강등되고 정상 밀기는 가설 구간 길이만 사용하며 득점 리플레이 코너킥 제외 확인
+        expect(scenes.map((item) => item.kind)).toEqual(["DUEL_CONTACT", "PUSHING_REVIEW"]);
+        expect(scenes[0]?.focusMs).toBe(225225);
+        expect(scenes[0]?.cues?.actions).toBeUndefined();
+        expect(scenes[1]?.focusMs).toBe(314000);
+        expect(scenes[1]?.cues?.durationMs).toBe(600);
+        expect(scenes[1]?.cues?.torsoTiltDeg).toBe(24);
+    });
+
+    it("demotes separate-timestamp shooting leans and far-pitch duels while scoping true co-occurring contact", () => {
+        // 슈팅 중 단독 기울기와 3.28m 원거리 쌍 강등 및 동시 근접 충돌과 휘슬 장면 보존 확인
+        const base = fixture(4);
+        const candidates = [
+            {
+                ...base.candidates[0]!,
+                id: "cand-shoot-lean",
+                startMs: 157157,
+                endMs: 166964,
+                anchorMs: 159000,
+                reasons: [
+                    "PITCH_HOTSPOT",
+                    "PITCH_HOTSPOT_FALL",
+                    "PITCH_HOTSPOT_BALL_DUEL",
+                    "LOCAL_OBSERVER_EVIDENCE_REQUIRED"
+                ],
+                sceneMetric: {
+                    obsCount: 31,
+                    hypCount: 0,
+                    minMs: 157257,
+                    maxMs: 165666,
+                    minGap: 0,
+                    minWrist: 12,
+                    minElbow: 90,
+                    maxTilt: 56.2,
+                    maxSpeed: 260,
+                    minBallDist: 30,
+                    maxBallDeflect: null,
+                    avgHeight: 115,
+                    maxCompSpeed: 210,
+                    minWristRatio: 0.11,
+                    minPitchDistM: 0.62,
+                    minBoxMarginM: 20.9,
+                    closeContactFrames: 0,
+                    contactMinPitchDistM: null,
+                    contactMaxTilt: 25.8,
+                    contactMinMs: null,
+                    contactMaxMs: null,
+                    contactBoxMarginM: null
+                }
+            },
+            {
+                ...base.candidates[1]!,
+                id: "cand-far-328",
+                startMs: 596596,
+                endMs: 602585,
+                anchorMs: 599000,
+                reasons: [
+                    "PITCH_HOTSPOT",
+                    "PITCH_HOTSPOT_FALL",
+                    "PITCH_HOTSPOT_BALL_DUEL",
+                    "LOCAL_OBSERVER_EVIDENCE_REQUIRED"
+                ],
+                sceneMetric: {
+                    obsCount: 5,
+                    hypCount: 0,
+                    minMs: 598000,
+                    maxMs: 600000,
+                    minGap: 0,
+                    minWrist: 18,
+                    minElbow: 88,
+                    maxTilt: 41.5,
+                    maxSpeed: 210,
+                    minBallDist: 45,
+                    maxBallDeflect: null,
+                    avgHeight: 112,
+                    maxCompSpeed: 190,
+                    minWristRatio: 0.16,
+                    minPitchDistM: 3.28,
+                    minBoxMarginM: 12.0,
+                    closeContactFrames: 0,
+                    contactMinPitchDistM: null,
+                    contactMaxTilt: null,
+                    contactMinMs: null,
+                    contactMaxMs: null,
+                    contactBoxMarginM: null
+                }
+            },
+            {
+                ...base.candidates[2]!,
+                id: "cand-true-clash",
+                startMs: 370372,
+                endMs: 381864,
+                anchorMs: 372000,
+                reasons: [
+                    "PITCH_HOTSPOT",
+                    "PITCH_HOTSPOT_FALL",
+                    "PITCH_HOTSPOT_BALL_DUEL",
+                    "LOCAL_OBSERVER_EVIDENCE_REQUIRED"
+                ],
+                sceneMetric: {
+                    obsCount: 121,
+                    hypCount: 0,
+                    minMs: 371000,
+                    maxMs: 381000,
+                    minGap: 0,
+                    minWrist: 11,
+                    minElbow: 75,
+                    maxTilt: 52.0,
+                    maxSpeed: 275,
+                    minBallDist: 32,
+                    maxBallDeflect: null,
+                    avgHeight: 120,
+                    maxCompSpeed: 240,
+                    minWristRatio: 0.1,
+                    minPitchDistM: 0.59,
+                    minBoxMarginM: 4.0,
+                    closeContactFrames: 3,
+                    contactMinPitchDistM: 0.71,
+                    contactMaxTilt: 35.5,
+                    contactMinMs: 375100,
+                    contactMaxMs: 376200,
+                    contactBoxMarginM: -2.4
+                }
+            },
+            {
+                ...base.candidates[3]!,
+                id: "cand-whistle",
+                startMs: 343700,
+                endMs: 352800,
+                anchorMs: 348700,
+                whistleMs: 348700,
+                whistleCount: 2,
+                reasons: ["WHISTLE_CUE", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"]
+            }
+        ];
+        const published = publicAnalysis({
+            ...base,
+            candidates,
+            diagnostics: {
+                rawProposalCount: 4,
+                invalidOutputCount: 0,
+                recognizedEventCount: 0,
+                supportedEventTypes: ["CORNER_KICK"],
+                reasons: []
+            }
+        }, true);
+        const byId = new Map(
+            published.reviewAssist!.reviewScenes.map((item) => [item.id, item])
+        );
+        // 단독 기울기 슈팅과 3.28m 원거리 후보는 화면 변화로 강등 확인
+        expect(byId.get("cand-shoot-lean")?.kind).toBe("MOTION_REVIEW");
+        expect(byId.get("cand-far-328")?.kind).toBe("MOTION_REVIEW");
+        // 동시 근접 충돌 후보는 근접 경합으로 유지되고 동시 프레임 수치와 시각만 반영 확인
+        const clash = byId.get("cand-true-clash")!;
+        expect(clash.kind).toBe("DUEL_CONTACT");
+        expect(clash.focusMs).toBe(375100);
+        expect(clash.cues?.durationMs).toBe(1100);
+        expect(clash.cues?.pitchDistanceM).toBe(0.7);
+        expect(clash.cues?.torsoTiltDeg).toBe(36);
+        expect(clash.cues?.penaltyArea).toBe("INSIDE_BOX");
+        expect(clash.cues?.fallDetected).toBe(true);
+        // 주심 휘슬 후보는 휘슬 중단으로 보존 확인
+        expect(byId.get("cand-whistle")?.kind).toBe("WHISTLE_STOP");
     });
 });

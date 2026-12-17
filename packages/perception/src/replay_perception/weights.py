@@ -252,9 +252,12 @@ def provenance(model_key: str, model: dict[str, Any], files: dict[str, str]) -> 
     if model_key == "role":
         # 결과의 레이블 목록에 모델의 레이블 목록의 목록 변환 결과 저장
         result["labels"] = list(model["labels"])
-    # 앞선 분기에 해당하지 않는 경우 처리
-    else:
+    # 자세 모델의 관절점 목록 기록
+    elif model_key == "pose":
         # 결과의 관절점 목록에 모델의 관절점 목록의 목록 변환 결과 저장
         result["keypoints"] = list(model["keypoints"])
+    # 피치 보정 모델의 표준 구장 크기 기록
+    elif model_key == "pitch":
+        result["pitch_size"] = list(model["pitch_size"])
     # 결과 반환
     return result

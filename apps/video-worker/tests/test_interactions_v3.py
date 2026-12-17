@@ -435,6 +435,8 @@ def test_v3_signed_and_unsigned_validation():
     # 모든 부호 있는 측정 항목에 음수 값을 넣어도 검증 통과 확인
     signed_row = deepcopy(row)
     for name in SIGNED_MEASUREMENTS:
+        if name not in signed_row["measurements"]:
+            continue
         signed_row["measurements"][name] = {
             **signed_row["measurements"][name],
             "state": "MEASURED",

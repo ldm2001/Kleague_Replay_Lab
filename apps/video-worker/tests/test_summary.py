@@ -113,9 +113,9 @@ def test_goal_candidate(tmp_path, monkeypatch):
     assert result[0].scene_event is None
     # 후보 범주가 예상 계약과 일치하는지 확인
     assert result[0].category == "OTHER"
-    # 시작 시각이 5000과 일치하는지 확인
-    assert result[0].start_ms == 5000
-    # 종료 시각이 37400과 일치하는지 확인
-    assert result[0].end_ms == 37400
+    # 시작 시각이 득점 직전 공격 전개 구간 기준과 일치하는지 확인
+    assert result[0].start_ms == 11000
+    # 종료 시각이 세리머니 과다 구간을 줄인 범위와 일치하는지 확인
+    assert result[0].end_ms == 27400
     # 대표 시각이 25000과 일치하는지 확인
     assert result[0].anchor_ms == 25000

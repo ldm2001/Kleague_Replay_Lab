@@ -227,15 +227,26 @@ def enrichment(
     # 음향 단서와 후보·클립의 시간 중첩 연결
     perception["audio"] = association(perception["audio"], candidate_list, evidence_list)
     # 비공개 상호작용 측정 확장 파일 생성
-    enricher = private_observations if private_observations is not None else interactionEnrichment
-    perception["artifact"] = enricher(
-        root,
-        perception["artifact"],
-        perception["sourceSha256"],
-        shot_list,
-        evidence_list,
-        check_cancelled=check_cancelled,
-    )
+    if private_observations is not None:
+        perception["artifact"] = private_observations(
+            root,
+            perception["artifact"],
+            perception["sourceSha256"],
+            shot_list,
+            evidence_list,
+            check_cancelled=check_cancelled,
+        )
+    else:
+        perception["artifact"] = interactionEnrichment(
+            root,
+            perception["artifact"],
+            perception["sourceSha256"],
+            shot_list,
+            evidence_list,
+            check_cancelled=check_cancelled,
+            rich=True,
+            track_teams=observed.track_teams,
+        )
     # 보강 파이프라인 결과와 보고서 구성
     result = PipelineResult(
         2,

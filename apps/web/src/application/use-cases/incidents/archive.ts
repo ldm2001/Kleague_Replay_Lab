@@ -82,6 +82,8 @@ export async function incidentArchive(
                 || (
                     value.schemaVersion !== "interaction-observation-v1"
                     && value.schemaVersion !== "interaction-observation-v2"
+                    && value.schemaVersion !== "interaction-observation-v3"
+                    && value.schemaVersion !== "interaction-observation-v4"
                 )
                 || value.sourceSha256 !== context.sourceSha256
             ) {

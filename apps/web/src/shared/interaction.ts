@@ -36,7 +36,7 @@ type Measurement = {
     // 확인 불가 또는 차단 사유 목록
     reasons: readonly string[];
     // 측정값의 단위
-    unit: "px" | "px_per_s" | "deg";
+    unit: "px" | "px_per_s" | "deg" | "m";
     // 원본 기준 시작 시각
     startMs: number;
     // 원본 기준 종료 시각
@@ -55,7 +55,8 @@ export interface InteractionObservationV1 {
     schemaVersion:
         | "interaction-observation-v1"
         | "interaction-observation-v2"
-        | "interaction-observation-v3";
+        | "interaction-observation-v3"
+        | "interaction-observation-v4";
     // 일반 후보 식별자
     candidateId: string;
     // 시각별 관측 식별자
@@ -96,7 +97,8 @@ export interface InteractionObservationV1 {
         id:
             | "interaction-image-measurements-v1"
             | "interaction-image-measurements-v2"
-            | "interaction-image-measurements-v3";
+            | "interaction-image-measurements-v3"
+            | "interaction-image-measurements-v4";
         // 좌표 측정에 사용할 관절 점수의 최소값
         keypointScoreMinimum: number;
         // 같은 연속 관측으로 연결할 최대 시간 간격
@@ -236,6 +238,20 @@ const unitsV3: Record<string, Measurement["unit"]> = {
     // 둘째 참여자 발목의 공 방향 접근 속도 기록
     bFootApproachSpeedToBall: "px_per_s"
 };
+// 판본 4 피치 미터 측정 종류별 허용 단위 구성
+const unitsV4: Record<string, Measurement["unit"]> = {
+    ...unitsV3,
+    // 두 참여자 발끝 지면 실제 미터 거리 기록
+    pitchFootDistanceM: "m",
+    // 두 참여자 지면 중점 가로 미터 좌표 기록
+    pitchMidX: "m",
+    // 두 참여자 지면 중점 세로 미터 좌표 기록
+    pitchMidY: "m",
+    // 가장 가까운 페널티박스 경계까지의 부호 있는 미터 거리 기록
+    penaltyBoxMarginM: "m",
+    // 피치 호모그래피 재투영 오차 픽셀 기록
+    pitchReprojErrorPx: "px"
+};
 // 음수 값을 허용하는 부호 있는 측정 이름 집합 정의
 const SIGNED_MEASUREMENTS: ReadonlySet<string> = new Set([
     "centerDistanceChange",
@@ -246,7 +262,10 @@ const SIGNED_MEASUREMENTS: ReadonlySet<string> = new Set([
     "bLeftWristRadialSpeedTowardA",
     "bRightWristRadialSpeedTowardA",
     "aFootApproachSpeedToBall",
-    "bFootApproachSpeedToBall"
+    "bFootApproachSpeedToBall",
+    "pitchMidX",
+    "pitchMidY",
+    "penaltyBoxMarginM"
 ]);
 // 판본별 좌표계·방법·측정 단위 계약의 자료 구조 정의
 type SchemaSpec = Readonly<{
@@ -273,6 +292,11 @@ const schemas: Readonly<Record<string, SchemaSpec>> = {
         coordinateSpace: "SOURCE_IMAGE_PIXELS_WITH_CAMERA_COMPENSATION",
         methodId: "interaction-image-measurements-v3",
         units: unitsV3
+    },
+    "interaction-observation-v4": {
+        coordinateSpace: "SOURCE_IMAGE_PIXELS_WITH_CAMERA_COMPENSATION",
+        methodId: "interaction-image-measurements-v4",
+        units: unitsV4
     }
 };
 // 검사 전 임의 객체의 자료 구조 정의

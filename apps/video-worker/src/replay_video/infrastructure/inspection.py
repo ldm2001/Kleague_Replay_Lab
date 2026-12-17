@@ -25,8 +25,6 @@ from .context import FrameContext, field, frameContext, frameImage
 from .probe import videoMeta
 # 색상 분포 계산 함수 가져옴
 from .signals import Signal, histogram
-# 하드웨어 가속 가능 여부 조회 함수 가져옴
-from .streams import hwaccel
 # 후보 경로와 보정 움직임 조립 추적기 가져옴
 from ..application.tracker import CandidateTracker
 # 밝은 원형 후보 자료형 가져옴
@@ -41,6 +39,8 @@ from .ball import ballCandidates
 from .corners import CornerRecognizer
 # 득점 방송 표시 관측기 가져옴
 from .broadcast import BroadcastCueRecognizer
+# 고속 잔디 비율 계산 함수 가져옴
+from .pitch import turfRatio
 
 # 메모리 내 추적 표본 요약 튜플 타입 정의
 TrackPoint = tuple[int, bool, bool, int | None]
@@ -54,6 +54,8 @@ class ScanResult:
     summary: dict[str, Any]
     # 후보별 재집계용 경량 메모리 추적 표본 목록 보존
     track_points: tuple[TrackPoint, ...]
+    # 샷 각도 분류용 잔디 비율 표본 목록 보존
+    turf_samples: tuple[tuple[int, float], ...] = ()
 
 # 밝은 원형 후보를 직렬화 사전으로 변환
 def candidateDict(candidate: BallCandidate | None) -> dict[str, float] | None:
@@ -550,7 +552,7 @@ def _cv2Frames(
     finally:
         capture.release()
 
-# AV1 하드웨어 가속 우선 선택과 소프트웨어 폴백을 지원하는 비동기 PyAV 프레임 생성기
+# 다중 스레드 순차 복호화 기반 비동기 PyAV 프레임 생성기
 def _avFrames(
     source: Path,
     stride_insp: int,
@@ -560,7 +562,7 @@ def _avFrames(
     stop_event: threading.Event,
     sink: queue.Queue[tuple[str, Any]],
 ) -> None:
-    av_mod, hwaccel_cls = optionalAv()
+    av_mod, _hwaccel_cls = optionalAv()
     if av_mod is None:
         _cv2Frames(source, stride_insp, stride_sig, target_w, target_h, stop_event, sink)
         return
@@ -570,21 +572,9 @@ def _avFrames(
         stream = _videoStream(container)
         origin_pts = stream.start_time
         origin_base = stream.time_base
-        codec_name = getattr(stream.codec_context, "name", "")
-        hw_codec = None
-        # macOS VideoToolbox 가능 시 AV1은 libdav1d 대신 네이티브 av1 하드웨어 디코더 사용
-        if codec_name == "av1" and hwaccel(encoder=False):
-            try:
-                hw = hwaccel_cls("videotoolbox", allow_software_fallback=True)
-                candidate = av_mod.CodecContext.create("av1", "r", hwaccel=hw)
-                if stream.codec_context.extradata:
-                    candidate.extradata = stream.codec_context.extradata
-                if stream.time_base is not None:
-                    candidate.time_base = stream.time_base
-                candidate.open()
-                hw_codec = candidate
-            except Exception:
-                hw_codec = None
+        # AV1 포함 모든 스트림에서 고속 다중 스레드 순차 복호화 사용
+        stream.codec_context.thread_count = min(8, max(2, os.cpu_count() or 2))
+        stream.codec_context.thread_type = "AUTO"
 
         # 디코딩된 프레임을 필요한 표본 주기에서만 540p BGR로 변환해 큐에 적재
         def frameSink(frame_iter: Any) -> int:
@@ -618,39 +608,7 @@ def _avFrames(
                 frame_index += 1
             return frame_index
 
-        if hw_codec is not None:
-            # AV1 하드웨어 디코더로 패킷 디먹스 시도 후 첫 프레임 전 실패 시 소프트웨어 폴백
-            emitted = 0
-            try:
-                def hwFrames():
-                    nonlocal emitted
-                    for packet in container.demux(stream):
-                        if stop_event.is_set():
-                            return
-                        for decoded in hw_codec.decode(packet):
-                            emitted += 1
-                            yield decoded
-                    if not stop_event.is_set():
-                        for decoded in hw_codec.decode(None):
-                            emitted += 1
-                            yield decoded
-
-                total_frames = frameSink(hwFrames())
-            except Exception:
-                if emitted > 0:
-                    raise
-                container.close()
-                container = av_mod.open(str(source), mode="r", timeout=(10, 20))
-                stream = _videoStream(container)
-                origin_pts = stream.start_time
-                origin_base = stream.time_base
-                stream.codec_context.thread_count = min(8, max(2, os.cpu_count() or 2))
-                stream.codec_context.thread_type = "AUTO"
-                total_frames = frameSink(container.decode(stream))
-        else:
-            stream.codec_context.thread_count = min(8, max(2, os.cpu_count() or 2))
-            stream.codec_context.thread_type = "AUTO"
-            total_frames = frameSink(container.decode(stream))
+        total_frames = frameSink(container.decode(stream))
         sink.put(("EOF", total_frames))
     except Exception as error:
         sink.put(("ERROR", error))
@@ -701,6 +659,7 @@ def visualScan(
     broadcast = BroadcastCueRecognizer()
     broadcast_cues: list[dict[str, object]] = []
     track_points: list[TrackPoint] = []
+    turf_samples: list[tuple[int, float]] = []
     decoded_frames = 0
     # OpenCV 스레드 과다 디스패치 방지
     previous_threads = cv2.getNumThreads()
@@ -778,6 +737,8 @@ def visualScan(
                     previous_grass = None
                     previous_gray = None
                     klt_state.clear()
+                if count % 5 == 0 or cut:
+                    turf_samples.append((timestamp_ms, round(turfRatio(small_hsv), 4)))
                 current_field = field(small, hsv=small_hsv, need_white=False)
                 current_grass = current_field[0]
                 current_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
@@ -893,4 +854,4 @@ def visualScan(
         ],
         "samples_file": None,
     }
-    return ScanResult(tuple(signals_out), summary, tuple(track_points))
+    return ScanResult(tuple(signals_out), summary, tuple(track_points), tuple(turf_samples))

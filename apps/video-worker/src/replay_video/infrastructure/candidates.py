@@ -1,6 +1,7 @@
 from __future__ import annotations
 from pathlib import Path
 from ..domain.models import Candidate, Shot, VideoMetadata
+from .pitch import NON_PITCH_LABEL, PITCH_WIDE_LABEL
 from .signals import Sampling, signals
 
 # 시간대 샷 검색
@@ -20,6 +21,8 @@ def candidates(
     sample_fps: float = 2.0,
     sampler: Sampling | None = None,
 ) -> tuple[Candidate, ...]:
+    # 넓은 경기장 샷 존재 여부 확인
+    has_pitch = any(item.camera_angle == PITCH_WIDE_LABEL for item in shot_list)
     # 변화 정점 결과 초기화
     peaks: list[tuple[int, float]] = []
     # 샷 경계와 같은 표본 간격의 작업 단위 재사용기 또는 직접 수집한 변화 신호 순회
@@ -29,6 +32,9 @@ def candidates(
         # 샷 경계 신호 제외
         if shot is None or (shot.start_ms > 0 and abs(signal.timestamp_ms - shot.start_ms) < 250):
             # 샷 전환 또는 낮은 화면 변화 신호를 후보 정점에서 제외
+            continue
+        # 넓은 경기장 샷이 있으면 비경기장 샷 신호 제외
+        if has_pitch and shot.camera_angle == NON_PITCH_LABEL:
             continue
         # 낮은 변화 신호 제외
         if signal.score < motion_threshold:

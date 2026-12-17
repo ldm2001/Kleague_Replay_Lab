@@ -363,3 +363,15 @@ export function proximity(view: AgentView, reach: Reach): AgentSlot {
     // 두 문턱 사이 반환
     return undecided("BETWEEN_THRESHOLDS", measure);
 }
+
+// 피치 지면 거리 측정이 신뢰 기준 안에서 2미터 넘게 떨어진 2D 깊이 착시 여부 확인
+export function depthSeparated(samples: readonly Sample[]): boolean {
+    const distances = samples.flatMap((sample) => {
+        const dist = reading(sample, "pitchFootDistanceM");
+        const err = reading(sample, "pitchReprojErrorPx");
+        return dist !== null && err !== null && err <= 10 ? [dist] : [];
+    });
+    if (distances.length < 2) return false;
+    const med = median(distances);
+    return med !== null && med > 2.2;
+}

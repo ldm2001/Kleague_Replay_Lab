@@ -47,8 +47,8 @@ def test_observer_manifest():
 
     # 기록 형식 판본 값이 1인지 확인
     assert manifest["schema_version"] == 1
-    # 모델 목록의 비교 자료 값이 역할 모델 · 자세 모델인지 확인
-    assert set(manifest["models"]) == {"role", "pose"}
+    # 모델 목록의 비교 자료 값이 역할·자세·피치 모델인지 확인
+    assert set(manifest["models"]) == {"role", "pose", "pitch"}
 
     # 역할 가설 준비
     role = manifest["models"]["role"]
@@ -193,6 +193,7 @@ def test_observer_manifest():
     [
         ("role", "yolo11m_football", ROLE_REVISION),
         ("pose", "vitpose_plus_small", POSE_REVISION),
+        ("pitch", "pnlcalib_sv", "v1.0.0"),
     ],
 )
 def test_cache_directory(
@@ -226,6 +227,10 @@ def test_key_error(model_key):
         ("pose", "revision", "f" * 40),
         ("pose", "architecture", "ArbitraryPoseModel"),
         ("pose", "keypoints", ["left_wrist"]),
+        ("pitch", "model_id", "other/pitch-model"),
+        ("pitch", "revision", "v9.9.9"),
+        ("pitch", "architecture", "ArbitraryPitchModel"),
+        ("pitch", "pitch_size", [90.0, 45.0]),
     ],
 )
 def test_manifest_fields(
@@ -1432,7 +1437,7 @@ def test_entry_hash(
     assert not list(tmp_path.glob(".*.download-*"))
 
 # 선택한 모델만 준비하는 가져오기 명령 확인
-@pytest.mark.parametrize("model_key", ["role", "pose"])
+@pytest.mark.parametrize("model_key", ["role", "pose", "pitch"])
 def test_cli_single(monkeypatch, tmp_path, capsys, model_key):
     # 호출 이력의 빈 누적 공간 생성
     calls = []
@@ -1494,13 +1499,16 @@ def test_cli_default(monkeypatch, tmp_path, capsys):
     assert calls == [
         ("role", tmp_path / "role"),
         ("pose", tmp_path / "pose"),
+        ("pitch", tmp_path / "pitch"),
     ]
-    # 명령줄 출력에 역할 모델과 자세 모델의 검증 결과가 포함됐는지 확인
+    # 명령줄 출력에 역할·자세·피치 모델의 검증 결과가 포함됐는지 확인
     assert json.loads(capsys.readouterr().out) == {
         # 역할 가설의 시험값 지정
         "role": {"model_key": "role"},
         # 자세 관측의 시험값 지정
         "pose": {"model_key": "pose"},
+        # 피치 보정의 시험값 지정
+        "pitch": {"model_key": "pitch"},
     }
 
 # 미승인 모델 선택의 가져오기 명령 거부 확인

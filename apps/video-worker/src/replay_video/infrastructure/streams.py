@@ -112,9 +112,9 @@ def decoderArgs(codec: str | None) -> list[str]:
     # 하드웨어 가속이 사용 불가능하면 추가 인자 없이 반환
     if not hwaccel(encoder=False):
         return []
-    # AV1은 소프트웨어 libdav1d 우선 선택을 우회해 네이티브 av1 디코더 명시
+    # AV1은 Apple Silicon에서 VideoToolbox보다 다중 스레드 소프트웨어 libdav1d가 빠르므로 기본 유지
     if codec == "av1":
-        return ["-hwaccel", "videotoolbox", "-c:v", "av1"]
+        return []
     # H264와 HEVC는 기본 VideoToolbox 하드웨어 디코더 사용
     if codec in {"h264", "hevc"}:
         return ["-hwaccel", "videotoolbox"]

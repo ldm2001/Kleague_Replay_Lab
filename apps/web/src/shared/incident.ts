@@ -143,9 +143,9 @@ export type IncidentContext = { [K in typeof INCIDENT_CONTEXT_KEYS[number]]: Inc
 // 화면 좌표 기반 측정의 자료 구조 정의
 export interface IncidentMeasurement extends Omit<IncidentAssertion, "state"> {
     // 측정한 물리량의 종류
-    quantity: "IMAGE_DISTANCE" | "IMAGE_SPEED" | "ANGLE" | "DURATION";
+    quantity: "IMAGE_DISTANCE" | "IMAGE_SPEED" | "ANGLE" | "DURATION" | "PITCH_DISTANCE";
     // 값
-    value: number | null; unit: "px" | "px_per_s" | "deg" | "ms"; state: "KNOWN" | "UNKNOWN";
+    value: number | null; unit: "px" | "px_per_s" | "deg" | "ms" | "m"; state: "KNOWN" | "UNKNOWN";
 }
 // 유형별 행위 관측의 자료 구조 정의
 export type IncidentAction = { [T in IncidentActionType]: {

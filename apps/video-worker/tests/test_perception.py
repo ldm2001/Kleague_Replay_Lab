@@ -15,13 +15,18 @@ from replay_video.infrastructure.camera import CameraAdapter
 from replay_video.infrastructure.evidence import evidence
 from replay_video.infrastructure.interactions import enrichment
 from replay_video.infrastructure.perception import (
+    EVIDENCE_REASON,
+    WHISTLE_REASON,
     PerceptionAdapter,
     adaptation,
     cacheReset,
     cameraEnabled,
     candidateWindows,
     localScan,
+    roleCoremlEnabled,
     sampleIntervalMs,
+    whistleCandidates,
+    windowBudgetMs,
 )
 from replay_video.worker import job
 
@@ -830,3 +835,96 @@ def test_camera_wiring(tmp_path, monkeypatch):
     assert isinstance(getattr(second_observer, "__self__", None), CameraAdapter)
     assert first_observer.__self__ is not second_observer.__self__
     assert recorded[2]["frame_observer"] is None
+
+# 기본 후보 한정 관측 예산이 120초로 확장되었는지 확인
+def test_default_window_budget(monkeypatch):
+    monkeypatch.delenv("WORKER_PERCEPTION_MAX_SECONDS", raising=False)
+    assert windowBudgetMs() == 120_000
+
+# 환경 변수와 실행 장치별 역할 모델 CoreML 가속 설정과 전달 확인
+def test_role_coreml_setting(tmp_path, monkeypatch):
+    monkeypatch.delenv("WORKER_ROLE_COREML", raising=False)
+    assert roleCoremlEnabled("cpu") is False
+    assert roleCoremlEnabled("mps") is (sys.platform == "darwin")
+    for text in ("0", "false", "NO", "off"):
+        monkeypatch.setenv("WORKER_ROLE_COREML", text)
+        assert roleCoremlEnabled("mps") is False
+    monkeypatch.setenv("WORKER_ROLE_COREML", "maybe")
+    with pytest.raises(ValueError, match="WORKER_ROLE_COREML_INVALID"):
+        roleCoremlEnabled("mps")
+
+    role_calls = []
+
+    # 검출과 자세 모델 생성 대역 선언
+    class StubModel:
+
+        # 경로와 장치 보관
+        def __init__(self, path, device="cpu"):
+            self.path, self.device = path, device
+
+    # 역할 모델 CoreML 인자 기록 대역 선언
+    class StubRole:
+
+        # 전달된 장치와 CoreML 인자 기록
+        def __init__(self, path, device="cpu", *, coreml=False):
+            role_calls.append((device, coreml))
+
+    # 모델 묶음 대역 선언
+    class StubBundle:
+
+        # 세 모델 보관
+        def __init__(self, detector, role, pose):
+            self.detector, self.role, self.pose = detector, role, pose
+
+    modules = {
+        "replay_perception": ModuleType("replay_perception"),
+        "replay_perception.detector": ModuleType("replay_perception.detector"),
+        "replay_perception.assets": ModuleType("replay_perception.assets"),
+        "replay_perception.weights": ModuleType("replay_perception.weights"),
+        "replay_perception.operational": ModuleType("replay_perception.operational"),
+        "replay_perception.pose": ModuleType("replay_perception.pose"),
+        "replay_perception.roles": ModuleType("replay_perception.roles"),
+    }
+    modules["replay_perception.detector"].RtdetrDetector = StubModel
+    modules["replay_perception.assets"].directory = lambda: tmp_path / "detector"
+    modules["replay_perception.weights"].directory = lambda kind: tmp_path / kind
+    modules["replay_perception.operational"].ObserverModels = StubBundle
+    modules["replay_perception.operational"].observations = lambda *args, **kwargs: {"ok": True}
+    modules["replay_perception.pose"].VitPoseEstimator = StubModel
+    modules["replay_perception.roles"].YoloRoleDetector = StubRole
+    for name, module in modules.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setenv("WORKER_PERCEPTION_DEVICE", "mps")
+    monkeypatch.setenv("WORKER_ROLE_COREML", "1")
+    cacheReset()
+    try:
+        localScan(tmp_path / "a.mp4", tmp_path / "o1", duration_ms=1000)
+        monkeypatch.setenv("WORKER_ROLE_COREML", "0")
+        localScan(tmp_path / "b.mp4", tmp_path / "o2", duration_ms=1000)
+    finally:
+        cacheReset()
+    expected_first = ("mps", sys.platform == "darwin")
+    assert role_calls == [expected_first, ("mps", False)]
+
+# 시각 후보나 시각 관측과 중첩되는 휘슬만 클립 필수 후보로 보장하고 음향 단독 생성 금지 확인
+def test_whistle_candidates_require_visual_support() -> None:
+    shots = (Shot(1, 0, 700_000),)
+    cues = [
+        {"id": "w1", "startMs": 348_700, "endMs": 349_500},
+        {"id": "w2", "startMs": 349_600, "endMs": 349_800},
+        {"id": "w3", "startMs": 627_000, "endMs": 627_400},
+    ]
+    # 시각 후보와 시각 관측이 모두 없으면 음향 단독 후보 미생성 확인
+    assert whistleCandidates((), cues, 700_000, shots, raw_interactions=[]) == ()
+    # 기존 열점 후보 중첩과 별도 시각 관측 중첩 휘슬의 클립 필수 보장 확인
+    existing = (
+        Candidate(50, "OTHER", 620_622, 628_611, 625_000, 0.7, "MEDIUM", ("PITCH_HOTSPOT",), (1,)),
+    )
+    visual_obs = [{"startMs": 345_812, "endMs": 350_700}]
+    merged = whistleCandidates(existing, cues, 700_000, shots, raw_interactions=visual_obs)
+    assert len(merged) == 2
+    by_anchor = sorted(merged, key=lambda item: item.start_ms)
+    assert WHISTLE_REASON in by_anchor[0].reasons and EVIDENCE_REASON in by_anchor[0].reasons
+    assert by_anchor[0].start_ms <= 345_000 and by_anchor[0].end_ms >= 352_000
+    assert by_anchor[1].index == 50
+    assert WHISTLE_REASON in by_anchor[1].reasons and EVIDENCE_REASON in by_anchor[1].reasons

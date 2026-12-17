@@ -69,8 +69,8 @@ describe("AnalysisView", () => {
         expect(screen.getByRole("button", { name: "분석 시작" })).toBeInTheDocument();
     });
 
-    // 완료 후 결과 이동 확인
-    it.each(["CANDIDATES_READY", "COMPLETED"])("설정 없이 결과 이동 %s", async (status) => {
+    // 정밀 분석 완료 전에는 이동하지 않고 최종 완료 뒤 결과 화면으로 이동 확인
+    it("설정 없이 최종 완료 뒤 결과 이동", async () => {
         // 업로드 모형 구성
         vi.stubGlobal("XMLHttpRequest", UploadRequest);
         // 객체 결과 처리 수행
@@ -80,7 +80,7 @@ describe("AnalysisView", () => {
         });
         // 객체 결과 처리 수행
         Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
-        // 시험도구 호출감시 결과 일회응답설정 결과 일회응답설정 결과 일회응답설정 결과 처리 수행
+        // 의도 생성과 완료 등록 뒤 정밀 분석 진행 중과 최종 완료 응답 순서 구성
         vi.spyOn(globalThis, "fetch")
             .mockResolvedValueOnce(
                 new Response(
@@ -111,7 +111,28 @@ describe("AnalysisView", () => {
                             analysisId: "44444444-4444-4444-8444-444444444444",
                             mode: "VISUAL_CHANGE_BASELINE",
                             judgmentStatus: "NOT_EVALUATED",
-                            status,
+                            status: "CANDIDATES_READY",
+                            stage: "EXTRACTING_FACTS",
+                            progressPercent: 40,
+                            failureCode: null,
+                            limitations: [],
+                            candidates: []
+                        }
+                    }),
+                    { status: 200 }
+                )
+            )
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({
+                        videoAssetId: "33333333-3333-4333-8333-333333333333",
+                        videoStatus: "VALID",
+                        validationErrorCode: null,
+                        analysis: {
+                            analysisId: "44444444-4444-4444-8444-444444444444",
+                            mode: "VISUAL_CHANGE_BASELINE",
+                            judgmentStatus: "NOT_EVALUATED",
+                            status: "COMPLETED",
                             stage: "SUCCEEDED",
                             progressPercent: 100,
                             failureCode: null,
@@ -134,9 +155,19 @@ describe("AnalysisView", () => {
         // 분석 시작 이벤트 전달
         fireEvent.click(screen.getByRole("button", { name: "분석 시작" }));
 
-        // 조건대기 결과 처리 수행
+        // 2단계 정밀 분석 중에는 결과 화면으로 조기 이동하지 않음 확인
         await waitFor(() =>
-            expect(push).toHaveBeenCalledWith("/results/44444444-4444-4444-8444-444444444444")
+            expect(screen.getByText("정밀 관절·피치·반칙 분석 중 · 67%")).toBeInTheDocument()
+        );
+        expect(push).not.toHaveBeenCalled();
+
+        // 최종 완료 응답 뒤 결과 화면으로 자동 이동 확인
+        await waitFor(
+            () =>
+                expect(push).toHaveBeenCalledWith(
+                    "/results/44444444-4444-4444-8444-444444444444"
+                ),
+            { timeout: 2500 }
         );
     });
 });

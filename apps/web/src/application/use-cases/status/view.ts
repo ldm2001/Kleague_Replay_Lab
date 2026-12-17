@@ -307,6 +307,43 @@ const analysisView = (analysis: AnalysisSnapshot, sourceSha256: string | null): 
               (candidate) => recognized.includes(candidate) || candidate.automaticJudgment != null
           )
         : views.filter((candidate) => candidate.filter?.status !== "EXCLUDED");
+    // 공개 직전 검토 후보 선별에 사용할 증거 보유 전체 후보와 에피소드·휘슬·측정 단서 결합
+    const cueById = new Map(
+        analysis.candidates.map((item) => [
+            item.id,
+            {
+                reasons: item.episodeReasons ?? [],
+                focusMs: item.episodeFocusMs ?? null,
+                whistleMs: item.whistleMs ?? null,
+                whistleCount: item.whistleCount ?? null,
+                sceneMetric: item.sceneMetric ?? null
+            }
+        ])
+    );
+    const reviewPool = views
+        .filter(
+            (candidate) =>
+                candidate.filter?.status !== "EXCLUDED" && (candidate.evidence?.length ?? 0) > 0
+        )
+        .map((candidate) => {
+            const cue = cueById.get(candidate.id);
+            const extra = [
+                ...(cue?.reasons ?? []),
+                ...(typeof cue?.whistleMs === "number" ? ["AUDIO_WHISTLE"] : [])
+            ];
+            return {
+                ...candidate,
+                ...(extra.length > 0
+                    ? { reasons: [...new Set([...candidate.reasons, ...extra])] }
+                    : {}),
+                ...(typeof cue?.focusMs === "number" ? { episodeFocusMs: cue.focusMs } : {}),
+                ...(typeof cue?.whistleMs === "number" ? { whistleMs: cue.whistleMs } : {}),
+                ...(typeof cue?.whistleCount === "number" && cue.whistleCount > 0
+                    ? { whistleCount: cue.whistleCount }
+                    : {}),
+                ...(cue?.sceneMetric ? { sceneMetric: cue.sceneMetric } : {})
+            };
+        });
     // 자동 산출물에서는 인식 사건만 판단 집계 대상으로 선택
     const judgmentViews = pipelineOutput ? recognized : views;
     // 화면에 연결한 현재 버전 판정만 완료 건수에 포함
@@ -413,6 +450,8 @@ const analysisView = (analysis: AnalysisSnapshot, sourceSha256: string | null): 
                   }
               }
             : {}),
+        // 공개 직전 검토 후보 선별에 전달할 내부 후보 목록
+        ...(pipelineOutput && reviewPool.length > 0 ? { reviewPool } : {}),
         // 파울 확정과 별개로 관리하는 후보 장면 목록
         candidates: publicCandidates
     };

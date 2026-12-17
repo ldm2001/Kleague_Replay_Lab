@@ -21,15 +21,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     # 명령행에서 받을 모델의 형식과 기본값 등록
     parser.add_argument(
         "model",
-        choices=("role", "pose", "all"),
+        choices=("role", "pose", "pitch", "all"),
         nargs="?",
         default="all",
         help="approved observer asset set to prepare (default: all)",
     )
     # 인자 목록에 해석 인자 처리 결과 저장
     arguments = parser.parse_args(argv)
-    # 선택 결과에 조건에 따라 선택한 역할·자세 저장
-    selected = ("role", "pose") if arguments.model == "all" else (arguments.model,)
+    # 선택 결과에 조건에 따라 선택한 역할·자세·피치 저장
+    selected = ("role", "pose", "pitch") if arguments.model == "all" else (arguments.model,)
     # 결과에 선택 결과의 항목별 변환 결과 저장
     result = {model_key: modelCache(model_key, directory(model_key)) for model_key in selected}
     # 진행 또는 진단 결과를 지정 출력에 표시

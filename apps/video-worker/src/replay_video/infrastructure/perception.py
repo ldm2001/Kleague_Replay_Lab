@@ -5,6 +5,7 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import sys
 import threading
 import time
 from typing import Any, Callable
@@ -17,7 +18,9 @@ from ..domain.models import (
     VideoMetadata,
 )
 from .camera import CameraAdapter
+from .hotspots import PitchHotspot, pitchHotspots
 from .sounds import observations as source_audio_observations
+from .teams import TeamTracker
 from .tracking import pointSummaries, summaries
 
 
@@ -34,7 +37,7 @@ WINDOW_PADDING_MS = 1_500
 # 인접한 후보 구간을 하나로 묶을 최대 간격 정의
 WINDOW_MERGE_GAP_MS = 1_000
 # 후보 한정 정밀 관측의 기본 누적 시간 예산 정의
-DEFAULT_MAX_WINDOW_SECONDS = 60
+DEFAULT_MAX_WINDOW_SECONDS = 120
 # 로컬 관측 기본 밀리초 표본 간격 정의
 DEFAULT_SAMPLE_INTERVAL_MS = 100
 # 경합·휘슬 집중 관측 밀리초 표본 간격 정의
@@ -53,6 +56,26 @@ PROGRESS_REPORT_INTERVAL_SECONDS = 5.0
 _MODEL_CACHE_LOCK = threading.Lock()
 # 장치와 가중치 경로별 승인 모델 묶음 캐시 생성
 _MODEL_CACHE: dict[tuple[Any, ...], Any] = {}
+# 장치와 가중치 경로별 승인 검출 모델 단독 캐시 생성
+_DETECTOR_CACHE: dict[tuple[Any, ...], Any] = {}
+# 그라운드 열점 탐색에서 정밀 관측에 투입할 최대 열점 수 정의
+MAX_HOTSPOT_CANDIDATES = 20
+# 정밀 관측과 무관하게 클립 근거를 보장할 최상위 낙상 열점 수 상한 정의
+MAX_FALL_CLIP_CANDIDATES = 6
+# 클립 근거를 보장할 낙상 열점 최소 순위 점수 기준 정의
+MIN_FALL_CLIP_SCORE = 8.0
+# 열점과 기존 후보 병합 시 허용할 최대 창 길이 정의
+MAX_HOTSPOT_MERGE_MS = 12_000
+# 음향 휘슬 단서에서 생성·보장할 후보 사유 정의
+WHISTLE_REASON = "WHISTLE_CUE"
+# 음향 휘슬 단서에서 보장할 최대 후보 수 상한 정의
+MAX_WHISTLE_CANDIDATES = 8
+# 인접 휘슬 단서를 하나의 구간으로 묶을 최대 간격 정의
+WHISTLE_CLUSTER_GAP_MS = 5_000
+# 휘슬 후보 구간 앞쪽 맥락 여유 시간 정의
+WHISTLE_CAND_LEAD_MS = 5_000
+# 휘슬 후보 구간 뒤쪽 맥락 여유 시간 정의
+WHISTLE_CAND_TRAIL_MS = 3_000
 
 # 프로세스 안에 보관한 승인 모델 캐시 비움
 def cacheReset() -> None:
@@ -60,6 +83,8 @@ def cacheReset() -> None:
     with _MODEL_CACHE_LOCK:
         # 보관된 모든 모델 묶음 제거
         _MODEL_CACHE.clear()
+        # 보관된 단독 검출 모델 제거
+        _DETECTOR_CACHE.clear()
 
 # 환경에서 로컬 관측 범위 설정 확인
 def observationScope() -> str:
@@ -138,6 +163,26 @@ def cameraEnabled() -> bool:
     # 지원하지 않는 카메라 보정 설정 거부
     raise ValueError("WORKER_CAMERA_COMPENSATION_INVALID")
 
+# 환경과 실행 장치 기준 역할 모델 CoreML 가속 활성화 여부 확인
+def roleCoremlEnabled(device: str) -> bool:
+    # 환경 변수가 비어 있으면 macOS MPS 기본 활성화 사용
+    raw = os.environ.get("WORKER_ROLE_COREML", "1").strip().lower()
+    if not raw or raw in ("1", "true", "yes", "on"):
+        return sys.platform == "darwin" and device == "mps"
+    if raw in ("0", "false", "no", "off"):
+        return False
+    # 지원하지 않는 역할 CoreML 설정 거부
+    raise ValueError("WORKER_ROLE_COREML_INVALID")
+
+# 환경에서 피치 호모그래피 보정 활성화 여부 확인
+def pitchCalibEnabled() -> bool:
+    raw = os.environ.get("WORKER_PITCH_CALIB", "1").strip().lower()
+    if not raw or raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    raise ValueError("WORKER_PITCH_CALIB_INVALID")
+
 # 음향 단서가 휘슬 계열 단서인지 확인
 def whistleCue(cue: Mapping[str, Any]) -> bool:
     kind = cue.get("kind")
@@ -179,18 +224,191 @@ def candidateSpan(
 ) -> tuple[int, int] | None:
     if item.start_ms >= item.end_ms:
         return None
+    # 그라운드 열점 후보는 이미 샷 경계에 정렬된 구간 그대로 사용
+    if "PITCH_HOTSPOT" in item.reasons:
+        start = max(0, item.start_ms)
+        end = min(duration_ms, item.end_ms)
     # 코너킥 재개 장면은 출발 시점 전후 핵심 경합 구간 집중
-    if item.scene_event is not None:
+    elif item.scene_event is not None:
         start = max(0, max(item.start_ms - padding_ms, item.anchor_ms - 1_500))
         end = min(duration_ms, min(item.end_ms + padding_ms, item.anchor_ms + 5_500))
-    # 득점 방송 표시 구간은 세리머니 대신 표시 직전 핵심 공격 전개 구간 집중
+    # 득점 방송 표시 구간은 샷 정렬된 라이브 전개 기준 시각 또는 표시 직전 구간 집중
     elif item.broadcast_cue is not None:
-        start = max(0, max(item.start_ms, item.anchor_ms - 6_000))
-        end = min(duration_ms, min(item.end_ms, item.anchor_ms + 1_000))
+        cue_start = item.broadcast_cue.get("startMs")
+        if isinstance(cue_start, int) and item.anchor_ms < cue_start - 2_000:
+            start = max(0, max(item.start_ms, item.anchor_ms - 4_000))
+            end = min(duration_ms, min(item.end_ms, item.anchor_ms + 3_000))
+        else:
+            start = max(0, max(item.start_ms, item.anchor_ms - 6_000))
+            end = min(duration_ms, min(item.end_ms, item.anchor_ms + 1_000))
     else:
         start = max(0, item.start_ms - padding_ms)
         end = min(duration_ms, item.end_ms + padding_ms)
     return (start, end) if start < end else None
+
+# 그라운드 열점 후보 목록을 기존 후보와 병합
+def hotspotCandidates(
+    candidates: tuple[Candidate, ...],
+    hotspots: Sequence[PitchHotspot],
+    duration_ms: int,
+    *,
+    max_hotspots: int = MAX_HOTSPOT_CANDIDATES,
+    max_fall_clips: int = MAX_FALL_CLIP_CANDIDATES,
+) -> tuple[Candidate, ...]:
+    if not hotspots or duration_ms <= 0:
+        return candidates
+    result = list(candidates)
+    next_index = max((item.index for item in result), default=0) + 1
+    fall_clips = 0
+    for spot in list(hotspots)[:max_hotspots]:
+        start = max(0, min(duration_ms, spot.start_ms))
+        end = max(start, min(duration_ms, spot.end_ms))
+        if end <= start:
+            continue
+        anchor = max(start, min(end, spot.peak_ms))
+        confidence = round(min(0.99, max(0.30, spot.score / 16.0)), 4)
+        extra_reasons = list(spot.reasons)
+        # 강한 그라운드 낙상 충돌 열점은 정밀 관측 결과와 별개로 클립 근거 보장
+        if (
+            "PITCH_HOTSPOT_FALL" in extra_reasons
+            and spot.score >= MIN_FALL_CLIP_SCORE
+            and fall_clips < max_fall_clips
+        ):
+            extra_reasons.append(EVIDENCE_REASON)
+            fall_clips += 1
+        overlap = next(
+            (
+                index
+                for index, item in enumerate(result)
+                if item.broadcast_cue is None
+                and item.scene_event is None
+                and item.end_ms >= start
+                and item.start_ms <= end
+                and max(item.end_ms, end) - min(item.start_ms, start) <= MAX_HOTSPOT_MERGE_MS
+            ),
+            None,
+        )
+        if overlap is not None:
+            existing = result[overlap]
+            merged_start = min(existing.start_ms, start)
+            merged_end = max(existing.end_ms, end)
+            merged_shots = tuple(dict.fromkeys((*existing.shot_indices, spot.shot_index)))
+            result[overlap] = replace(
+                existing,
+                start_ms=merged_start,
+                end_ms=merged_end,
+                anchor_ms=max(merged_start, min(merged_end, anchor)),
+                confidence=max(existing.confidence, confidence),
+                reasons=tuple(dict.fromkeys((*existing.reasons, *extra_reasons))),
+                shot_indices=merged_shots,
+            )
+        else:
+            result.append(
+                Candidate(
+                    next_index,
+                    "OTHER",
+                    start,
+                    end,
+                    anchor,
+                    confidence,
+                    "MEDIUM",
+                    tuple(dict.fromkeys(extra_reasons)),
+                    (spot.shot_index,),
+                )
+            )
+            next_index += 1
+    return tuple(result)
+
+# 시각 후보나 시각 관측과 중첩되는 음향 휘슬 구간만 클립 필수 후보로 보장
+def whistleCandidates(
+    candidates: tuple[Candidate, ...],
+    audio_cues: Sequence[Mapping[str, Any]] | None,
+    duration_ms: int,
+    shots: tuple[Shot, ...],
+    *,
+    raw_interactions: Sequence[Mapping[str, Any]] | None = None,
+    max_whistles: int = MAX_WHISTLE_CANDIDATES,
+) -> tuple[Candidate, ...]:
+    if not audio_cues or duration_ms <= 0:
+        return candidates
+    raw_spans: list[tuple[int, int]] = []
+    for cue in audio_cues:
+        if not isinstance(cue, Mapping) or not whistleCue(cue):
+            continue
+        start_val = cue.get("startMs")
+        end_val = cue.get("endMs")
+        if type(start_val) is not int or type(end_val) is not int or end_val < start_val:
+            continue
+        raw_spans.append((max(0, start_val), min(duration_ms, end_val)))
+    if not raw_spans:
+        return candidates
+    raw_spans.sort()
+    clusters: list[tuple[int, int]] = [raw_spans[0]]
+    for start_val, end_val in raw_spans[1:]:
+        prev_start, prev_end = clusters[-1]
+        if start_val <= prev_end + WHISTLE_CLUSTER_GAP_MS:
+            clusters[-1] = (prev_start, max(prev_end, end_val))
+        else:
+            clusters.append((start_val, end_val))
+    visual_spans: list[tuple[int, int]] = []
+    for item in raw_interactions or ():
+        if not isinstance(item, Mapping):
+            continue
+        s_val = item.get("startMs")
+        e_val = item.get("endMs")
+        if type(s_val) is int and type(e_val) is int and 0 <= s_val <= e_val <= duration_ms:
+            visual_spans.append((s_val, e_val))
+    result = list(candidates)
+    next_index = max((item.index for item in result), default=0) + 1
+    for cue_start, cue_end in clusters[:max_whistles]:
+        win_start = max(0, cue_start - WHISTLE_CAND_LEAD_MS)
+        win_end = min(duration_ms, cue_end + WHISTLE_CAND_TRAIL_MS)
+        if win_end <= win_start:
+            continue
+        overlap = next(
+            (
+                index
+                for index, item in enumerate(result)
+                if item.broadcast_cue is None
+                and item.scene_event is None
+                and item.end_ms >= win_start
+                and item.start_ms <= win_end
+                and max(item.end_ms, win_end) - min(item.start_ms, win_start) <= MAX_WINDOW_MS
+            ),
+            None,
+        )
+        if overlap is not None:
+            existing = result[overlap]
+            merged_start = min(existing.start_ms, win_start)
+            merged_end = max(existing.end_ms, win_end)
+            result[overlap] = replace(
+                existing,
+                start_ms=merged_start,
+                end_ms=merged_end,
+                reasons=tuple(dict.fromkeys((*existing.reasons, WHISTLE_REASON, EVIDENCE_REASON))),
+            )
+        elif any(v_end >= win_start and v_start <= win_end for v_start, v_end in visual_spans):
+            # 음향 단독 후보 생성을 금지하고 시각 관측이 실제로 중첩된 휘슬 구간만 승격
+            shot_ids = tuple(
+                item.index
+                for item in shots
+                if item.end_ms >= win_start and item.start_ms <= win_end
+            )
+            result.append(
+                Candidate(
+                    next_index,
+                    "OTHER",
+                    win_start,
+                    win_end,
+                    cue_start,
+                    0.85,
+                    "MEDIUM",
+                    (WHISTLE_REASON, EVIDENCE_REASON),
+                    shot_ids,
+                )
+            )
+            next_index += 1
+    return tuple(result)
 
 # 인접하거나 겹치는 구간 목록을 오름차순으로 병합
 def mergedSpans(
@@ -233,7 +451,16 @@ def candidateWindows(
         span = candidateSpan(item, duration_ms, padding_ms)
         if span is None:
             continue
-        tier = 1 if item.scene_event is not None else 2 if item.broadcast_cue is not None else 3
+        if "PITCH_HOTSPOT_FALL" in item.reasons or "PITCH_HOTSPOT_BALL_DUEL" in item.reasons:
+            tier = 1
+        elif (
+            "PITCH_HOTSPOT" in item.reasons
+            or item.scene_event is not None
+            or item.broadcast_cue is not None
+        ):
+            tier = 2
+        else:
+            tier = 3
         prioritized.append(((tier, -item.confidence, item.start_ms, item.index), span))
     prioritized.sort(key=lambda entry: entry[0])
     # 예산 내에서 우선 후보 구간을 선택하며 병합
@@ -251,6 +478,53 @@ def candidateWindows(
     # 정렬과 병합이 끝난 불변 구간 목록 반환
     return mergedSpans(selected, merge_gap_ms)
 
+# 환경 설정 장치에서 승인 검출 모델 단일 인스턴스 조회와 캐시 보관
+def cachedDetector(
+    device: str,
+    *,
+    check_cancelled: Callable[[], None] | None = None,
+) -> Any:
+    try:
+        from replay_perception.assets import directory as detectorDirectory
+        from replay_perception.detector import RtdetrDetector
+    except ImportError as error:
+        raise RuntimeError("WORKER_MODEL_RUNTIME_UNAVAILABLE") from error
+    detector_path = Path(detectorDirectory()).expanduser().resolve(strict=False)
+    key = (device, str(detector_path), RtdetrDetector)
+    with _MODEL_CACHE_LOCK:
+        cached = _DETECTOR_CACHE.get(key)
+    if cached is not None:
+        return cached
+    if check_cancelled is not None:
+        check_cancelled()
+    loaded = RtdetrDetector(detector_path, device=device)
+    with _MODEL_CACHE_LOCK:
+        return _DETECTOR_CACHE.setdefault(key, loaded)
+
+# 승인 검출 모델 단독 재사용으로 넓은 경기장 샷 열점 탐색 실행
+def localHotspots(
+    source: Path,
+    metadata: VideoMetadata,
+    shots: tuple[Shot, ...],
+    *,
+    audio_cues: Sequence[Mapping[str, Any]] | None = None,
+    check_cancelled: Callable[[], None] | None = None,
+    progress: Callable[[int, int], None] | None = None,
+) -> tuple[PitchHotspot, ...]:
+    device = os.environ.get("WORKER_PERCEPTION_DEVICE", "cpu")
+    if device not in ("cpu", "mps"):
+        raise ValueError("WORKER_PERCEPTION_DEVICE_INVALID")
+    detector = cachedDetector(device, check_cancelled=check_cancelled)
+    return pitchHotspots(
+        source,
+        metadata,
+        shots,
+        detector,
+        audio_cues=audio_cues,
+        check_cancelled=check_cancelled,
+        progress=progress,
+    )
+
 # 승인된 로컬 모델의 비공개 시각·음향 관측 생성
 def localScan(
     source: Path,
@@ -262,6 +536,7 @@ def localScan(
     check_cancelled=None,
     audio_input=None,
     burst: bool = False,
+    track_observer=None,
 ) -> dict[str, Any]:
     # 영상 검증과 일반 단위 테스트에서 모델 불러오기 분리
     try:
@@ -275,15 +550,22 @@ def localScan(
     except ImportError as error:
         # 모델 실행 불가 상태를 관측 없음과 구별해 알림
         raise RuntimeError("WORKER_MODEL_RUNTIME_UNAVAILABLE") from error
+    # 피치 보정 모듈은 선택 확장이므로 대역 시험과 호환되도록 분리 조회
+    try:
+        from replay_perception.pitch import PitchCalibrator
+    except ImportError:
+        PitchCalibrator = None
     # 환경에서 실행 장치를 읽고 기본 중앙처리장치 사용
     device = os.environ.get("WORKER_PERCEPTION_DEVICE", "cpu")
     # 승인된 로컬 실행 장치인지 확인
     if device not in ("cpu", "mps"):
         # 지원하지 않는 실행 장치 거부
         raise ValueError("WORKER_PERCEPTION_DEVICE_INVALID")
-    # 환경과 집중 표본 여부에 따른 표본 간격과 카메라 관측 활성화 설정 확인
+    # 환경과 집중 표본 여부에 따른 표본 간격과 카메라·피치 관측 활성화 설정 확인
     interval_ms = burstInterval(windows, burst=burst)
     camera_active = cameraEnabled()
+    role_coreml = roleCoremlEnabled(device)
+    pitch_active = pitchCalibEnabled()
 
     # 작업 취소 여부 확인
     def checkpoint():
@@ -291,39 +573,72 @@ def localScan(
         if check_cancelled is not None:
             # 작업 취소 요청이 있으면 다음 처리 진행 중단
             check_cancelled()
-    # 세 승인 모델의 고정 캐시 경로 확인
+    # 승인 모델의 고정 캐시 경로 확인
     detector_path = Path(detectorDirectory()).expanduser().resolve(strict=False)
     role_path = Path(observerDirectory("role")).expanduser().resolve(strict=False)
     pose_path = Path(observerDirectory("pose")).expanduser().resolve(strict=False)
+    pitch_path = (
+        Path(observerDirectory("pitch")).expanduser().resolve(strict=False)
+        if pitch_active and PitchCalibrator is not None
+        else None
+    )
+    pitch_ready = (
+        pitch_path is not None
+        and (pitch_path / "SV_kp").is_file()
+        and (pitch_path / "SV_lines").is_file()
+    )
     # 장치와 경로 및 구현 클래스 기준의 캐시 키 생성
     cache_key = (
         device,
+        role_coreml,
+        pitch_ready,
         str(detector_path),
         str(role_path),
         str(pose_path),
+        str(pitch_path) if pitch_ready else "",
         RtdetrDetector,
         YoloRoleDetector,
         VitPoseEstimator,
+        PitchCalibrator if pitch_ready else None,
     )
     # 프로세스에 적재된 동일 모델 묶음 존재 여부 확인
     with _MODEL_CACHE_LOCK:
         models = _MODEL_CACHE.get(cache_key)
-    # 캐시에 없는 경우에만 승인된 세 모델 적재 및 보관
+    # 캐시에 없는 경우에만 승인 모델 적재 및 보관
     if models is None:
         # 비용이 큰 다음 모델 적재 전에 취소 여부 확인
         checkpoint()
-        # 검출 전용 검증 경로에서 사람·공 검출 모델 생성
-        detector = RtdetrDetector(detector_path, device=device)
+        # 검출 전용 검증 경로에서 캐시된 사람·공 검출 모델 재사용
+        det_key = (device, str(detector_path), RtdetrDetector)
+        with _MODEL_CACHE_LOCK:
+            detector = _DETECTOR_CACHE.get(det_key)
+        if detector is None:
+            detector = RtdetrDetector(detector_path, device=device)
+            with _MODEL_CACHE_LOCK:
+                detector = _DETECTOR_CACHE.setdefault(det_key, detector)
         # 비용이 큰 다음 모델 적재 전에 취소 여부 확인
         checkpoint()
         # 역할 전용 검증 경로에서 선수·심판 역할 관측 모델 생성
-        role = YoloRoleDetector(role_path, device=device)
+        role = (
+            YoloRoleDetector(role_path, device=device, coreml=True)
+            if role_coreml
+            else YoloRoleDetector(role_path, device=device)
+        )
         # 비용이 큰 다음 모델 적재 전에 취소 여부 확인
         checkpoint()
         # 자세 전용 검증 경로에서 관절 관측 모델 생성
         pose = VitPoseEstimator(pose_path, device=device)
+        # 로컬 피치 가중치가 준비된 경우에만 선택 피치 보정 모델 적재
+        pitch_model = None
+        if pitch_ready and pitch_path is not None and PitchCalibrator is not None:
+            checkpoint()
+            pitch_model = PitchCalibrator(pitch_path, device=device)
         # 적재한 승인 모델 묶음 생성
-        loaded = ObserverModels(detector, role, pose)
+        loaded = (
+            ObserverModels(detector, role, pose, pitch=pitch_model)
+            if pitch_model is not None
+            else ObserverModels(detector, role, pose)
+        )
         # 다음 작업에서 재사용하도록 캐시에 보존
         with _MODEL_CACHE_LOCK:
             models = _MODEL_CACHE.setdefault(cache_key, loaded)
@@ -331,19 +646,19 @@ def localScan(
     checkpoint()
     # 카메라 보정 관측 활성화 시 표본 단위 화면 정합 어댑터 생성
     frame_observer = CameraAdapter().update if camera_active else None
+    obs_kwargs: dict[str, Any] = {
+        "duration_ms": duration_ms,
+        "windows": windows,
+        "progress": progress,
+        "check_cancelled": check_cancelled,
+        "audio_input": audio_input,
+        "sample_interval_ms": interval_ms,
+        "frame_observer": frame_observer,
+    }
+    if track_observer is not None:
+        obs_kwargs["track_observer"] = track_observer
     # 승인된 세 모델로 원본 시간축의 비공개 관측 실행 결과 반환
-    return observations(
-        source,
-        output,
-        models,
-        duration_ms=duration_ms,
-        windows=windows,
-        progress=progress,
-        check_cancelled=check_cancelled,
-        audio_input=audio_input,
-        sample_interval_ms=interval_ms,
-        frame_observer=frame_observer,
-    )
+    return observations(source, output, models, **obs_kwargs)
 
 # 관측 요약의 후보와 비공개 증거 참조 변환
 def adaptation(
@@ -644,6 +959,7 @@ class PerceptionAdapter:
         audio_provider: Callable[[Path, VideoMetadata], dict[str, Any]] | None = None,
         trace_provider: Callable[[], tuple[tuple[tuple[int, bool, bool, int | None], ...], bool, str] | None] | None = None,
         preserve_existing_tracking: bool = False,
+        hotspot_scan: Callable[..., tuple[PitchHotspot, ...]] | None = None,
     ) -> None:
         # 외부 작업 진행 알림 함수 보존
         self.progress = progress
@@ -663,6 +979,8 @@ class PerceptionAdapter:
         self.trace_provider = trace_provider
         # 2단계 보강에서 1단계 추적 요약을 유지할지 여부 보존
         self.preserve_existing_tracking = preserve_existing_tracking
+        # 주입된 그라운드 열점 탐색기 보존
+        self.hotspot_scan = hotspot_scan
         # 음향 결합 여부에 맞는 파이프라인 판본 선택
         self.pipeline_version = (
             AV_OBSERVER_PIPELINE_VERSION if audio_enabled else LOCAL_OBSERVER_PIPELINE_VERSION
@@ -729,8 +1047,26 @@ class PerceptionAdapter:
                 )
             )
             audio_cues = audioInputCues(kwargs["audio_input"])
-        # 후보 구간 한정 모드이면 예산 안에서 병합된 후보 구간 계산
+        # 2단계 보강에서 변경되지 않은 1단계 후보의 추적 요약 보존용 원래 구간 기록
+        original_spans = {item.index: (item.start_ms, item.end_ms) for item in candidates}
+        # 후보 구간 한정 모드이면 그라운드 열점 탐색 뒤 예산 안에서 병합된 후보 구간 계산
         if active_scope == "candidates":
+            scanner = (
+                self.hotspot_scan
+                if self.hotspot_scan is not None
+                else (localHotspots if self.observationRun is localScan else None)
+            )
+            if scanner is not None and shots:
+                if self.progress is not None:
+                    self.progress("EXTRACTING_FACTS", 29, "pitch-hotspot-scan")
+                hotspots = scanner(
+                    Path(source),
+                    metadata,
+                    shots,
+                    audio_cues=audio_cues,
+                    check_cancelled=self.check_cancelled,
+                )
+                candidates = hotspotCandidates(candidates, hotspots, metadata.duration_ms)
             windows = candidateWindows(
                 candidates,
                 metadata.duration_ms,
@@ -740,8 +1076,13 @@ class PerceptionAdapter:
             # 유효한 후보 구간이 있을 때만 한정 구간 전달
             if windows is not None:
                 kwargs["windows"] = windows
+        # 기본 로컬 관측 경로에서만 2단계 추적 조각 팀 색상 수집기 연결
+        team_tracker = TeamTracker() if self.observationRun is localScan else None
+        if team_tracker is not None:
+            kwargs["track_observer"] = team_tracker.observe
         # 관측 전용 하위 경로에 원시 모델·음향 관측 실행
         raw = self.observationRun(Path(source), Path(root) / "perception", **kwargs)
+        track_teams = team_tracker.tags() if team_tracker is not None else None
         # 음향 결합 실행이 활성화된 경우에만 음향 계약 처리
         if self.audio_enabled:
             # 음향 활성화 요청에 맞는 결과 판본과 음향 자료 확인
@@ -758,10 +1099,22 @@ class PerceptionAdapter:
         if self.check_cancelled is not None:
             # 취소된 작업의 후속 결과 처리 중단
             self.check_cancelled()
-        # 2단계 보강에서 변경되지 않은 1단계 후보의 추적 요약 보존용 원래 구간 기록
-        original_spans = {item.index: (item.start_ms, item.end_ms) for item in candidates}
-        # 관측 요약을 후보로 연결
+        # 관측 요약을 후보로 연결하고 시각 관측·후보와 중첩되는 휘슬 구간의 클립 생성 보장
         adapted = adaptation(raw, Path(root), metadata, candidates, shots)
+        if audio_cues:
+            visual_obs = [
+                *(raw.get("interactions") or ()),
+                *(raw.get("observations") or ()),
+                *(raw.get("links") or ()),
+            ]
+            whistle_merged = whistleCandidates(
+                adapted.candidates,
+                audio_cues,
+                metadata.duration_ms,
+                shots,
+                raw_interactions=visual_obs,
+            )
+            adapted = PerceptionOutput(whistle_merged, adapted.perception)
         if self.preserve_existing_tracking:
             # 구간이 유지된 1단계 후보는 기존 추적을 유지하고 확장·신규 후보만 추적 비움
             changed = False
@@ -776,16 +1129,19 @@ class PerceptionAdapter:
             if changed and "TRACKING_TRACE_UNAVAILABLE" not in perception_result["summary"]["reasons"]:
                 perception_result = deepcopy(perception_result)
                 perception_result["summary"]["reasons"].append("TRACKING_TRACE_UNAVAILABLE")
-            result = PerceptionOutput(tuple(preserved), perception_result)
+            result = PerceptionOutput(tuple(preserved), perception_result, track_teams=track_teams)
         else:
             # 단일 스캔 메모리 추적 표본이 있으면 디스크 재파싱 없이 재집계
             memory_trace = self.trace_provider() if self.trace_provider is not None else None
             # 확장 구간의 추적 재집계
-            result = trackingSync(
+            synced = trackingSync(
                 Path(root),
                 adapted,
                 self.check_cancelled,
                 memory_trace=memory_trace,
+            )
+            result = PerceptionOutput(
+                synced.candidates, synced.perception, track_teams=track_teams
             )
         # 결과 변환 전후에도 작업 취소 요청 확인
         if self.check_cancelled is not None:

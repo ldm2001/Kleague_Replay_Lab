@@ -6,6 +6,8 @@ import { incidentDigest } from "@replay/rule-engine";
 import type { IncidentMatch, PrivateIncidentBatch, PrivateIncidentRow } from "@replay/shared-types";
 import { agentCalibration } from "../agent/calibration";
 import { annotatedObservations } from "../agent/detect";
+import { annotatedPushingObservations, pushingCalibration } from "../agent/pushing";
+import { annotatedTackleObservations, tackleCalibration } from "../agent/tackle";
 import { incidentRecord } from "./record";
 import { incidentReasons } from "./admission";
 
@@ -28,10 +30,16 @@ export async function incidentBatch(
 ): Promise<PrivateIncidentBatch> {
     const verified = new Set<number>();
     const rows: PrivateIncidentRow[] = [];
-    // 다중 표본 후보 궤적이 있을 때만 자동 잡기 가설 보강 적용
+    // 다중 표본 후보 궤적이 있을 때 잡기·밀기·태클 가설 보강 순차 적용
     const observations =
         archive.observations.length > 1
-            ? annotatedObservations(archive.observations, agentCalibration)
+            ? annotatedTackleObservations(
+                  annotatedPushingObservations(
+                      annotatedObservations(archive.observations, agentCalibration),
+                      pushingCalibration
+                  ),
+                  tackleCalibration
+              )
             : archive.observations;
     for (const observation of observations) {
         for (const reference of observation.evidence) {

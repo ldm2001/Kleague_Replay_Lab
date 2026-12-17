@@ -7,12 +7,13 @@ import os
 from pathlib import Path
 from typing import Any, Callable
 from ..application.ports import PipelinePorts
-from ..domain.models import Candidate, VideoMetadata
+from ..domain.models import Candidate, Shot, VideoMetadata
 from .candidates import candidates
 from .evidence import evidence
 from .inspection import ScanResult, visualScan
 from .interactions import enrichment
 from .perception import PerceptionAdapter
+from .pitch import shotAngles
 from .probe import videoMeta
 from .shots import shots
 from .signals import Signal, sampler
@@ -36,6 +37,7 @@ class ScanSession:
         self.start_audio = start_audio
         self._scan_cache: dict[tuple[str, VideoMetadata, float], ScanResult] = {}
         self._latest_scan: ScanResult | None = None
+        self._latest_shots: tuple[Shot, ...] = ()
         self._source_sha256: dict[Path, str] = {}
         self._audio_pool: ThreadPoolExecutor | None = None
         self._audio_future: Future[dict[str, Any]] | None = None
@@ -111,6 +113,14 @@ class ScanSession:
     ) -> tuple[Signal, ...]:
         return self.scan(source, metadata, sample_fps).signals
 
+    # 단일 시각 스캔의 잔디 비율로 샷별 경기장 촬영 각도 분류
+    def shots(self, source: Path | str, metadata: VideoMetadata) -> tuple[Shot, ...]:
+        scanned = self.scan(source, metadata, 2.0)
+        raw = shots(source, metadata, sampler=self.signals)
+        tagged = shotAngles(raw, scanned.turf_samples)
+        self._latest_shots = tagged
+        return tagged
+
     # 선행 단일 스캔의 추적 요약과 코너·득점 단서를 후보 목록에 연결
     def tracking(
         self,
@@ -128,7 +138,9 @@ class ScanSession:
                 json.dumps(scanned.summary, ensure_ascii=False, indent=2, allow_nan=False),
                 encoding="utf-8",
             )
-        merged = observations(candidate_list, metadata, scanned.summary)
+        merged = observations(
+            candidate_list, metadata, scanned.summary, shots=self._latest_shots
+        )
         return pointSummaries(
             scanned.track_points,
             merged,
@@ -193,7 +205,7 @@ def operating(*, progress=None, check_cancelled=None) -> PipelinePorts:
     # 단일 스캔과 병렬 증거 및 승인 모델 관측을 연결한 운영 파이프라인 반환
     return PipelinePorts(
         probe=session.videoMeta,
-        shots=partial(shots, sampler=session.signals),
+        shots=session.shots,
         candidates=partial(candidates, sampler=session.signals),
         evidence=partial(
             evidence,
@@ -224,7 +236,7 @@ def fastCues(*, progress=None, check_cancelled=None) -> PipelinePorts:
     # 빠른 1단계 공개용 시각 단서·추적·증거 포트 반환
     return PipelinePorts(
         probe=session.videoMeta,
-        shots=partial(shots, sampler=session.signals),
+        shots=session.shots,
         candidates=partial(candidates, sampler=session.signals),
         evidence=partial(
             evidence,

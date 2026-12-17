@@ -17,8 +17,14 @@ DEFERRED = {
     ("src/replay_perception/pose.py", "runtimeBundle"),
     # 자세 모델 실행 환경에 속한 처리기 좌표 변환 함수 분리
     ("src/replay_perception/pose.py", "cropTransform"),
+    # 추론 시점에만 필요한 피치 보정 HRNet 모델 실행 환경 분리
+    ("src/replay_perception/hrnet.py", "hrnetModel"),
+    # 추론 시점에만 필요한 피치 보정 텐서 실행 환경 분리
+    ("src/replay_perception/pitch.py", "runtimeBundle"),
     # 환경 변수 고정 뒤에만 읽어야 하는 역할 검출 모델 실행 환경
     ("src/replay_perception/roles.py", "lockedRuntime"),
+    # macOS 선택 CoreML 가속 변환 실행 환경 경계 분리
+    ("src/replay_perception/roles.py", "coremlRuntime"),
     # 가중치 검사 시점에만 필요한 텐서 실행 환경 내부 객체
     ("src/replay_perception/roles.py", "lockedCheckpoint"),
 }

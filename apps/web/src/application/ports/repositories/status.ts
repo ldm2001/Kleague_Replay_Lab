@@ -27,6 +27,70 @@ export type EvidenceView = Readonly<{
     kind: "FRAME" | "CLIP";
 }>;
 
+// 후보 구간에서 집계한 비공개 관측 측정 요약 정의
+export type SceneMetricSnapshot = Readonly<{
+    // 겹치는 근접 관측 표본 수
+    obsCount: number;
+    // 반칙 동작 가설 표본 수
+    hypCount: number;
+    // 관측 시작 최소 시각 밀리초
+    minMs: number | null;
+    // 관측 종료 최대 시각 밀리초
+    maxMs: number | null;
+    // 최소 인물 상자 간격 픽셀
+    minGap: number | null;
+    // 손목과 상대 몸통 최소 거리 픽셀
+    minWrist: number | null;
+    // 팔꿈치 최소 각도
+    minElbow: number | null;
+    // 상체 최대 기울기 각도
+    maxTilt: number | null;
+    // 최대 이동 속도 픽셀 매초
+    maxSpeed: number | null;
+    // 발과 공 최소 거리 픽셀
+    minBallDist: number | null;
+    // 공 이동 방향 최대 꺾임 각도
+    maxBallDeflect: number | null;
+    // 평균 선수 상자 높이 픽셀
+    avgHeight?: number | null;
+    // 카메라 보정 최대 이동 속도 픽셀 매초
+    maxCompSpeed?: number | null;
+    // 선수 키 대비 손목 최소 거리 비율
+    minWristRatio?: number | null;
+    // 가설 구간의 선수 키 대비 손목 밀착 프레임 수
+    hypCloseFrames?: number | null;
+    // 가설 구간의 대상 중앙 활동 속도 비율
+    hypSpeedRatio?: number | null;
+    // 가설 구간 지속 시간 밀리초
+    hypDurationMs?: number | null;
+    // 가설 구간 시작 최소 시각 밀리초
+    hypMinMs?: number | null;
+    // 가설 구간 종료 최대 시각 밀리초
+    hypMaxMs?: number | null;
+    // 가설 구간 상체 최대 기울기 각도
+    hypMaxTilt?: number | null;
+    // 가설 구간의 밀착 팔 뻗음 충족 프레임 수
+    hypPushExtFrames?: number | null;
+    // 가설 구간에 혼재된 행위 방향 수
+    hypDirCount?: number | null;
+    // 피치 보정 신뢰 프레임의 최소 지면 발끝 거리 미터
+    minPitchDistM?: number | null;
+    // 핵심 근접 쌍의 페널티박스 경계 부호 거리 중앙값 미터
+    minBoxMarginM?: number | null;
+    // 동일 프레임 근접 거리와 충격 단서가 동시에 성립한 프레임 수
+    closeContactFrames?: number | null;
+    // 동시 근접 충격 프레임의 최소 지면 발끝 거리 미터
+    contactMinPitchDistM?: number | null;
+    // 근접 거리 동시 프레임의 상체 최대 기울기 각도
+    contactMaxTilt?: number | null;
+    // 동시 근접 충격 프레임 시작 최소 시각 밀리초
+    contactMinMs?: number | null;
+    // 동시 근접 충격 프레임 종료 최대 시각 밀리초
+    contactMaxMs?: number | null;
+    // 동시 근접 충격 프레임의 페널티박스 경계 부호 거리 중앙값 미터
+    contactBoxMarginM?: number | null;
+}>;
+
 // 후보 화면 모델
 export type CandidateView = Readonly<{
     // 완료 조건을 별도로 검사하는 자동 규정 평가 결과
@@ -67,6 +131,14 @@ export type CandidateView = Readonly<{
     cameraSufficiency: "LOW" | "MEDIUM" | "HIGH";
     // 후보 생성 또는 처리 결과의 근거 사유
     reasons: readonly string[];
+    // 비공개 관측과 시간 중첩된 에피소드 핵심 시작 시각
+    episodeFocusMs?: number | null;
+    // 구간 전후에서 감지된 휘슬 음향 단서 시각
+    whistleMs?: number | null;
+    // 구간 전후에서 감지된 휘슬 음향 횟수
+    whistleCount?: number | null;
+    // 후보 구간과 겹치는 비공개 측정 요약
+    sceneMetric?: SceneMetricSnapshot | null;
     // 원본에 연결한 증거 자료 또는 접근 기능
     evidence?: readonly EvidenceView[];
     // 사실과 규정을 대조한 판단 결과
@@ -168,6 +240,8 @@ export type AnalysisView = Readonly<{
     completedScopeCount?: number;
     // 확정 판정 구역과 분리해 제공하는 규정 체크 기준과 검토 장면 및 공식 판례 묶음
     reviewAssist?: ReviewAssistView;
+    // 공개 직전 검토 후보 선별에만 사용하고 응답에서 제거하는 내부 후보 목록
+    reviewPool?: readonly CandidateView[];
     // 파울 확정과 별개로 관리하는 후보 장면 목록
     candidates: readonly CandidateView[];
 }>;
@@ -270,6 +344,16 @@ export type CandidateSnapshot = Readonly<{
     cameraSufficiency: "LOW" | "MEDIUM" | "HIGH";
     // 후보 생성 또는 처리 결과의 근거 사유
     reasons: readonly string[];
+    // 비공개 관측과 시간 중첩된 미검증 에피소드 사유 목록
+    episodeReasons?: readonly string[];
+    // 비공개 관측과 시간 중첩된 에피소드 핵심 시작 시각
+    episodeFocusMs?: number | null;
+    // 구간 전후에서 감지된 휘슬 음향 단서 시각
+    whistleMs?: number | null;
+    // 구간 전후에서 감지된 휘슬 음향 횟수
+    whistleCount?: number | null;
+    // 후보 구간과 겹치는 비공개 측정 요약
+    sceneMetric?: SceneMetricSnapshot | null;
     // 판정 사실과 구분하여 보존하는 원시 관측
     observation: SceneObservation | null;
     // 동일 물체의 연속 이동 관측

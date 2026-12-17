@@ -96,7 +96,7 @@ describe("UploadPanel", () => {
                             analysisId: "44444444-4444-4444-8444-444444444444",
                             mode: "VISUAL_CHANGE_BASELINE",
                             judgmentStatus: "NOT_EVALUATED",
-                            status: "CANDIDATES_READY",
+                            status: "COMPLETED",
                             stage: "SUCCEEDED",
                             progressPercent: 100,
                             failureCode: null,
@@ -154,9 +154,9 @@ describe("UploadPanel", () => {
         // 화면의 분석 시작 요소에 사용자 클릭 이벤트 전달
         fireEvent.click(screen.getByRole("button", { name: "분석 시작" }));
 
-        // 조건대기 결과 처리 수행
+        // 최종 분석 완료 문구 표시 확인
         await waitFor(() =>
-            expect(screen.getAllByText("기초 장면 탐색 완료").length).toBeGreaterThan(0)
+            expect(screen.getAllByText("분석 완료").length).toBeGreaterThan(0)
         );
         // 조건대기 결과 처리 수행
         await waitFor(() =>
@@ -213,7 +213,7 @@ describe("UploadPanel", () => {
                         videoAssetId: "33333333-3333-4333-8333-333333333333",
                         videoStatus: "VALID",
                         validationErrorCode: null,
-                        analysis: { status: "CANDIDATES_READY", progressPercent: 100 }
+                        analysis: { status: "COMPLETED", progressPercent: 100 }
                     }),
                     { status: 200 }
                 )
@@ -228,9 +228,9 @@ describe("UploadPanel", () => {
         // 분석 시작 클릭
         fireEvent.click(screen.getByRole("button", { name: "분석 시작" }));
 
-        // 재시도 뒤 후보 준비 단계 표시 확인
+        // 재시도 뒤 최종 완료 단계 표시 확인
         await waitFor(() =>
-            expect(screen.getAllByText("기초 장면 탐색 완료").length).toBeGreaterThan(0)
+            expect(screen.getAllByText("분석 완료").length).toBeGreaterThan(0)
         );
         // 요청 주소 목록 수집
         const urls = vi.mocked(fetch).mock.calls.map((call) => String(call[0]));
@@ -424,11 +424,98 @@ describe("UploadPanel", () => {
         fireEvent.change(screen.getByLabelText("영상 파일"), { target: { files: [file] } });
         fireEvent.click(screen.getByRole("button", { name: "분석 시작" }));
 
-        // 단계 문구와 진행률 백분율 표시 확인
+        // 단계 문구와 통합 진행률 백분율 표시 확인
         await waitFor(() =>
-            expect(screen.getByText("후보 장면 정밀 분석 중 · 64%")).toBeInTheDocument()
+            expect(screen.getByText("1단계 장면 탐색 중 · 32%")).toBeInTheDocument()
         );
         // 진행 막대의 현재 값 반영 확인
-        expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "64");
+        expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "32");
+    });
+
+    // 2단계 정밀 분석 진행 중 추적 유지와 최종 완료 전환 확인
+    it("continues polling through CANDIDATES_READY until COMPLETED", async () => {
+        // 영상 전송 대역 연결
+        vi.stubGlobal("XMLHttpRequest", UploadRequest);
+        // 의도 생성과 완료 등록 뒤 정밀 분석 진행과 완료 응답 순서 구성
+        vi.spyOn(globalThis, "fetch")
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({
+                        kind: "CREATED",
+                        uploadIntentId: "22222222-2222-4222-8222-222222222222",
+                        uploadUrl: "http://minio.test/upload-token"
+                    }),
+                    { status: 201 }
+                )
+            )
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({
+                        kind: "COMPLETED",
+                        videoAssetId: "33333333-3333-4333-8333-333333333333"
+                    }),
+                    { status: 202 }
+                )
+            )
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({
+                        videoAssetId: "33333333-3333-4333-8333-333333333333",
+                        videoStatus: "VALID",
+                        validationErrorCode: null,
+                        analysis: {
+                            analysisId: "44444444-4444-4444-8444-444444444444",
+                            mode: "VISUAL_CHANGE_BASELINE",
+                            judgmentStatus: "NOT_EVALUATED",
+                            status: "CANDIDATES_READY",
+                            stage: "EXTRACTING_FACTS",
+                            progressPercent: 40,
+                            failureCode: null,
+                            limitations: [],
+                            candidates: []
+                        }
+                    }),
+                    { status: 200 }
+                )
+            )
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({
+                        videoAssetId: "33333333-3333-4333-8333-333333333333",
+                        videoStatus: "VALID",
+                        validationErrorCode: null,
+                        analysis: {
+                            analysisId: "44444444-4444-4444-8444-444444444444",
+                            mode: "VISUAL_CHANGE_BASELINE",
+                            judgmentStatus: "NOT_EVALUATED",
+                            status: "COMPLETED",
+                            stage: "SUCCEEDED",
+                            progressPercent: 100,
+                            failureCode: null,
+                            limitations: [],
+                            candidates: []
+                        }
+                    }),
+                    { status: 200 }
+                )
+            );
+
+        // 업로드 화면 렌더링
+        render(<UploadPanel />);
+        const file = new File([new Uint8Array(128)], "highlight.mp4", { type: "video/mp4" });
+        fireEvent.change(screen.getByLabelText("영상 파일"), { target: { files: [file] } });
+        fireEvent.click(screen.getByRole("button", { name: "분석 시작" }));
+
+        // 2단계 정밀 분석 문구와 통합 진행률 표시 확인
+        await waitFor(() =>
+            expect(screen.getByText("정밀 관절·피치·반칙 분석 중 · 67%")).toBeInTheDocument()
+        );
+        expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "67");
+
+        // 최종 완료 응답 뒤 백 퍼센트 완료 표시 확인
+        await waitFor(() => expect(screen.getByText("분석 완료")).toBeInTheDocument(), {
+            timeout: 2500
+        });
+        expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "100");
     });
 });

@@ -562,75 +562,68 @@ describe("SceneView", () => {
         };
         const { container } = render(<SceneView analysis={base} assist={reviewAssist} />);
 
-        // 기본 탭은 확정 분석 장면으로 유지되어 기존 동작 보존 확인
-        const completedTab = screen.getByRole("tab", { name: "확정 분석 장면 (2)" });
-        const reviewTab = screen.getByRole("tab", { name: "경합·문제 후보 (3 · 미확정)" });
-        expect(completedTab).toHaveAttribute("aria-selected", "true");
-        expect(reviewTab).toHaveAttribute("aria-selected", "false");
-        expect(screen.getByText("01 / 02")).toBeInTheDocument();
-
-        // 경합 문제 후보 탭 전환 시 메인 재생기와 하단 목록이 미확정 후보로 교체됨 확인
-        fireEvent.click(reviewTab);
-        expect(reviewTab).toHaveAttribute("aria-selected", "true");
-        expect(screen.getByText("01 / 03")).toBeInTheDocument();
+        // 사건 우선 초기 선택으로 문제 장면 타임라인의 첫 반칙 경합 후보가 바로 선택됨 확인
+        const timeline = screen.getByRole("complementary", { name: "경기 장면 타임라인" });
+        const filters = screen.getByRole("group", { name: "장면 분류 필터" });
+        expect(within(filters).getByRole("button", { name: /문제 장면.*5/ })).toHaveAttribute(
+            "aria-pressed",
+            "true"
+        );
+        expect(within(filters).getByRole("button", { name: /반칙·경합.*3/ })).toBeInTheDocument();
+        expect(within(filters).getByRole("button", { name: /휘슬·중단.*2/ })).toBeInTheDocument();
+        expect(screen.getByText("03 / 05")).toBeInTheDocument();
         expect(container.querySelector("video")).toHaveAttribute(
             "src",
             `/api/analyses/${base.analysisId}/evidence/rev-clip-1`
         );
-        expect(container.querySelector(".scene-caption")).toHaveTextContent("근접 경합 후보 01");
+        expect(container.querySelector(".scene-caption")).toHaveTextContent("근접 경합 후보 03");
 
-        // 우측 미확정 검토 후보 카드의 배지와 경계 문구 및 반칙 주장 부재 확인
+        // 우측 미확정 검토 후보 카드의 배지와 3단 문제-규정-결론 설명 및 반칙 주장 부재 확인
         const reviewCard = screen.getByRole("region", { name: "미확정 검토 후보" });
-        expect(reviewCard).toHaveTextContent("근접 경합 · 미확정");
-        expect(reviewCard).toHaveTextContent(reviewScenes[0]!.summary);
+        expect(reviewCard).toHaveTextContent("근접 경합 · 자동 확정 아님");
+        expect(reviewCard).toHaveTextContent("왜 이 장면이 문제인가요");
+        expect(reviewCard).toHaveTextContent("IFAB 규정에 이런 내용이 있습니다");
+        expect(reviewCard).toHaveTextContent("그래서 이 장면은 이렇게 판단합니다");
         expect(reviewCard).toHaveTextContent(
             "자동으로 포착된 검토 후보이며 반칙 확정이나 VAR 개입 판정이 아닙니다"
         );
         expect(reviewCard).not.toHaveTextContent(/파울 가능성 있음|잡기 반칙 성립|밀기 반칙 성립/);
+        // 별도 쉬운 규정 기준 탭으로 설명을 쪼개지 않고 카드 안에 통합 표시됨 확인
+        expect(screen.queryByRole("tab", { name: "쉬운 규정 기준" })).not.toBeInTheDocument();
 
-        // 하단 검토 후보 목록의 미확정 후보 배지 표시 확인
-        const reviewRail = screen.getByRole("complementary", { name: "미확정 검토 후보 목록" });
-        expect(within(reviewRail).getAllByText("미확정 후보")).toHaveLength(3);
+        // 좌측 통합 타임라인의 검토 후보 표기 확인
+        expect(within(timeline).getAllByText("검토 후보")).toHaveLength(3);
 
-        // 버튼 이동과 키보드 이동으로 검토 후보 클립과 프레임 대체 표시 전환 확인
+        // 버튼 이동과 키보드 이동으로 시간순 다음 검토 후보 클립과 프레임 대체 표시 전환 확인
         fireEvent.click(screen.getByRole("button", { name: "다음 장면" }));
-        expect(screen.getByText("02 / 03")).toBeInTheDocument();
+        expect(screen.getByText("04 / 05")).toBeInTheDocument();
         expect(container.querySelector("video")).toHaveAttribute(
             "src",
             `/api/analyses/${base.analysisId}/evidence/rev-clip-2`
         );
         expect(screen.getByRole("region", { name: "미확정 검토 후보" })).toHaveTextContent(
-            "코너킥 관찰 · 미확정"
+            "코너킥 관찰 · 자동 확정 아님"
+        );
+        expect(screen.getByRole("region", { name: "미확정 검토 후보" })).toHaveTextContent(
+            "오프사이드 아님 · 정상 진행"
         );
 
         fireEvent.keyDown(screen.getByLabelText("장면 캐러셀"), { key: "ArrowRight" });
-        expect(screen.getByText("03 / 03")).toBeInTheDocument();
+        expect(screen.getByText("05 / 05")).toBeInTheDocument();
         expect(
-            screen.getByRole("img", { name: "휘슬 중단 후보 03 핵심 프레임" })
+            screen.getByRole("img", { name: "휘슬 중단 후보 05 핵심 프레임" })
         ).toBeInTheDocument();
         expect(screen.getByRole("region", { name: "미확정 검토 후보" })).toHaveTextContent(
-            "휘슬 중단 · 미확정"
+            "휘슬 포착 구간 · 자동 확정 아님"
         );
         expect(screen.getByRole("button", { name: "다음 장면" })).toBeDisabled();
 
         fireEvent.keyDown(screen.getByLabelText("장면 캐러셀"), { key: "ArrowLeft" });
-        expect(screen.getByText("02 / 03")).toBeInTheDocument();
+        expect(screen.getByText("04 / 05")).toBeInTheDocument();
 
-        // 추천 규정 바로가기 버튼 클릭 시 우측 패널이 쉬운 규정 기준 해당 주제로 바로 전환됨 확인
-        fireEvent.click(screen.getByRole("button", { name: "코너킥 기준 보기 →" }));
-        expect(screen.getByRole("tab", { name: "쉬운 규정 기준" })).toHaveAttribute(
-            "aria-selected",
-            "true"
-        );
-        expect(screen.getByRole("button", { name: "코너킥" })).toHaveAttribute(
-            "aria-pressed",
-            "true"
-        );
-
-        // 확정 분석 장면 탭 복귀 시 기존 후보 재생과 설명 패널 복원 확인
-        fireEvent.click(completedTab);
-        expect(completedTab).toHaveAttribute("aria-selected", "true");
-        expect(screen.getByText("01 / 02")).toBeInTheDocument();
+        // 첫 공개 후보 선택 시 기존 후보 재생과 설명 패널 복원 확인
+        fireEvent.click(within(timeline).getByRole("button", { name: /후보 장면 01/ }));
+        expect(screen.getByText("01 / 05")).toBeInTheDocument();
         expect(screen.queryByRole("region", { name: "미확정 검토 후보" })).not.toBeInTheDocument();
     });
 
@@ -696,35 +689,626 @@ describe("SceneView", () => {
         };
         render(<SceneView analysis={base} assist={reviewAssist} />);
 
-        // 검토 후보 탭 전환 확인
-        fireEvent.click(screen.getByRole("tab", { name: "경합·문제 후보 (4 · 미확정)" }));
-        const expectedBadges = [
-            "잡기 검토 후보",
-            "밀기 검토 후보",
-            "태클 검토 후보",
-            "핸드볼 검토 후보"
+        // 사건 우선 규칙으로 첫 반칙 후보인 잡기 경합이 초기 선택됨 확인
+        const expectedCards = [
+            {
+                badge: "잡기 검토 후보 · 자동 확정 아님",
+                rule: "IFAB 제12조(Law 12.1 잡기) · 제14조(PK) · VAR 1항"
+            },
+            {
+                badge: "밀기 검토 후보 · 자동 확정 아님",
+                rule: "IFAB 제12조(Law 12.1 밀기) · 제14조 · VAR 3항"
+            },
+            {
+                badge: "태클 검토 후보 · 자동 확정 아님",
+                rule: "IFAB 제12조(Law 12.1 · 12.2) · VAR 3항"
+            },
+            {
+                badge: "핸드볼 검토 후보 · 자동 확정 아님",
+                rule: "IFAB 제12조(Law 12.1 핸드볼) · VAR 1항 · 3항"
+            }
         ] as const;
-        expectedBadges.forEach((badgeLabel, step) => {
+        expectedCards.forEach(({ badge, rule }, step) => {
             if (step > 0) {
                 fireEvent.click(screen.getByRole("button", { name: "다음 장면" }));
             }
             const card = screen.getByRole("region", { name: "미확정 검토 후보" });
-            // 유형별 검토 후보 배지와 반칙 확정 아님 명시 확인
-            expect(within(card).getByText(badgeLabel)).toBeInTheDocument();
+            // 유형별 검토 후보 배지와 문제-규정-결론 설명 및 반칙 확정 아님 명시 확인
+            expect(within(card).getByText(badge)).toBeInTheDocument();
+            expect(within(card).getByText(rule)).toBeInTheDocument();
             expect(within(card).getByText("반칙 확정 아님")).toBeInTheDocument();
             // 완료 반칙 결론 문구 미노출 확인
             expect(card).not.toHaveTextContent(
                 /잡기 반칙 성립|밀기 반칙 성립|태클 반칙 성립|핸드볼 반칙 성립/
             );
         });
+    });
 
-        // 쉬운 규정 기준 바로가기 클릭 시 태클과 핸드볼 기준 표시 확인
-        fireEvent.click(screen.getByRole("button", { name: "반칙 여부 기준 보기 →" }));
-        expect(screen.getByRole("tab", { name: "쉬운 규정 기준" })).toHaveAttribute(
-            "aria-selected",
-            "true"
+    it("problem-first foul scenes filter motion noise show whistle cue and control playback", () => {
+        // 완료된 득점 범위 결과와 잡기·휘슬 후보 및 단순 변화 잡음 준비
+        const base = analysis(1);
+        const reviewScenes: readonly ReviewSceneView[] = [
+            {
+                id: "noise-motion",
+                index: 1,
+                kind: "MOTION_REVIEW",
+                title: "주요 경합·변화 구간",
+                summary: "단순 화면 변화 구간",
+                startMs: 17000,
+                endMs: 20000,
+                recommendedTopics: ["FOUL_JUDGMENT"],
+                evidence: [{ evidenceId: "noise-clip", kind: "CLIP" }]
+            },
+            {
+                id: "hold-real",
+                index: 2,
+                kind: "HOLDING_REVIEW",
+                title: "잡기 경합 검토 후보",
+                summary: "잡기 후보",
+                startMs: 344000,
+                endMs: 350000,
+                focusMs: 346500,
+                whistleMs: 348700,
+                recommendedTopics: ["FOUL_JUDGMENT", "RESTART_DECISION"],
+                evidence: [{ evidenceId: "hold-real-clip", kind: "CLIP" }]
+            }
+        ];
+        const reviewAssist: ReviewAssistView = {
+            editionNotice: DUAL_EDITION_NOTICE,
+            matchedMatchKey: null,
+            ruleGuides: reviewRuleGuides(),
+            reviewScenes,
+            precedents: officialPrecedents()
+        };
+        const { container } = render(
+            <SceneView
+                analysis={{
+                    ...base,
+                    resultPolicy: "COMPLETED_ONLY",
+                    evaluatedCount: 0,
+                    completedScopeCount: 1,
+                    candidates: [{ ...base.candidates[0]!, varScopeEvaluation: completedScope }]
+                }}
+                assist={reviewAssist}
+            />
         );
-        expect(screen.getByText(/태클 시 공 먼저 터치/)).toBeInTheDocument();
-        expect(screen.getByText(/핸드볼 \(겨드랑이 아래 팔·손\)/)).toBeInTheDocument();
+
+        // 단순 화면 변화와 단순 정상 득점이 제외되고 문제 장면 목록에 반칙 후보가 바로 선택됨 확인
+        expect(screen.queryByRole("button", { name: /득점 참고/ })).not.toBeInTheDocument();
+        const timeline = screen.getByRole("complementary", { name: "경기 장면 타임라인" });
+        expect(
+            within(timeline).getByRole("button", { name: /잡기 경합 검토 후보 01/ })
+        ).toHaveAttribute("aria-current", "true");
+        const card = screen.getByRole("region", { name: "미확정 검토 후보" });
+        expect(card).toHaveTextContent("05:46 무렵 상대를 붙잡는 동작이 포착된 장면");
+        expect(card).toHaveTextContent("05:48 부근에서 주심 휘슬 소리가 함께 감지됐습니다");
+
+        // 재생 속도 버튼과 핵심 순간 이동 조작이 영상 요소에 반영됨 확인
+        const video = container.querySelector("video")!;
+        Object.defineProperty(video, "duration", { value: 6, configurable: true });
+        fireEvent.click(screen.getByRole("button", { name: "0.25x" }));
+        expect(video.playbackRate).toBe(0.25);
+        fireEvent.click(screen.getByRole("button", { name: "핵심 순간 (05:46)" }));
+        expect(video.currentTime).toBeCloseTo(1.3, 1);
+        fireEvent.click(screen.getByRole("button", { name: "1초 앞으로" }));
+        expect(video.currentTime).toBeCloseTo(2.3, 1);
+    });
+
+    it("non-goal foul upload shows detected review scenes with non-foul notice", () => {
+        // 완료 후보가 없지만 핸드볼 검토 후보가 포착된 비득점 영상 응답 준비
+        const reviewAssist: ReviewAssistView = {
+            editionNotice: DUAL_EDITION_NOTICE,
+            matchedMatchKey: null,
+            ruleGuides: reviewRuleGuides(),
+            reviewScenes: [
+                {
+                    id: "handball-only",
+                    index: 1,
+                    kind: "HANDBALL_REVIEW",
+                    title: "핸드볼 검토 후보",
+                    summary: "핸드볼 후보",
+                    startMs: 10000,
+                    endMs: 14000,
+                    focusMs: 12000,
+                    recommendedTopics: ["FOUL_JUDGMENT", "VAR_INTERVENTION"],
+                    evidence: [{ evidenceId: "hb-clip", kind: "CLIP" }]
+                }
+            ],
+            precedents: officialPrecedents()
+        };
+        render(
+            <SceneView
+                analysis={{
+                    ...analysis(0),
+                    resultPolicy: "COMPLETED_ONLY",
+                    evaluatedCount: 0,
+                    judgmentStatus: "NOT_EVALUATED"
+                }}
+                assist={reviewAssist}
+            />
+        );
+        expect(
+            screen.getByText(/완료된 규정 평가는 없습니다 \(파울 없음 판정 아님\)/)
+        ).toBeInTheDocument();
+        expect(screen.getByRole("region", { name: "미확정 검토 후보" })).toHaveTextContent(
+            "00:12 무렵 공이 팔 부근을 지난 장면"
+        );
+    });
+
+    it("hides raw motion-spike graphics when no real foul duel or whistle scenes exist", () => {
+        // 라인업·전환 같은 단순 화면 변화 후보만 있을 때 경합 후보 탭이 노출되지 않음 확인
+        const base = analysis(1);
+        const reviewAssist: ReviewAssistView = {
+            editionNotice: DUAL_EDITION_NOTICE,
+            matchedMatchKey: null,
+            ruleGuides: reviewRuleGuides(),
+            reviewScenes: [
+                {
+                    id: "lineup-graphic",
+                    index: 1,
+                    kind: "MOTION_REVIEW",
+                    title: "주요 경합·변화 구간",
+                    summary: "단순 화면 변화",
+                    startMs: 17000,
+                    endMs: 20000,
+                    recommendedTopics: ["FOUL_JUDGMENT"],
+                    evidence: [{ evidenceId: "lineup-clip", kind: "CLIP" }]
+                }
+            ],
+            precedents: officialPrecedents()
+        };
+        render(
+            <SceneView
+                analysis={{
+                    ...base,
+                    resultPolicy: "COMPLETED_ONLY",
+                    candidates: [{ ...base.candidates[0]!, varScopeEvaluation: completedScope }]
+                }}
+                assist={reviewAssist}
+            />
+        );
+        expect(screen.queryByRole("tab", { name: /경합·문제 후보/ })).not.toBeInTheDocument();
+        expect(screen.queryByRole("region", { name: "미확정 검토 후보" })).not.toBeInTheDocument();
+    });
+
+    it("renders genuinely unique per-scene headlines chips and narratives across same-kind clips", () => {
+        // 같은 잡기 유형이지만 지속 시간과 휘슬과 득점 겹침이 다른 두 장면 준비
+        const base = analysis(0);
+        const reviewAssist: ReviewAssistView = {
+            editionNotice: DUAL_EDITION_NOTICE,
+            matchedMatchKey: null,
+            ruleGuides: reviewRuleGuides(),
+            reviewScenes: [
+                {
+                    id: "hold-whistle",
+                    index: 1,
+                    kind: "HOLDING_REVIEW",
+                    title: "잡기 검토 후보",
+                    summary: "잡기 후보 1",
+                    startMs: 344000,
+                    endMs: 353000,
+                    focusMs: 345800,
+                    whistleMs: 348700,
+                    cues: {
+                        startMs: 345800,
+                        endMs: 350700,
+                        durationMs: 4900,
+                        frameCount: 34,
+                        actionFrames: 28,
+                        actions: ["HOLDING"],
+                        bodyOverlap: true,
+                        handClose: true,
+                        armBent: true,
+                        fastMotion: false,
+                        whistleCount: 2,
+                        whistleMs: 348700
+                    },
+                    recommendedTopics: ["FOUL_JUDGMENT", "RESTART_DECISION"],
+                    evidence: [{ evidenceId: "clip-1", kind: "CLIP" }]
+                },
+                {
+                    id: "hold-sprint-goal",
+                    index: 2,
+                    kind: "HOLDING_REVIEW",
+                    title: "잡기 검토 후보",
+                    summary: "잡기 후보 2",
+                    startMs: 376000,
+                    endMs: 384000,
+                    focusMs: 377200,
+                    cues: {
+                        startMs: 377200,
+                        endMs: 381700,
+                        durationMs: 4500,
+                        frameCount: 70,
+                        actionFrames: 20,
+                        actions: ["HOLDING"],
+                        bodyOverlap: true,
+                        handClose: true,
+                        armBent: true,
+                        fastMotion: true,
+                        nearGoal: true
+                    },
+                    recommendedTopics: ["FOUL_JUDGMENT", "RESTART_DECISION"],
+                    evidence: [{ evidenceId: "clip-2", kind: "CLIP" }]
+                }
+            ],
+            precedents: officialPrecedents()
+        };
+        render(
+            <SceneView
+                analysis={{
+                    ...base,
+                    resultPolicy: "COMPLETED_ONLY",
+                    evaluatedCount: 0,
+                    judgmentStatus: "NOT_EVALUATED"
+                }}
+                assist={reviewAssist}
+            />
+        );
+
+        // 첫 번째 장면은 4.9초와 28프레임과 휘슬 2회 기준의 고유 설명 표시
+        const card = screen.getByRole("region", { name: "미확정 검토 후보" });
+        const firstText = card.textContent ?? "";
+        expect(card).toHaveTextContent("05:45~05:50 약 4.9초 밀착 잡기 동작 + 05:48 휘슬 포착");
+        expect(card).toHaveTextContent("휘슬 2회 (05:48)");
+        expect(card).toHaveTextContent("28프레임");
+
+        // 두 번째 장면으로 전환하면 득점 직전과 고속 돌파와 직후 휘슬 없음으로 완전히 다른 설명 표시
+        fireEvent.click(screen.getByRole("button", { name: /잡기 검토 후보 02/ }));
+        const secondText = card.textContent ?? "";
+        expect(secondText).not.toBe(firstText);
+        expect(card).toHaveTextContent("06:17~06:21 득점 직전 빠른 돌파 중 상대를 붙잡는 동작 포착");
+        expect(card).toHaveTextContent("득점 직전 전개");
+        expect(card).toHaveTextContent("직후 휘슬 없음");
+        expect(card).toHaveTextContent("공격자 잡기 반칙 → 득점 취소 (VAR)");
+    });
+
+    it("native controls with whistle jump and static readable IFAB outcomes avoid fake jump buttons", () => {
+        // 휘슬과 지속 단서가 있는 잡기 후보 한 건 준비
+        const base = analysis(0);
+        const reviewAssist: ReviewAssistView = {
+            editionNotice: DUAL_EDITION_NOTICE,
+            matchedMatchKey: null,
+            ruleGuides: reviewRuleGuides(),
+            reviewScenes: [
+                {
+                    id: "hold-studio",
+                    index: 1,
+                    kind: "HOLDING_REVIEW",
+                    title: "잡기 검토 후보",
+                    summary: "잡기 후보",
+                    startMs: 344000,
+                    endMs: 353000,
+                    focusMs: 345800,
+                    whistleMs: 348700,
+                    cues: {
+                        startMs: 345800,
+                        endMs: 350700,
+                        durationMs: 4900,
+                        frameCount: 34,
+                        actionFrames: 28,
+                        actions: ["HOLDING"],
+                        bodyOverlap: true,
+                        handClose: true,
+                        armBent: true,
+                        whistleCount: 2,
+                        whistleMs: 348700
+                    },
+                    recommendedTopics: ["FOUL_JUDGMENT", "RESTART_DECISION"],
+                    evidence: [{ evidenceId: "clip-studio", kind: "CLIP" }]
+                }
+            ],
+            precedents: officialPrecedents()
+        };
+        const { container } = render(
+            <SceneView
+                analysis={{
+                    ...base,
+                    resultPolicy: "COMPLETED_ONLY",
+                    evaluatedCount: 0,
+                    judgmentStatus: "NOT_EVALUATED"
+                }}
+                assist={reviewAssist}
+            />
+        );
+        const video = container.querySelector("video")!;
+        expect(video).toHaveAttribute("controls");
+        Object.defineProperty(video, "duration", { value: 9, configurable: true });
+
+        // 휘슬 바로가기 버튼이 휘슬 직전 시점으로 이동하는지 확인
+        fireEvent.click(screen.getByRole("button", { name: "휘슬 순간 (05:48)" }));
+        expect(video.currentTime).toBeCloseTo(3.9, 1);
+
+        // 우측 카드에 세 가지 IFAB 판단 분기가 클릭 없는 읽기 목록으로 바로 표시됨 확인
+        const card = screen.getByRole("region", { name: "미확정 검토 후보" });
+        expect(card).toHaveTextContent("노파울 · 그대로 진행");
+        expect(card).toHaveTextContent("잡기 반칙 · 프리킥 / PK");
+        expect(card).toHaveTextContent("경고 / 퇴장 · VAR 대상");
+        expect(screen.queryByRole("button", { name: "노파울 진행" })).not.toBeInTheDocument();
+    });
+
+    it("excludes clean goals from default problem list and generates distinct IFAB explanations per duel scene", () => {
+        // 단순 정상 득점 1건과 서로 다른 측정 특성의 경합 3건과 휘슬 중단 1건 준비
+        const base = analysis(1);
+        const goalCandidate = {
+            ...base.candidates[0]!,
+            id: "goal-clean",
+            startMs: 250000,
+            endMs: 266000,
+            anchorMs: 255000,
+            varScopeEvaluation: completedScope
+        };
+        const reviewAssist: ReviewAssistView = {
+            editionNotice: DUAL_EDITION_NOTICE,
+            matchedMatchKey: null,
+            ruleGuides: reviewRuleGuides(),
+            reviewScenes: [
+                {
+                    id: "fast-ball-fall",
+                    index: 2,
+                    kind: "DUEL_CONTACT",
+                    title: "근접 경합 검토 구간",
+                    summary: "고속 공 경합 낙상",
+                    startMs: 157000,
+                    endMs: 166000,
+                    focusMs: 159000,
+                    cues: {
+                        startMs: 157200,
+                        endMs: 165600,
+                        durationMs: 8400,
+                        frameCount: 32,
+                        bodyOverlap: true,
+                        torsoTiltDeg: 56,
+                        fastMotion: true,
+                        ballNearby: true,
+                        fallDetected: true,
+                        hotspotDuel: true
+                    },
+                    recommendedTopics: ["FOUL_JUDGMENT", "RESTART_DECISION"],
+                    evidence: [{ evidenceId: "fast-clip", kind: "CLIP" }]
+                },
+                {
+                    id: "off-ball-fall",
+                    index: 3,
+                    kind: "DUEL_CONTACT",
+                    title: "근접 경합 검토 구간",
+                    summary: "오프더볼 낙상",
+                    startMs: 277000,
+                    endMs: 289000,
+                    focusMs: 285000,
+                    cues: {
+                        startMs: 278000,
+                        endMs: 287000,
+                        durationMs: 9000,
+                        frameCount: 87,
+                        bodyOverlap: true,
+                        torsoTiltDeg: 38,
+                        fastMotion: true,
+                        ballNearby: false,
+                        fallDetected: true,
+                        hotspotDuel: true
+                    },
+                    recommendedTopics: ["FOUL_JUDGMENT", "RESTART_DECISION"],
+                    evidence: [{ evidenceId: "offball-clip", kind: "CLIP" }]
+                },
+                {
+                    id: "ball-deflect-clash",
+                    index: 4,
+                    kind: "DUEL_CONTACT",
+                    title: "근접 경합 검토 구간",
+                    summary: "공 굴절 충돌",
+                    startMs: 563000,
+                    endMs: 573000,
+                    focusMs: 569000,
+                    cues: {
+                        startMs: 563600,
+                        endMs: 569400,
+                        durationMs: 5800,
+                        frameCount: 31,
+                        bodyOverlap: true,
+                        torsoTiltDeg: 33,
+                        ballNearby: true,
+                        ballDeflectDeg: 54,
+                        fallDetected: true,
+                        hotspotDuel: true
+                    },
+                    recommendedTopics: ["FOUL_JUDGMENT", "RESTART_DECISION"],
+                    evidence: [{ evidenceId: "deflect-clip", kind: "CLIP" }]
+                },
+                {
+                    id: "whistle-late",
+                    index: 5,
+                    kind: "WHISTLE_STOP",
+                    title: "휘슬·중단 전후 구간",
+                    summary: "휘슬 포착 후보",
+                    startMs: 344000,
+                    endMs: 353000,
+                    focusMs: 347000,
+                    whistleMs: 348500,
+                    cues: { whistleMs: 348500, whistleCount: 1 },
+                    recommendedTopics: ["FOUL_JUDGMENT", "RESTART_DECISION"],
+                    evidence: [{ evidenceId: "whistle-clip", kind: "CLIP" }]
+                }
+            ],
+            precedents: officialPrecedents()
+        };
+        render(
+            <SceneView
+                analysis={{
+                    ...base,
+                    resultPolicy: "COMPLETED_ONLY",
+                    evaluatedCount: 0,
+                    completedScopeCount: 1,
+                    candidates: [goalCandidate]
+                }}
+                assist={reviewAssist}
+            />
+        );
+
+        // 기본 문제 장면 목록에 단순 정상 득점이 섞이지 않고 문제 4건만 시간순 표시 확인
+        const timeline = screen.getByRole("complementary", { name: "경기 장면 타임라인" });
+        const rows = within(timeline).getAllByRole("button").filter((btn) =>
+            btn.getAttribute("aria-label")?.includes("부터")
+        );
+        expect(rows).toHaveLength(4);
+        expect(rows.every((btn) => !btn.getAttribute("aria-label")?.includes("득점 관련"))).toBe(
+            true
+        );
+
+        // 세 가지 경합 장면이 서로 다른 규정 조항과 설명을 생성하는지 확인
+        const card = screen.getByRole("region", { name: "미확정 검토 후보" });
+        const firstText = card.textContent ?? "";
+        expect(card).toHaveTextContent("SPA / DOGSO");
+        expect(card).toHaveTextContent("낙상·충돌 감지(2D)");
+
+        fireEvent.click(rows[1]!);
+        const secondText = card.textContent ?? "";
+        expect(secondText).not.toBe(firstText);
+        expect(card).toHaveTextContent("오프더볼 진로 방해");
+
+        fireEvent.click(rows[3]!);
+        const thirdText = card.textContent ?? "";
+        expect(thirdText).not.toBe(secondText);
+        expect(card).toHaveTextContent("공 54° 꺾임");
+
+        // 단순 정상 득점은 필터 칩이나 타임라인에 노출되지 않음 확인
+        expect(screen.queryByRole("button", { name: /득점 참고/ })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: /득점·VAR/ })).not.toBeInTheDocument();
+    });
+
+    it("withheld review scenes empty state avoids non-detection claims", () => {
+        // 검토 후보와 득점 단서가 비공개인 응답에서 완료 득점 1건만 남는 화면 준비
+        const base = analysis(1);
+        const reviewAssist: ReviewAssistView = {
+            editionNotice: DUAL_EDITION_NOTICE,
+            matchedMatchKey: null,
+            ruleGuides: reviewRuleGuides(),
+            reviewScenes: [],
+            precedents: officialPrecedents()
+        };
+        const { container } = render(
+            <SceneView
+                analysis={{
+                    ...base,
+                    resultPolicy: "COMPLETED_ONLY",
+                    evaluatedCount: 0,
+                    completedScopeCount: 1,
+                    candidates: [{ ...base.candidates[0]!, varScopeEvaluation: completedScope }]
+                }}
+                assist={reviewAssist}
+            />
+        );
+        // 비공개와 미포착 양쪽에서 모두 참인 중립 제목과 본문 표시 확인
+        expect(
+            screen.getByRole("heading", { name: "표시할 반칙·문제 장면이 없습니다" })
+        ).toBeInTheDocument();
+        expect(
+            screen.getByText(
+                "득점 장면을 제외하면 검증을 마쳐 표시할 수 있는 반칙·충돌·휘슬 장면이 없습니다. 파울이 없다는 판정은 아닙니다"
+            )
+        ).toBeInTheDocument();
+        // 포착 여부와 득점의 정상 여부를 단정하는 문구가 남지 않음 확인
+        expect(container).not.toHaveTextContent(/포착|정상 득점/);
+    });
+
+    it("hides preliminary goals behind clean waiting state during CANDIDATES_READY", () => {
+        // 2단계 정밀 분석 대기 중 기초 후보 노출 없이 단일 대기 화면만 표시 확인
+        const base = analysis(1);
+        render(
+            <SceneView
+                enriching
+                analysis={{
+                    ...base,
+                    status: "CANDIDATES_READY",
+                    stage: "EXTRACTING_FACTS",
+                    progressPercent: 40,
+                    resultPolicy: "COMPLETED_ONLY",
+                    evaluatedCount: 0,
+                    completedScopeCount: 1,
+                    candidates: [{ ...base.candidates[0]!, varScopeEvaluation: completedScope }]
+                }}
+            />
+        );
+        // 단순 대기 안내만 표시하고 기초 득점 참고 먼저 보기 버튼은 미표시 확인
+        expect(
+            screen.getByRole("heading", { name: "영상을 분석하고 있습니다" })
+        ).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: /기초 득점/ })).not.toBeInTheDocument();
+    });
+
+    it("displays calibrated FIFA penalty-box location badges and IFAB guidance for inside line and outside scenes", () => {
+        const base = analysis(0);
+        const reviewAssist: ReviewAssistView = {
+            editionNotice: DUAL_EDITION_NOTICE,
+            matchedMatchKey: null,
+            ruleGuides: reviewRuleGuides(),
+            reviewScenes: [
+                {
+                    id: "box-in",
+                    index: 1,
+                    kind: "PUSHING_REVIEW",
+                    title: "밀기 검토 후보",
+                    summary: "밀기 후보",
+                    startMs: 280000,
+                    endMs: 290000,
+                    focusMs: 285500,
+                    cues: {
+                        startMs: 285000,
+                        endMs: 286200,
+                        durationMs: 1200,
+                        frameCount: 12,
+                        actionFrames: 6,
+                        actions: ["PUSHING"],
+                        pitchDistanceM: 0.9,
+                        penaltyArea: "INSIDE_BOX"
+                    },
+                    recommendedTopics: ["FOUL_JUDGMENT", "RESTART_DECISION"],
+                    evidence: [{ evidenceId: "clip-1", kind: "CLIP" }]
+                },
+                {
+                    id: "box-out",
+                    index: 2,
+                    kind: "TACKLE_REVIEW",
+                    title: "태클 검토 후보",
+                    summary: "태클 후보",
+                    startMs: 342000,
+                    endMs: 352000,
+                    focusMs: 346500,
+                    cues: {
+                        startMs: 346000,
+                        endMs: 347000,
+                        durationMs: 1000,
+                        frameCount: 10,
+                        actionFrames: 5,
+                        actions: ["TACKLE"],
+                        pitchDistanceM: 0.8,
+                        penaltyArea: "OUTSIDE_BOX",
+                        boxMarginM: 7.2
+                    },
+                    recommendedTopics: ["FOUL_JUDGMENT", "RESTART_DECISION"],
+                    evidence: [{ evidenceId: "clip-2", kind: "CLIP" }]
+                }
+            ],
+            precedents: []
+        };
+        render(
+            <SceneView
+                analysis={{
+                    ...base,
+                    resultPolicy: "COMPLETED_ONLY",
+                    evaluatedCount: 0,
+                    judgmentStatus: "NOT_EVALUATED"
+                }}
+                assist={reviewAssist}
+            />
+        );
+        const card = screen.getByRole("region", { name: "미확정 검토 후보" });
+        expect(card).toHaveTextContent("페널티박스 안 (PK 검토 위치)");
+        expect(card).toHaveTextContent("지면 거리 약 0.9m");
+        expect(screen.getByText(/박스 안\(PK\)/)).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole("button", { name: /태클 검토 후보 02/ }));
+        expect(card).toHaveTextContent("페널티박스 밖 (약 7.2m · 프리킥 위치)");
+        expect(card).toHaveTextContent("지면 거리 약 0.8m");
     });
 });

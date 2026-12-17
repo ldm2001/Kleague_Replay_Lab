@@ -1149,3 +1149,76 @@ def test_architecture_error(monkeypatch, tmp_path):
         with pytest.raises(ValueError, match="ROLE_ARCHITECTURE_MISMATCH"):
             # 승인 모델 구조 검사 결과 실행
             roles.architectureMetadata(candidate, SimpleNamespace(model_type=LocalModel))
+
+# CoreML 단일 배치 추론과 일괄 호출 분해 및 출처 계약 확인
+def test_coreml_single_batch(monkeypatch, tmp_path):
+    output = predictions(
+        [
+            [64, 224, 64, 64, 0.9, 0, 0, 0],
+            [448, 224, 64, 64, 0, 0, 0, 0.7],
+        ]
+    )
+    model, directory, metadata = runtime(monkeypatch, tmp_path, output)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    monkeypatch.delenv("PYTORCH_ENABLE_MPS_FALLBACK", raising=False)
+
+    # 잘못된 CoreML 설정 자료형 거부 확인
+    with pytest.raises(ValueError, match="ROLE_COREML_INVALID"):
+        roles.YoloRoleDetector(directory, device="mps", coreml="1")
+
+    seen_shapes = []
+
+    # 단일 배치 입력 형상을 검증하고 반정밀도 출력을 반환하는 모의 CoreML 모델 선언
+    class FakeCoreML:
+
+        # 모의 예측 호출 기록 및 결과 반환
+        def predict(self, feed):
+            image = feed["image"]
+            seen_shapes.append((image.shape, image.dtype))
+            return {"output": output.numpy().astype(np.float16)}
+
+    monkeypatch.setattr(
+        roles,
+        "coremlModel",
+        lambda candidate, root, digest, torch_mod: (FakeCoreML(), "9.0"),
+    )
+    detector = roles.YoloRoleDetector(directory, device="mps", coreml=True)
+    assert detector.provenance["files"] == metadata["files"]
+    assert detector.provenance["precision"] == "float16"
+    assert detector.provenance["inference"]["entrypoint"] == "CoreML.MLModel.predict"
+    assert detector.provenance["inference"]["backend"] == "coreml-ane-b1"
+    assert detector.provenance["library_versions"]["coremltools"] == "9.0"
+
+    rgb_a = np.full((100, 200, 3), [255, 64, 0], dtype=np.uint8)
+    rgb_b = np.full((200, 100, 3), [10, 120, 40], dtype=np.uint8)
+    single = detector.predict(rgb_a)
+    assert tuple(item.role for item in single) == ("ball", "referee")
+    assert single[0].box == pytest.approx((10, 10, 30, 30))
+    assert model.input is None
+
+    # batch 호출도 신경망 엔진 안정성을 위해 항상 배치 크기 1로 분해 호출 확인
+    batched = detector.batch([rgb_a, rgb_b, rgb_a])
+    assert len(batched) == 3
+    assert tuple(item.role for item in batched[0][0]) == ("ball", "referee")
+    assert detector.transform["sourceWidth"] == 200
+    assert seen_shapes == [((1, 3, 640, 640), np.float32)] * 4
+
+    # 비정상 CoreML 출력 차단과 변환 상태 초기화 확인
+    detector._coreml = SimpleNamespace(predict=lambda _feed: {"output": np.zeros((2, 8, 1))})
+    with pytest.raises(ValueError, match="ROLE_OUTPUT_INVALID"):
+        detector.predict(rgb_a)
+    assert detector.transform is None
+
+# CoreML 미설치 또는 변환 실패 시 기존 파이토치 실행 경로 안전 폴백 확인
+def test_coreml_fallback(monkeypatch, tmp_path):
+    model, directory, _ = runtime(monkeypatch, tmp_path)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    monkeypatch.delenv("PYTORCH_ENABLE_MPS_FALLBACK", raising=False)
+    monkeypatch.setattr(roles, "coremlModel", lambda *args: None)
+    # 비가속 환경에서도 안전 폴백 경로 검증이 동작하도록 장치 이동 모사
+    monkeypatch.setattr(model, "to", lambda *args, **kwargs: model)
+    detector = roles.YoloRoleDetector(directory, device="mps", coreml=True)
+    assert detector._coreml is None
+    assert detector.provenance["precision"] == "float32"
+    assert detector.provenance["inference"]["entrypoint"] == "DetectionModel.forward"
+    assert "backend" not in detector.provenance["inference"]

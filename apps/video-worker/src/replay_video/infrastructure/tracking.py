@@ -1,9 +1,62 @@
 from dataclasses import replace
 import json
 from pathlib import Path
-from typing import Callable, Iterable
-from ..domain.models import Candidate, VideoMetadata
+from typing import Any, Callable, Iterable, Mapping
+from ..domain.models import Candidate, Shot, VideoMetadata
 from .inspection import inspection
+from .pitch import PITCH_WIDE_LABEL
+
+# 득점 방송 단서 결합 후보의 최대 허용 구간 길이 정의
+_MAX_GOAL_WINDOW_MS = 29_500
+# 득점 직전 실제 공격 전개 샷 우선 최소 길이 정의
+_PREFERRED_LIVE_SHOT_MS = 5_000
+# 득점 직전 실제 경기장 전개 샷 대체 최소 길이 정의
+_MIN_LIVE_SHOT_MS = 3_000
+# 지연된 득점 자막에서 직전 경기장 샷 역추적 최대 허용 간격 정의
+_MAX_BANNER_DELAY_MS = 24_000
+
+# 득점 방송 표시 직전의 실제 경기장 연속 샷을 역추적해 클립 범위와 라이브 기준 시각 계산
+def goalPlaySpan(
+    cue: Mapping[str, Any],
+    shots: tuple[Shot, ...],
+    duration_ms: int,
+) -> tuple[int, int, int]:
+    cue_start = int(cue["startMs"])
+    cue_end = int(cue["endMs"])
+    end = min(duration_ms, cue_end + 2_000)
+    # 자막 시작 이전의 넓은 경기장 샷 중 지속 전개 샷을 우선 탐색하고 짧으면 최소 기준 폴백
+    ordered_shots = sorted(shots, key=lambda shot: shot.start_ms, reverse=True)
+    live_shot = None
+    for min_dur in (_PREFERRED_LIVE_SHOT_MS, _MIN_LIVE_SHOT_MS):
+        live_shot = next(
+            (
+                item
+                for item in ordered_shots
+                if item.camera_angle == PITCH_WIDE_LABEL
+                and item.start_ms < cue_start
+                and item.end_ms <= end
+                and (item.end_ms - item.start_ms) >= min_dur
+                and (cue_start - item.end_ms) <= _MAX_BANNER_DELAY_MS
+            ),
+            None,
+        )
+        if live_shot is not None:
+            break
+    if live_shot is None:
+        return (max(0, cue_start - 14_000), end, cue_start)
+    # 샷 경계를 유지하되 최대 창 상한과 자막 포함 계약을 동시에 충족
+    start = max(0, max(live_shot.start_ms, end - _MAX_GOAL_WINDOW_MS))
+    start = min(start, cue_start)
+    live_start = max(start, live_shot.start_ms)
+    live_end = min(live_shot.end_ms, cue_start)
+    if live_end - live_start >= 7_000:
+        anchor = max(live_start, live_end - 3_500)
+    elif live_end > live_start:
+        anchor = (live_start + live_end) // 2
+    else:
+        anchor = cue_start
+    anchor = max(start, min(end, anchor))
+    return (start, end, anchor)
 
 # 후보별 표본 범위와 추적 성공 및 움직임 시작 근거를 집계
 def summaries(
@@ -98,7 +151,10 @@ def pointSummaries(
 
 # 관측된 코너·득점 화면 단서를 후보 목록에 병합
 def observations(
-    candidates: tuple[Candidate, ...], metadata: VideoMetadata, summary: dict
+    candidates: tuple[Candidate, ...],
+    metadata: VideoMetadata,
+    summary: dict,
+    shots: tuple[Shot, ...] = (),
 ) -> tuple[Candidate, ...]:
     # 상위 정점 개수와 무관한 관측 사건 전후 구간 확보
     combined = list(candidates)
@@ -150,11 +206,9 @@ def observations(
             )
     # 득점 방송 표시 단서에 증거 후보 연결
     for cue in summary.get("broadcast_cues", []):
-        # 방송 표시 이전 경기 맥락을 원본 범위 안에서 확보
-        start = max(0, cue["startMs"] - 20000)
-        # 방송 표시 이후 화면 맥락을 원본 범위 안에서 확보
-        end = min(metadata.duration_ms, cue["endMs"] + 12000)
-        # 같은 종류 단서가 아직 없고 시간상 겹치는 기존 후보 탐색
+        # 샷 경계 기반으로 실제 경기장 공격 전개 구간과 라이브 대표 시각 계산
+        start, end, anchor = goalPlaySpan(cue, shots, metadata.duration_ms)
+        # 같은 종류 단서가 아직 없고 병합 길이가 상한 이내인 겹치는 기존 후보 탐색
         overlap = next(
             (
                 index
@@ -162,6 +216,7 @@ def observations(
                 if item.broadcast_cue is None
                 and item.start_ms <= cue["endMs"]
                 and item.end_ms >= cue["startMs"]
+                and max(item.end_ms, end) - min(item.start_ms, start) <= _MAX_GOAL_WINDOW_MS
             ),
             None,
         )
@@ -170,11 +225,13 @@ def observations(
             # 증거 시간 구간을 확장할 기존 후보 읽음
             item = combined[overlap]
             # 기존 후보를 유지하며 단서 전후 맥락과 대표 시각 보강
+            merged_start = min(item.start_ms, start)
+            merged_end = max(item.end_ms, end)
             combined[overlap] = replace(
                 item,
-                start_ms=min(item.start_ms, start),
-                end_ms=max(item.end_ms, end),
-                anchor_ms=cue["startMs"],
+                start_ms=merged_start,
+                end_ms=merged_end,
+                anchor_ms=max(merged_start, min(merged_end, anchor)),
                 broadcast_cue=cue,
                 reasons=item.reasons + ("broadcast_goal_graphic",),
             )
@@ -186,7 +243,7 @@ def observations(
                     "OTHER",
                     start,
                     end,
-                    cue["startMs"],
+                    anchor,
                     0.0,
                     "MEDIUM",
                     ("broadcast_goal_graphic",),

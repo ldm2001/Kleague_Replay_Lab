@@ -247,8 +247,9 @@ class VideoReader:
             self._stream = videoStream(self._container.streams)
             # 스트림 순번에 스트림의 순번 저장
             self.stream_index = self._stream.index
-            # 다중 코어 환경에서 고해상도 복호화 병목을 줄일 작업 스레드 수 설정
+            # 다중 코어 환경에서 고해상도 복호화 병목을 줄일 작업 스레드 수와 유형 설정
             self._stream.codec_context.thread_count = min(8, max(2, os.cpu_count() or 2))
+            self._stream.codec_context.thread_type = "AUTO"
             # 스트림의 시작 시간이 있는지 확인
             if self._stream.start_time is not None:
                 # 시간에 필요한 입력을 전달해 처리

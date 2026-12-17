@@ -12,7 +12,7 @@ type Phase =
     | "completing"
     | "validating"
     | "analyzing"
-    | "candidateReady"
+    | "enriching"
     | "completed"
     | "error";
 // 부모 화면에 분석 결과를 알리는 입력 형식 정의
@@ -33,9 +33,9 @@ const message: Record<Phase, string> = {
     // 서버 영상 검증 상태의 안내 문구 연결
     validating: "영상 검증 중",
     // 후보 분석 상태의 안내 문구 연결
-    analyzing: "후보 장면 분석 중",
-    // 기초 후보 탐색 완료 상태의 안내 문구 연결
-    candidateReady: "기초 장면 탐색 완료",
+    analyzing: "장면 구간 분석 중",
+    // 정밀 관절·피치·반칙 보강 분석 상태의 안내 문구 연결
+    enriching: "정밀 관절·피치·반칙 분석 중",
     // 전체 분석 완료 상태의 안내 문구 연결
     completed: "분석 완료",
     // 업로드 실패 시 재시도 안내 문구 연결
@@ -49,26 +49,63 @@ const stageLabel: Readonly<Record<string, string>> = {
     // 영상 샷 구간 분할 단계 안내
     SEGMENTING: "장면 구간 나누는 중",
     // 주요 화면 변화 후보 탐색 단계 안내
-    DETECTING: "주요 변화 장면 찾는 중",
+    DETECTING: "경기장 주요 구간 찾는 중",
     // 후보 구간 관측 및 음향 분석 단계 안내
-    EXTRACTING_FACTS: "후보 장면 정밀 분석 중",
+    EXTRACTING_FACTS: "1단계 장면 탐색 중",
     // 후보별 증거 프레임과 클립 생성 단계 안내
-    BUILDING_EVIDENCE: "증거 클립 정리 중",
+    BUILDING_EVIDENCE: "1단계 구간 정리 중",
+};
+
+// 1단계 진행률의 통합 구간 환산 계산
+const stagePercent = (raw: number): number => {
+    // 백분율 입력 범위 제한
+    const bounded = Math.max(0, Math.min(100, Math.round(raw || 0)));
+    // 1단계 구간을 십에서 사십오 퍼센트로 매핑
+    return Math.min(45, 10 + Math.round(bounded * 0.35));
+};
+
+// 2단계 정밀 분석 진행률의 통합 구간 환산 계산
+const enrichPercent = (raw: number): number => {
+    // 백분율 입력 범위 제한
+    const bounded = Math.max(0, Math.min(100, Math.round(raw || 0)));
+    // 2단계 구간을 사십오에서 구십구 퍼센트로 매핑
+    return Math.min(99, 45 + Math.round(bounded * 0.54));
+};
+
+// 2단계 정밀 분석 세부 안내 문구 선택
+const enrichLabel = (stage: string | undefined, raw: number): string => {
+    // 최종 클립 정리 단계 문구 반환
+    if (stage === "BUILDING_EVIDENCE") return "최종 결과 클립 정리 중";
+    // 핫스팟 정밀 관절·피치·반칙 추론 단계 문구 반환
+    if (raw >= 30) return "정밀 관절·피치·반칙 분석 중";
+    // 그라운드 충돌 히트맵 탐색 단계 문구 반환
+    if (raw >= 15) return "그라운드 충돌 히트맵 탐색 중";
+    // 정밀 분석 초기 준비 문구 반환
+    return "정밀 반칙 분석 준비 중";
 };
 
 // 현재 업로드 또는 분석 단계의 안내 문구 구성
-const statusText = (phase: Phase, stage: string | undefined, percent: number): string => {
+const statusText = (
+    phase: Phase,
+    stage: string | undefined,
+    percent: number,
+    rawPercent: number
+): string => {
     // 영상 전송 중에는 진행 백분율 병기
     if (phase === "uploading") {
         return percent > 0 ? `${message.uploading} · ${percent}%` : message.uploading;
     }
-    // 후보 분석 중에는 서버 작업 단계와 진행 백분율 병기
+    // 1단계 장면 탐색 중에는 서버 작업 단계와 통합 진행 백분율 병기
     if (phase === "analyzing") {
         // 서버가 전달한 분석 단계에 대응하는 안내 문구 조회
         const label =
             stage && Object.hasOwn(stageLabel, stage) ? stageLabel[stage]! : message.analyzing;
         // 대기 단계는 백분율 없이 표시하고 실행 단계는 진행률 함께 표시
         return stage === "QUEUED" ? label : `${label} · ${percent}%`;
+    }
+    // 2단계 정밀 분석 중에는 세부 단계 문구와 통합 진행 백분율 병기
+    if (phase === "enriching") {
+        return `${enrichLabel(stage, rawPercent)} · ${percent}%`;
     }
     // 나머지 단계는 고정 안내 문구 반환
     return message[phase];
@@ -291,18 +328,14 @@ export function UploadPanel({ onView }: UploadPanelProps = {}) {
                 setView(next);
             }
             // 실패 상태 표시
-            if (next.videoStatus === "REJECTED" || next.analysis?.status === "FAILED") {
+            if (
+                next.videoStatus === "REJECTED" ||
+                next.analysis?.status === "FAILED" ||
+                next.analysis?.stage === "FAILED" ||
+                Boolean(next.analysis?.failureCode)
+            ) {
                 // 실패 단계로 화면 상태 전환
                 setPhase("error");
-                // 현재 단계가 종료되어 추가 상태 조회 중단
-                return;
-            }
-            // 후보 준비 완료 상태 표시
-            if (next.analysis?.status === "CANDIDATES_READY") {
-                // 화면 진행률을 완료 비율로 반영
-                setValue(100);
-                // 기초 후보 탐색 완료 단계로 화면 상태 전환
-                setPhase("candidateReady");
                 // 현재 단계가 종료되어 추가 상태 조회 중단
                 return;
             }
@@ -315,11 +348,16 @@ export function UploadPanel({ onView }: UploadPanelProps = {}) {
                 // 현재 단계가 종료되어 추가 상태 조회 중단
                 return;
             }
-            // 서버가 분석 작업을 생성했는지 확인
-            if (next.analysis) {
-                // 서버 분석 진행률을 최소 십 퍼센트 이상으로 표시
-                setValue(Math.max(10, next.analysis.progressPercent));
-                // 후보 분석 단계로 화면 상태 전환
+            // 2단계 정밀 분석 진행 중이면 결과 이동 없이 계속 추적
+            if (next.analysis?.status === "CANDIDATES_READY") {
+                // 2단계 진행률을 통합 진행률로 반영
+                setValue(enrichPercent(next.analysis.progressPercent));
+                // 정밀 분석 단계로 화면 상태 전환
+                setPhase("enriching");
+            } else if (next.analysis) {
+                // 1단계 진행률을 통합 진행률로 반영
+                setValue(stagePercent(next.analysis.progressPercent));
+                // 1단계 장면 분석 단계로 화면 상태 전환
                 setPhase("analyzing");
             } else {
                 // 영상 검증을 시작하는 초기 진행률 반영
@@ -473,10 +511,12 @@ export function UploadPanel({ onView }: UploadPanelProps = {}) {
         pollEnd();
     };
 
-    // 현재 업로드가 진행 중인지 확인
-    const busy = ["uploading", "completing", "validating", "analyzing"].includes(phase);
-    // 분석이 끝난 상태인지 확인
-    const finished = phase === "completed" || phase === "candidateReady";
+    // 현재 업로드 또는 정밀 분석이 진행 중인지 확인
+    const busy = ["uploading", "completing", "validating", "analyzing", "enriching"].includes(
+        phase
+    );
+    // 최종 분석이 끝난 상태인지 확인
+    const finished = phase === "completed";
 
     // 하단 버튼 동작 선택
     const action = () => {
@@ -616,7 +656,12 @@ export function UploadPanel({ onView }: UploadPanelProps = {}) {
             ) : null}
             {/* 영상 선택과 처리 상태 안내의 화면 묶음 표시 */}
             <div className="upload-status" aria-live="polite">
-                {statusText(phase, view?.analysis?.stage, value)}
+                {statusText(
+                    phase,
+                    view?.analysis?.stage,
+                    value,
+                    view?.analysis?.progressPercent ?? 0
+                )}
             </div>
             {/* 영상 업로드 진행률의 화면 묶음 표시 */}
             <div className="progress-track">

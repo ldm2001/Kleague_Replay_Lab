@@ -366,7 +366,9 @@ export function incidentRecordData(value: unknown): value is IncidentRecordV1 {
             // 각도 측정에 도 단위 연결
             ANGLE: "deg",
             // 시간 측정에 밀리초 단위 연결
-            DURATION: "ms"
+            DURATION: "ms",
+            // 피치 지면 거리 측정에 미터 단위 연결
+            PITCH_DISTANCE: "m"
         };
 
         // 측정값의 단위·상태·근거 확인

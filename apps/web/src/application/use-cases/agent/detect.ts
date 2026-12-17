@@ -4,8 +4,8 @@ import type { AgentCalibration, InteractionObservationV1 } from "@replay/shared-
 import { agentCalibration } from "./calibration";
 // 기술 실행 함수와 실행 결과 자료형 가져오기
 import { agentSession, type AgentRun } from "./controller";
-// 연속 구간 분리 도구 가져오기
-import { streaks, type Run } from "./skills/series";
+// 연속 구간 분리와 피치 깊이 착시 확인 도구 가져오기
+import { depthSeparated, streaks, type Run } from "./skills/series";
 // 결합 시점 자료형 가져오기
 import type { AgentView } from "./view";
 
@@ -109,13 +109,83 @@ function directionView(
     };
 }
 
-// 실행 결과의 동작과 방향 동시 확인 여부 확인
+// 실행 결과의 동작과 접촉과 방향과 잡기 유지와 당기기 동시 확인 여부 확인
 function confirmedRun(run: AgentRun): boolean {
-    // 동작 관측과 방향 관측의 모두 확인 상태 반환
+    // 짧은 스침 오탐을 막기 위한 유지와 당기기 동시 확인
     return (
         run.memory.actionObserved?.state === "CONFIRMED" &&
-        run.memory.directionObserved?.state === "CONFIRMED"
+        run.memory.bodyOrEquipmentContact?.state === "CONFIRMED" &&
+        run.memory.directionObserved?.state === "CONFIRMED" &&
+        run.memory.gripMaintained?.state === "CONFIRMED" &&
+        run.memory.pulling?.state === "CONFIRMED"
     );
+}
+
+// 측정 상태 유한 원값 추출
+function measureValue(sample: Sample, key: string): number | null {
+    const entry = sample.measurements[key];
+    return entry?.state === "MEASURED" &&
+        typeof entry.value === "number" &&
+        Number.isFinite(entry.value)
+        ? entry.value
+        : null;
+}
+
+// 수열 중앙값 계산
+function medianValue(values: readonly number[]): number {
+    if (values.length === 0) return 0;
+    const sorted = [...values].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
+// 판본 3 실측 영상의 선수 키 대비 근접과 활동 속도 및 피치 지면 거리 확인
+function plausibleHolding(
+    episode: Run,
+    run: AgentRun,
+    actorSide: AgentView["actorSide"]
+): boolean {
+    // 피치 보정 지면 거리가 2미터 넘게 떨어진 2D 깊이 착시 차단
+    if (depthSeparated(episode.samples)) return false;
+    // 선수 상자 높이 측정 표본 선별과 구판 합성 표본 유지
+    const heights = episode.samples.flatMap((sample) => {
+        const a = measureValue(sample, "aBoxHeight");
+        const b = measureValue(sample, "bBoxHeight");
+        return a !== null && b !== null && a > 0 && b > 0 ? [{ sample, avg: (a + b) / 2 }] : [];
+    });
+    if (heights.length < Math.ceil(episode.samples.length * 0.6)) {
+        return true;
+    }
+    const actorWrists =
+        actorSide === "A"
+            ? ["aLeftWristToBTorso", "aRightWristToBTorso"]
+            : ["bLeftWristToATorso", "bRightWristToATorso"];
+    // 선수 키 대비 손목 밀착과 상자 겹침 프레임 수 확인
+    const closeFrames = heights.filter(({ sample, avg }) => {
+        const gap = measureValue(sample, "boxGap");
+        const wrists = actorWrists.flatMap((key) => {
+            const val = measureValue(sample, key);
+            return val !== null ? [val] : [];
+        });
+        if (gap === null || wrists.length === 0) return false;
+        return Math.min(...wrists) / avg <= 0.16 && gap / avg <= 0.05;
+    }).length;
+    if (closeFrames < 3) {
+        return false;
+    }
+    // 이동 방해 확인과 반박 결과 우선 반영
+    const impeded = run.memory.movementImpeded?.state;
+    if (impeded === "CONFIRMED") return true;
+    if (impeded === "REFUTED") return false;
+    // 정지 벽과 데드볼 걷기와 골 세리머니 차단을 위한 대상 중앙 활동 속도 확인
+    const targetComp =
+        actorSide === "A" ? "participantBCompensatedSpeed" : "participantACompensatedSpeed";
+    const targetRaw = actorSide === "A" ? "participantBSpeed" : "participantASpeed";
+    const speedRatios = heights.flatMap(({ sample, avg }) => {
+        const speed = measureValue(sample, targetComp) ?? measureValue(sample, targetRaw);
+        return speed !== null ? [speed / avg] : [];
+    });
+    return medianValue(speedRatios) >= 0.7;
 }
 
 // 연속 구간의 양방향 검사로 유일하게 확정된 잡기 후보 반환
@@ -134,9 +204,9 @@ function episodeCandidate(episode: Run, calibration: AgentCalibration): HoldingE
         { view: directionView(episode, first, "B"), reasons: [] },
         calibration
     );
-    // 양방향 동작과 방향 동시 확인 여부 계산
-    const okA = confirmedRun(runA);
-    const okB = confirmedRun(runB);
+    // 양방향 동작과 유지와 당기기 및 실측 활동 속도 확인 여부 계산
+    const okA = confirmedRun(runA) && plausibleHolding(episode, runA, "A");
+    const okB = confirmedRun(runB) && plausibleHolding(episode, runB, "B");
     // 양쪽 모두 확인과 양쪽 모두 미확인의 빈 값 반환
     if (okA === okB) return null;
     // 유일 확정 방향과 행위자와 대상 추적 식별자와 실행 결과 반환

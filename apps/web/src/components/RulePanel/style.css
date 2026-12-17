@@ -249,52 +249,204 @@
     padding: 16px 20px 20px;
 }
 .scope-answer {
+    display: grid;
+    gap: 12px;
     min-width: 0;
     padding: 16px 18px;
     border: 1px solid #bfdbfe;
     border-radius: 14px;
     background: #f5f9ff;
 }
-.scope-answer > p {
+.scope-plain {
     margin: 0;
     color: #1e293b;
     font-size: 14px;
     line-height: 1.65;
     overflow-wrap: anywhere;
 }
-.scope-answer > p > span {
-    display: inline-block;
-    margin-right: 8px;
-    padding: 1px 7px;
-    border-radius: 6px;
-    background: #e2e8f0;
+.scope-story {
+    display: grid;
+    gap: 10px;
+}
+.fact-chip-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+.story-step {
+    display: grid;
+    gap: 6px;
+    padding: 12px 14px;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    background: #ffffff;
+}
+.story-step.story-rule {
+    border-color: #bfdbfe;
+    background: #f8fbff;
+}
+.story-step-label {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin: 0;
+    color: #0f172a;
+    font-size: 13px;
+    font-weight: 800;
+}
+.story-step-label span {
+    display: inline-grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: #1d4ed8;
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 800;
+}
+.story-rule-title {
+    color: #1d4ed8;
+    font-size: 12.5px;
+    font-weight: 800;
+}
+.story-step-text {
+    margin: 0;
+    color: #334155;
+    font-size: 13.5px;
+    line-height: 1.65;
+}
+.story-outcomes {
+    display: grid;
+    gap: 8px;
+    margin: 2px 0 0;
+    padding: 0;
+    list-style: none;
+}
+.story-outcomes > li {
+    display: grid;
+    gap: 4px;
+    padding: 9px 11px;
+    border: 1px solid #edf2f7;
+    border-radius: 10px;
+    background: #f8fafc;
+}
+.story-outcomes > li > .scene-check-tag {
+    justify-self: start;
+}
+.story-outcomes > li > p {
+    margin: 0;
+    color: #334155;
+    font-size: 13px;
+    line-height: 1.6;
+}
+.scene-check-tag {
+    flex: none;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 800;
+}
+.scene-check-tag.tone-info {
+    background: #eff6ff;
+    color: #1d4ed8;
+}
+.scene-check-tag.tone-safe {
+    background: #f0fdf4;
+    color: #15803d;
+}
+.scene-check-tag.tone-warn {
+    background: #fffbeb;
+    color: #b45309;
+}
+.scene-check-tag.tone-danger {
+    background: #fff1f2;
+    color: #be123c;
+}
+.scene-check-list > li > p {
+    margin: 0;
     color: #475569;
+    font-size: 12.8px;
+    line-height: 1.6;
+}
+.scope-raw-details {
+    padding: 7px 10px;
+    border: 1px solid #dbeafe;
+    border-radius: 10px;
+    background: #f8fbff;
+}
+.scope-raw-details summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 8px;
+    color: #1d4ed8;
     font-size: 11.5px;
     font-weight: 800;
-    vertical-align: 1px;
+    cursor: pointer;
+    list-style: none;
+}
+.scope-raw-details summary::-webkit-details-marker {
+    display: none;
+}
+.scope-raw-details summary small {
+    color: #64748b;
+    font-size: 11px;
+    font-weight: 600;
+}
+.scope-raw-details[open] summary {
+    margin-bottom: 10px;
+}
+.scope-formal-copy {
+    display: grid;
+    gap: 6px;
+    padding: 12px 14px;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    background: #f8fafc;
+}
+.scope-formal-copy p {
+    margin: 0;
+    color: #334155;
+    font-size: 12.8px;
+    line-height: 1.6;
+}
+.scope-formal-copy strong {
+    display: inline-block;
+    margin-right: 8px;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: #e2e8f0;
+    color: #475569;
+    font-size: 11px;
+    font-weight: 800;
 }
 .scope-verdict {
     display: flex;
     align-items: center;
-    gap: 10px;
-    margin: 12px 0;
-    padding: 12px 14px;
+    gap: 7px;
+    margin: 0;
+    padding: 7px 10px;
     border: 1px solid #bfdbfe;
-    border-radius: 12px;
-    background: #ffffff;
+    border-radius: 10px;
+    background: #eff6ff;
     color: #0f172a;
-    font-size: 17px;
+    font-size: 13.4px;
     font-weight: 800;
-    line-height: 1.35;
+    line-height: 1.3;
     letter-spacing: -0.02em;
 }
 .scope-verdict::before {
     content: "";
     flex: none;
-    width: 26px;
-    height: 26px;
+    width: 18px;
+    height: 18px;
     border-radius: 50%;
-    background: #2563eb url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5l3 3 6-7'/%3E%3C/svg%3E") center / 15px no-repeat;
+    background: #2563eb url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5l3 3 6-7'/%3E%3C/svg%3E") center / 11px no-repeat;
 }
 .scope-verdict.excluded {
     border-color: #e2e8f0;
@@ -331,41 +483,41 @@
 .scope-note {
     display: flex;
     align-items: flex-start;
-    gap: 8px;
+    gap: 6px;
     margin: 0;
-    padding: 11px 14px;
-    border-radius: 10px;
+    padding: 6px 9px;
+    border-radius: 8px;
     background: #f1f5f9;
-    color: #475569;
-    font-size: 12.5px;
-    line-height: 1.6;
+    color: #64748b;
+    font-size: 10.8px;
+    line-height: 1.38;
 }
 .scope-note::before {
     content: "i";
     flex: none;
-    width: 17px;
-    height: 17px;
-    margin-top: 2px;
+    width: 14px;
+    height: 14px;
+    margin-top: 1px;
     border-radius: 50%;
     background: #64748b;
     color: #ffffff;
-    font-size: 11px;
+    font-size: 9.5px;
     font-weight: 800;
-    line-height: 17px;
+    line-height: 14px;
     text-align: center;
 }
 .scope-body > .unassessed-section {
     min-width: 0;
-    padding: 12px 15px;
+    padding: 6px 10px;
     border: 1px solid #e2e8f0;
-    border-radius: 12px;
+    border-radius: 10px;
     background: #f8fafc;
 }
 .unassessed-details summary {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px 10px;
+    gap: 6px 8px;
     cursor: pointer;
     list-style: none;
 }
@@ -375,33 +527,26 @@
 .unassessed-details summary h3 {
     margin: 0;
     color: #0f172a;
-    font-size: 13.5px;
+    font-size: 11.8px;
     font-weight: 800;
 }
 .unassessed-details summary .unassessed-count {
-    padding: 2px 8px;
+    padding: 1px 7px;
     border-radius: 999px;
     background: #e2e8f0;
     color: #334155;
-    font-size: 11.5px;
+    font-size: 10.8px;
     font-weight: 800;
-}
-.unassessed-details summary .unassessed-names {
-    order: 1;
-    flex-basis: 100%;
-    color: #64748b;
-    font-size: 12.5px;
-    line-height: 1.55;
 }
 .unassessed-details summary::after {
     content: "자세히 ▾";
     margin-left: auto;
-    padding: 4px 10px;
+    padding: 2px 8px;
     border: 1px solid #cbd5e1;
     border-radius: 999px;
     background: #ffffff;
     color: #1d4ed8;
-    font-size: 12px;
+    font-size: 10.8px;
     font-weight: 700;
 }
 .unassessed-details[open] summary {
@@ -576,6 +721,59 @@
     color: #475569;
     font-size: 11px;
     font-weight: 800;
+}
+.scene-inspector .rule-panel {
+    margin-top: 0;
+}
+.rule-panel.studio-inspector-card .scope-body {
+    gap: 6px;
+    padding: 0;
+}
+.rule-panel.studio-inspector-card .scope-answer {
+    gap: 7px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+}
+.scope-meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+.scope-title-inline {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+.scope-title-inline h2 {
+    margin: 0;
+    font-size: 13.5px;
+    font-weight: 800;
+    color: #0f172a;
+    line-height: 1.25;
+}
+.scope-badge {
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #eff6ff;
+    color: #1d4ed8;
+    font-size: 10.8px;
+    font-weight: 800;
+}
+.scope-sub-meta {
+    color: #64748b;
+    font-size: 10.8px;
+    font-weight: 600;
+}
+.scope-scene-note {
+    color: #64748b;
+    font-size: 12px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
 }
 
 @media (max-width: 600px) {
