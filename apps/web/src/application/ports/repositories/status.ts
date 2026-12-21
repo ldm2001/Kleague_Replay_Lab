@@ -89,6 +89,8 @@ export type SceneMetricSnapshot = Readonly<{
     contactMaxMs?: number | null;
     // 동시 근접 충격 프레임의 페널티박스 경계 부호 거리 중앙값 미터
     contactBoxMarginM?: number | null;
+    // 근접 접촉 뒤 1초 안에 인접 쌍의 상체 기울기가 뒤따른 근접 프레임 수
+    contactFallFrames?: number | null;
 }>;
 
 // 후보 화면 모델

@@ -185,7 +185,7 @@ def archiveRows(path):
         return [json.loads(line) for line in packed]
 
 # 판본 3의 전체 47개 측정 항목·단위·정적 기하 계산 확인
-def test_v3_schema_and_geometry():
+def test_v3_measurements():
     # 확장 판본 관측기 생성
     engine = InteractionObservations(SOURCE_SHA, compensated=True, rich=True)
     # 첫 표본에 공과 상승 발목 및 구부린 무릎 설정
@@ -284,7 +284,7 @@ def test_v3_signed_radial_speeds():
     assert m["ballDirectionChange"]["reasons"] == ["PREVIOUS_BALL_VELOCITY_UNAVAILABLE"]
 
 # 단일 공 선택·복수 공 모호성·미검출 및 공 속력·방향 꺾임 각도 확인
-def test_v3_ball_selection_and_deflection():
+def test_v3_ball_motion():
     # 확장 판본 관측기 생성
     engine = InteractionObservations(SOURCE_SHA, compensated=True, rich=True)
     # 공이 없는 표본에서 미검출 사유 확인
@@ -377,7 +377,7 @@ def test_v3_ball_selection_and_deflection():
     assert f6["ballDirectionChange"]["reasons"] == ["PREVIOUS_BALL_VELOCITY_UNAVAILABLE"]
 
 # 퇴화 관절·하체 누락·판본 1과 판본 2 호환 유지 확인
-def test_v3_edge_cases_and_v1_v2_compatibility():
+def test_v3_compatibility():
     # 판본 1과 판본 2 출력이 기존과 동일하게 유지됨 확인
     v1_row = InteractionObservations(SOURCE_SHA).update(richFrame(0), "shot-0")[0]
     v2_row = InteractionObservations(SOURCE_SHA, compensated=True).update(
@@ -411,7 +411,7 @@ def test_v3_edge_cases_and_v1_v2_compatibility():
     assert m["aMaxAnkleHeight"]["reasons"] == ["KEYPOINT_NOT_AVAILABLE"]
 
 # 부호 있는 측정의 음수 허용과 비부호 측정의 음수 거부 확인
-def test_v3_signed_and_unsigned_validation():
+def test_v3_sign_validation():
     # 부호 있는 값이 모두 실측되는 둘째 표본 생성
     engine = InteractionObservations(SOURCE_SHA, rich=True)
     engine.update(

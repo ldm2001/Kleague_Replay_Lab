@@ -268,6 +268,7 @@ def tracking(
     # 추적 단계 진행률을 20에서 27 구간으로 사상할 보고기 구성
     last_percent: int | None = None
 
+    # 추적 진행 비율을 20에서 27 구간 진행률로 바꿔 변화 시에만 보고
     def status(done: int, total: int) -> None:
         nonlocal last_percent
         if progress is None:

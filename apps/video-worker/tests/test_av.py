@@ -21,8 +21,10 @@ from replay_video.infrastructure.streams import ClipAudioResult
 def visualPayload():
     # 시각 비교의 기준이 되는 고정 보고서 계약 반환
     return {
+        # 보고서 판 번호와 파이프라인 판
         "schema_version": 2,
         "pipeline_version": "video-local-observers-v1",
+        # 합성 영상 메타데이터
         "video": {
             "source_name": "fixture.mkv",
             "duration_ms": 1500,
@@ -32,10 +34,12 @@ def visualPayload():
             "frame_count": 30,
             "codec": "ffv1",
         },
+        # 장면과 후보와 근거와 한계의 최소 항목
         "shots": [{"index": 1}],
         "candidates": [{"index": 1, "reasons": ["CHANGE"]}],
         "evidence": [{"kind": "CLIP", "path": "old.mp4"}],
         "limitations": ["contact_fact_extraction_unverified"],
+        # 완료 상태 인식 실행의 범위와 요약과 관측과 사건
         "perception": {
             "sourceSha256": "a" * 64,
             "schemaVersion": "perception-run-v1",

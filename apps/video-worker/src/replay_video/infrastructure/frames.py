@@ -11,6 +11,7 @@ from .streams import decoderArgs, mediaStreams
 
 # 원본 스트림의 정수 시각과 시간 단위 및 코덱 이름 반환
 def timelineStream(source: Path) -> tuple[int, Fraction, Fraction, str | None]:
+    # 첨부 그림을 제외한 첫 영상 스트림 선택
     streams = mediaStreams(source)
     video = next(
         (
@@ -25,6 +26,7 @@ def timelineStream(source: Path) -> tuple[int, Fraction, Fraction, str | None]:
     )
     if video is None:
         raise RuntimeError("video-stream-missing")
+    # 스트림 번호와 시작 시각과 시간 단위 유효성 확인
     try:
         index = video["index"]
         start = video["start_pts"]
@@ -39,6 +41,7 @@ def timelineStream(source: Path) -> tuple[int, Fraction, Fraction, str | None]:
             raise ValueError("time_base")
     except (KeyError, TypeError, ValueError, ZeroDivisionError):
         raise RuntimeError("frame-timeline-origin-unavailable") from None
+    # 코덱 이름과 초 단위 시작 시각 반환
     codec = str(video["codec_name"]) if isinstance(video.get("codec_name"), str) else None
     return index, scale, Fraction(start) * scale, codec
 
@@ -49,15 +52,19 @@ def timeline(source: Path) -> tuple[int, Fraction, Fraction]:
 
 # 같은 디코딩 실행에서 나온 단일 프레임의 정확한 시각 반환
 def timestamp(log: str, origin: Fraction, requested_ms: int) -> int:
+    # 근거 필터의 showinfo 기록 줄만 추출
     lines = [line for line in log.splitlines() if "[showinfo@evidence @" in line]
+    # 시간 단위 설정 줄과 프레임 기록 줄 분리
     scales = [
         match.group(1)
         for line in lines
         if (match := re.search(r"config in time_base:\s*(\S+)", line))
     ]
     records = [line for line in lines if re.search(r"\bn:\s*\S+", line)]
+    # 설정과 프레임 기록이 각각 한 줄일 때만 사용
     if len(scales) != 1 or len(records) != 1:
         raise RuntimeError("frame-timestamp-unavailable")
+    # 첫 프레임 표시 시각과 시간 단위 해석
     try:
         scale = Fraction(scales[0].rstrip(","))
         match = re.search(r"\bn:\s*0\s+pts:\s*(-?\d+)\s", records[0])
@@ -68,6 +75,7 @@ def timestamp(log: str, origin: Fraction, requested_ms: int) -> int:
             raise ValueError("timestamp")
     except (ValueError, ZeroDivisionError):
         raise RuntimeError("frame-timestamp-unavailable") from None
+    # 기준 시각 대비 실제 시각 계산과 요청 시각 이전 프레임 거부
     actual = pts * scale - origin
     if actual < 0 or actual < Fraction(requested_ms, 1000):
         raise RuntimeError("frame-timestamp-out-of-bounds")

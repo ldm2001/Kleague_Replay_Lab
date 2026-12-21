@@ -57,6 +57,7 @@ def test_progressive_flag(tmp_path: Path, monkeypatch) -> None:
 
 # 2단계 보강이 1단계 증거와 추적을 재사용하고 재인코딩 없이 관측·음향 보고서를 생성하는지 확인
 def test_enrichment_cache(tmp_path: Path) -> None:
+    # 원본 영상과 출력 위치와 1단계 식별자 준비
     source = tmp_path / "source.mp4"
     source.write_bytes(b"video-bytes")
     source_sha = hashlib.sha256(b"video-bytes").hexdigest()
@@ -65,6 +66,7 @@ def test_enrichment_cache(tmp_path: Path) -> None:
     clip_sha = "b" * 64
     analysis_id = "11111111-1111-4111-8111-111111111111"
     phase1_job_id = "22222222-2222-4222-8222-222222222222"
+    # 1단계가 저장한 추적 요약
     tracking_summary = {
         "schema_version": 1,
         "status": "TRACKED",
@@ -75,6 +77,7 @@ def test_enrichment_cache(tmp_path: Path) -> None:
         "track_count": 1,
         "longest_track_samples": 10,
     }
+    # 1단계 장면과 득점 그래픽 후보와 프레임·클립 근거를 담은 문맥
     context = {
         "phase1JobId": phase1_job_id,
         "shots": [
@@ -135,11 +138,13 @@ def test_enrichment_cache(tmp_path: Path) -> None:
 
     # 로컬 관측기 모형
     def stubScan(_source: Path, dest: Path, **_kwargs):
+        # 머리 행만 있는 압축 관측 파일 기록
         dest.mkdir(parents=True, exist_ok=True)
         raw_path = dest / "perception.jsonl.gz"
         with gzip.open(raw_path, "wt", encoding="utf-8") as stream:
             stream.write(json.dumps({"kind": "HEADER", "sourceSha256": source_sha}) + "\n")
         raw_bytes = raw_path.read_bytes()
+        # 파일 해시와 크기를 담은 완료 상태 실행 요약 반환
         return {
             "schemaVersion": "perception-run-v2",
             "sourceSha256": source_sha,
@@ -161,6 +166,7 @@ def test_enrichment_cache(tmp_path: Path) -> None:
             "summary": {"truncated": False, "reasons": []},
             "links": [],
             "observations": [],
+            # 3초 부근의 근접 상호작용 한 건
             "interactions": [
                 {
                     "id": "interaction-1",
@@ -171,6 +177,7 @@ def test_enrichment_cache(tmp_path: Path) -> None:
                     "reasons": ["PROXIMITY_ONLY"],
                 }
             ],
+            # 같은 구간의 휘슬 유사음 단서 한 건
             "audio": {
                 "schemaVersion": "audio-observations-v1",
                 "sourceSha256": source_sha,
@@ -202,6 +209,7 @@ def test_enrichment_cache(tmp_path: Path) -> None:
         evidence_calls.append((args, kwargs))
         return ()
 
+    # 모형 관측기를 연결한 인식 어댑터와 영상 메타데이터 구성
     adapter = PerceptionAdapter(
         observe=stubScan,
         audio_enabled=True,
@@ -209,6 +217,7 @@ def test_enrichment_cache(tmp_path: Path) -> None:
         preserve_existing_tracking=True,
     )
     metadata = VideoMetadata(source, 10_000, 1920, 1080, 30.0, 300, "h264")
+    # 1단계 문맥으로 2단계 보강 실행
     result = enrichment(
         source,
         output,
@@ -218,21 +227,25 @@ def test_enrichment_cache(tmp_path: Path) -> None:
         evidence_builder=stubEvidence,
         source_has_audio=True,
     )
+    # 근거 재생성 없이 기존 추적 요약과 근거 두 건 재사용 확인
     assert result.pipeline_version == AV_OBSERVER_PIPELINE_VERSION
     assert evidence_calls == []
     assert result.candidates[0].tracking == tracking_summary
     report = json.loads(result.report_path.read_text(encoding="utf-8"))
     assert len(report["evidence"]) == 2
     assert all(item["reused"] is True for item in report["evidence"])
+    # 인식 사건과 음향 연결이 재사용 클립 근거를 가리키는지 확인
     assert report["perception"]["incidents"][0]["evidenceIndices"] == [1]
     assert report["perception"]["audio"]["associations"][0]["evidenceIndices"] == [1]
 
 # 재사용 증거와 신규 로컬 증거 혼합 시 순번 유지와 재업로드 생략 확인
 def test_artifacts_reused_order(tmp_path: Path) -> None:
+    # 새 클립 파일과 재사용 클립의 해시 준비
     new_clip = tmp_path / "candidate-0001.mp4"
     new_clip.write_bytes(b"new-clip-bytes")
     new_sha = hashlib.sha256(b"new-clip-bytes").hexdigest()
     reused_sha = "c" * 64
+    # 1단계와 2단계 작업 번호로 재사용 키와 새 업로드 기대 키 구성
     analysis_id = "11111111-1111-4111-8111-111111111111"
     phase1_job_id = "22222222-2222-4222-8222-222222222222"
     phase2_job_id = "33333333-3333-4333-8333-333333333333"
@@ -267,6 +280,7 @@ def test_artifacts_reused_order(tmp_path: Path) -> None:
         def put(self, url, source, _content_type, _headers=None):
             uploads.append((url, source))
 
+    # 재사용 근거 한 건과 새 근거 한 건을 2단계 작업으로 전달
     item = {
         "analysisId": analysis_id,
         "jobId": phase2_job_id,
@@ -297,9 +311,11 @@ def test_artifacts_reused_order(tmp_path: Path) -> None:
             },
         ],
     )
+    # 새 파일만 업로드 권한 요청과 업로드 대상인지 확인
     assert len(grant_requests) == 1
     assert [entry["name"] for entry in grant_requests[0]] == ["candidate-0001.mp4"]
     assert len(uploads) == 1
+    # 재사용 근거의 기존 키 유지와 새 근거의 2단계 키 확인
     assert output[0]["objectKey"] == reused_key
     assert output[0]["contentSha256"] == reused_sha
     assert output[1]["objectKey"] == expected_new_key

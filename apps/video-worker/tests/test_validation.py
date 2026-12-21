@@ -72,12 +72,14 @@ def test_unavailable(cases):
 
 # 미확인 정답과 예측의 독립 집계 확인
 def test_metrics():
+    # 정답과 예측의 여덟 가지 조합
     pairs = [
         ("CONFIRMED", "CONFIRMED"), ("REFUTED", "CONFIRMED"),
         ("CONFIRMED", "REFUTED"), ("REFUTED", "REFUTED"),
         ("CONFIRMED", "UNKNOWN"), ("REFUTED", "UNKNOWN"),
         ("UNKNOWN", "CONFIRMED"), ("UNKNOWN", "UNKNOWN"),
     ]
+    # 조합마다 시각이 다른 사례와 예측 항목 구성
     cases = [
         {
             **sample(),
@@ -90,16 +92,19 @@ def test_metrics():
         for i, (truth, _) in enumerate(pairs)
     ]
     entries = [predictionItem(case, pair[1]) for case, pair in zip(cases, pairs)]
+    # 평가 실행 후 혼동 행렬과 미확인 집계 확인
     result = evalResult(labels(cases), predictionDoc(entries))
     stat = result["facts"][FACT]
     assert result["status"] == "MEASURED"
     assert [stat[k] for k in ("tp", "fp", "fn", "tn")] == [1, 1, 2, 1]
     assert stat["unknownPredictionCount"] == 3
     assert stat["unknownTruthCount"] == 2
+    # 정밀도와 재현율과 응답 범위와 보류 비율 확인
     assert stat["precision"] == 0.5
     assert stat["recall"] == 1 / 3
     assert stat["coverage"] == 4 / 6
     assert stat["abstention"] == 2 / 6
+    # 사례 집계와 표본이 없는 사실의 정밀도 없음 확인
     assert result["counts"] == {"total": 8, "development": 0, "evaluation": 8,
                                "scorable": 6, "missingPrediction": 0}
     assert result["facts"]["observations.directionObserved"]["precision"] is None
@@ -212,6 +217,7 @@ def test_invalid_prediction(key, value):
 
 # 누락 필드와 중복 사례 및 두 판본 교차의 거부 확인
 def test_invalid_document():
+    # 형식과 스키마 판과 중복이 잘못된 정답 문서 거부
     for label in [None, {}, {**labels(), "cases": {}},
                   {**labels(), "schemaVersion": "holding-labels-v1"},
                   {**labels(), "schemaVersion": "holding-validation-v1"},
@@ -219,6 +225,7 @@ def test_invalid_document():
                   predictionDoc(), labels([sample(), sample()])]:
         with pytest.raises(ValueError):
             evalResult(label)
+    # 형식과 스키마 판과 생산자가 잘못된 예측 문서 거부
     for prediction in [None, {}, {**predictionDoc(), "predictions": {}},
                        {**predictionDoc(), "schemaVersion": "holding-labels-v1"},
                        {**predictionDoc(), "schemaVersion": "holding-labels-v2"},
@@ -227,11 +234,13 @@ def test_invalid_document():
                        labels([sample()])]:
         with pytest.raises(ValueError):
             evaluation(labels([sample()]), prediction)
+    # 정답 사례의 필수 필드가 하나라도 빠지면 거부
     for key in sample():
         case = sample()
         del case[key]
         with pytest.raises(ValueError):
             evalResult(labels([case]))
+    # 예측 항목의 필수 필드가 하나라도 빠지면 거부
     for key in predictionItem(sample(), "CONFIRMED"):
         entry = predictionItem(sample(), "CONFIRMED")
         del entry[key]
@@ -402,12 +411,14 @@ def test_box_values(field, bad):
 # 같은 인물의 동일 상자와 교차 역할 일치 및 서로 다른 시각 허용 확인
 def test_person_box_consistency():
     first = sample()
+    # 허용 오차 안의 미세한 상자 차이
     second = {
         **sample(),
         "id": "case-2",
         "factKey": "observations.gripMaintained",
         "actorBox": [10 + 5e-7, 20.0, 60.0, 120.0],
     }
+    # 역할만 바뀌고 사람별 상자는 같은 사례
     swapped = {
         **sample(),
         "id": "case-3",
@@ -416,6 +427,7 @@ def test_person_box_consistency():
         "actorBox": [70, 20, 120, 120],
         "targetBox": [10, 20, 60, 120],
     }
+    # 다른 시각의 다른 상자
     later = {
         **sample(),
         "id": "case-4",
@@ -424,6 +436,7 @@ def test_person_box_consistency():
         "referenceTimeMs": 1500,
         "actorBox": [100, 20, 150, 120],
     }
+    # 다른 영상의 다른 상자
     otherSource = {
         **sample(),
         "id": "case-5",
@@ -432,6 +445,7 @@ def test_person_box_consistency():
         "eventId": "event-2",
         "actorBox": [200, 20, 250, 120],
     }
+    # 다른 사람이 같은 상자를 쓰는 사례
     overlap = {
         **sample(),
         "id": "case-6",
@@ -439,6 +453,7 @@ def test_person_box_consistency():
         "targetId": "player-3",
         "targetBox": [10, 20, 60, 120],
     }
+    # 여섯 사례 모두 충돌 없이 평가 대상으로 수용 확인
     result = evalResult(labels([first, second, swapped, later, otherSource, overlap]))
     assert result["counts"]["evaluation"] == 6
     assert result["semanticValidation"] == "NOT_APPROVED"
@@ -446,19 +461,23 @@ def test_person_box_consistency():
 # 같은 원본 기준 시각 인물 ID의 서로 다른 상자 거부 확인
 def test_person_box_conflict():
     base = sample()
+    # 같은 시각 같은 사람의 상자가 달라지는 네 가지 사례
     conflicts = [
+        # 같은 행위자의 다른 상자
         {
             **base,
             "id": "same-actor",
             "factKey": "observations.gripMaintained",
             "actorBox": [15, 20, 65, 120],
         },
+        # 같은 대상의 다른 상자
         {
             **base,
             "id": "same-target",
             "factKey": "observations.gripMaintained",
             "targetBox": [75, 20, 125, 120],
         },
+        # 역할이 바뀐 같은 사람의 다른 상자
         {
             **base,
             "id": "cross-role",
@@ -467,6 +486,7 @@ def test_person_box_conflict():
             "actorBox": [70, 20, 120, 120],
             "targetBox": [12, 20, 62, 120],
         },
+        # 허용 오차를 넘는 미세한 차이
         {
             **base,
             "id": "over-epsilon",
@@ -474,6 +494,7 @@ def test_person_box_conflict():
             "actorBox": [10 + 1e-5, 20, 60, 120],
         },
     ]
+    # 기준 사례와 함께 넣으면 상자 충돌로 거부
     for conflict in conflicts:
         with pytest.raises(ValueError, match="conflicting person box"):
             evalResult(labels([base, conflict]))
@@ -497,11 +518,13 @@ def test_iou_invalid(bad):
 # 기준 시각 인식 추적의 유일 대응과 일치 결합 확인
 def test_correspondence_pair():
     case = sample()
+    # 행위자와 대상에 정확히 겹치는 추적과 무관한 추적 구성
     tracks = {
         "track-1": [10, 20, 60, 120],
         "track-2": [70, 20, 120, 120],
         "track-3": [200, 200, 250, 300],
     }
+    # 고정 추적 없이 두 사람 모두 대응 확인
     plain = correspondence(case, tracks)
     assert plain == {
         "status": "MATCHED",
@@ -510,8 +533,10 @@ def test_correspondence_pair():
         "actorIou": pytest.approx(1.0),
         "targetIou": pytest.approx(1.0),
     }
+    # 고정 추적 쌍이 일치할 때 대응 확인
     checked = correspondence(case, tracks, bound=("track-1", "track-2"))
     assert checked["status"] == "MATCHED"
+    # 겹침이 문턱과 같은 경계값에서 대응 확인
     edgeCase = {**case, "actorBox": [0, 0, 10, 10], "targetBox": [50, 0, 60, 10]}
     edgeTracks = {"t1": (0, 0, 10, 4), "t2": (50, 0, 60, 4)}
     edge = correspondence(edgeCase, edgeTracks, threshold=0.4, bound=("t1", "t2"))
@@ -522,6 +547,7 @@ def test_correspondence_pair():
 # 추적 부재와 임계값 미달과 동률 및 동일 추적 충돌의 기권 보존 확인
 def test_correspondence_abstention():
     case = sample()
+    # 추적이 하나도 없으면 보류
     empty = correspondence(case, {})
     assert empty == {
         "status": "ABSTAIN",
@@ -530,6 +556,7 @@ def test_correspondence_abstention():
         "actorIou": None,
         "targetIou": None,
     }
+    # 대상 상자와 겹치는 추적이 없으면 보류
     missingTarget = correspondence(
         case,
         {"track-1": [10, 20, 60, 120], "track-2": [300, 300, 350, 400]},
@@ -539,6 +566,7 @@ def test_correspondence_abstention():
     assert missingTarget["actorTrack"] == "track-1"
     assert missingTarget["targetTrack"] is None
     assert missingTarget["targetIou"] == pytest.approx(0.0)
+    # 겹침이 문턱보다 낮으면 보류
     belowThreshold = correspondence(
         {**case, "actorBox": [0, 0, 10, 10], "targetBox": [50, 0, 60, 10]},
         {"t1": [6, 0, 16, 10], "t2": [50, 0, 60, 10]},
@@ -546,6 +574,7 @@ def test_correspondence_abstention():
     assert belowThreshold["status"] == "ABSTAIN"
     assert belowThreshold["actorTrack"] is None
     assert belowThreshold["actorIou"] == pytest.approx(0.25)
+    # 두 사람이 같은 추적에 대응되면 보류
     collision = correspondence(
         {**case, "actorBox": [0, 0, 10, 10], "targetBox": [1, 0, 11, 10]},
         {"t1": [0, 0, 10, 10]},
@@ -553,6 +582,7 @@ def test_correspondence_abstention():
     assert collision["status"] == "ABSTAIN"
     assert collision["actorTrack"] == "t1"
     assert collision["targetTrack"] == "t1"
+    # 같은 겹침의 추적이 둘이면 행위자 대응 보류
     tie = correspondence(
         case,
         {

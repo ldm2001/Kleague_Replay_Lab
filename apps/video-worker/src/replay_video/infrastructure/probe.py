@@ -135,6 +135,7 @@ def remoteMeta(url: str, source_label: Path) -> VideoMetadata | None:
     # 허용된 HTTP 계열 주소만 범위 조회 시도
     if not url.startswith(("http://", "https://")):
         return None
+    # 허용 프로토콜을 제한한 ffprobe 조회 명령 구성
     command = [
         "ffprobe",
         "-v",
@@ -147,12 +148,14 @@ def remoteMeta(url: str, source_label: Path) -> VideoMetadata | None:
         "-show_format",
         url,
     ]
+    # 실행 실패나 시간 초과나 비정상 종료 시 없음 반환
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=15, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if result.returncode != 0:
         return None
+    # 출력 JSON 해석과 첫 영상 스트림 선택
     try:
         payload = json.loads(result.stdout)
     except json.JSONDecodeError:
@@ -166,6 +169,7 @@ def remoteMeta(url: str, source_label: Path) -> VideoMetadata | None:
     )
     if not isinstance(stream, dict):
         return None
+    # 해상도와 프레임률과 길이와 프레임 수 계산
     width = int(number(stream.get("width")))
     height = int(number(stream.get("height")))
     frame_rate = fps(stream.get("avg_frame_rate") or stream.get("r_frame_rate"))
@@ -173,6 +177,7 @@ def remoteMeta(url: str, source_label: Path) -> VideoMetadata | None:
     duration = number(stream.get("duration"), number(format_payload.get("duration")))
     frame_count = int(number(stream.get("nb_frames"), duration * frame_rate))
     codec = str(stream.get("codec_name") or "unknown")
+    # 값이 하나라도 유효하지 않으면 없음 반환
     if width <= 0 or height <= 0 or frame_rate <= 0 or duration <= 0 or frame_count <= 0:
         return None
     return VideoMetadata(

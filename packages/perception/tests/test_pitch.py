@@ -15,7 +15,7 @@ from replay_perception.pitch import (
     PitchCalibrator,
     PitchEstimate,
     _KEYPOINT_WORLD_M,
-    _solveHomography,
+    homographyFit,
     boxMargin,
     pitchPoint,
     propagatePitch,
@@ -37,7 +37,7 @@ def syntheticHomography(width: int = 1920, height: int = 1080) -> np.ndarray:
     return matrix
 
 # 표준 FIFA 페널티박스 안팎 및 경계선 부호 거리 계산 확인
-def test_box_margin_and_projection() -> None:
+def test_box_margin() -> None:
     # 왼쪽 페널티박스 내부는 음수
     assert boxMargin(10.0, 34.0) == pytest.approx(-6.5)
     # 오른쪽 페널티박스 내부는 음수
@@ -58,7 +58,7 @@ def test_box_margin_and_projection() -> None:
     assert pitchPoint(np.zeros((3, 3)), 100.0, 100.0) is None
 
 # 클린룸 OpenCV 호모그래피 추정과 공선 점 및 고오차 기각 확인
-def test_solve_homography_and_guards() -> None:
+def test_homography_guards() -> None:
     h_w2i = syntheticHomography()
     world_pts = []
     image_pts = []
@@ -68,7 +68,7 @@ def test_solve_homography_and_guards() -> None:
         world_pts.append((wx, wy))
         image_pts.append((float(vec[0] / vec[2]), float(vec[1] / vec[2])))
 
-    est = _solveHomography(world_pts, image_pts, 1920, 1080, "kp_only")
+    est = homographyFit(world_pts, image_pts, 1920, 1080, "kp_only")
     assert est is not None
     assert est.inlier_count == len(world_pts)
     assert est.reproj_error_px < 0.05
@@ -78,7 +78,7 @@ def test_solve_homography_and_guards() -> None:
     # 동일 직선 위 4점은 볼록 껍질 면적 부족으로 기각
     collinear_w = [(0.0, 0.0), (20.0, 0.0), (50.0, 0.0), (100.0, 0.0)]
     collinear_i = [(100.0, 200.0), (400.0, 200.0), (900.0, 200.0), (1500.0, 200.0)]
-    assert _solveHomography(collinear_w, collinear_i, 1920, 1080, "kp_only") is None
+    assert homographyFit(collinear_w, collinear_i, 1920, 1080, "kp_only") is None
 
 # 카메라 평행이동 아핀 변환을 통한 피치 호모그래피 중간 프레임 전파 확인
 def test_propagate_pitch_affine() -> None:
@@ -104,7 +104,7 @@ def test_propagate_pitch_affine() -> None:
     assert propagatePitch(base, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], 1920, 1080) is None
 
 # 피치 보정기 장치 검증과 적응형 키포인트 우선 및 라인 폴백 확인
-def test_pitch_calibrator_adaptive_fallback(monkeypatch, tmp_path) -> None:
+def test_calibrator_fallback(monkeypatch, tmp_path) -> None:
     h_w2i = syntheticHomography()
     metadata = {
         "manifest_version": 1,
@@ -190,7 +190,7 @@ def test_pitch_calibrator_adaptive_fallback(monkeypatch, tmp_path) -> None:
         cal.predict(np.zeros((10, 10), dtype=np.uint8))
 
 # 운영 관측 파이프라인의 500ms 희소 피치 키프레임과 아핀 중간 전파 확인
-def test_operational_sparse_pitch_propagation(monkeypatch, tmp_path) -> None:
+def test_pitch_propagation(monkeypatch, tmp_path) -> None:
     source = tmp_path / "clip.mp4"
     source.write_bytes(b"synthetic-video-payload")
     h_w2i = syntheticHomography()

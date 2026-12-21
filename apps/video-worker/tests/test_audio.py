@@ -360,19 +360,23 @@ def offsetMedia(path: Path) -> None:
 def silentMedia(path: Path) -> None:
     # 외부 미디어 도구로 합성 시험 파일 생성
     ffmpegTool(
+        # 검은 화면 반 초 영상 입력
         "-f",
         "lavfi",
         "-i",
         "color=c=black:s=64x64:r=10:d=0.5",
+        # 무음 스테레오 반 초 음성 입력
         "-f",
         "lavfi",
         "-i",
         "anullsrc=r=24000:cl=stereo:d=0.5",
+        # 영상과 음성을 한 줄기씩 골라 짧은 쪽 길이에 맞춤
         "-map",
         "0:v:0",
         "-map",
         "1:a:0",
         "-shortest",
+        # 무손실 영상과 비압축 음성으로 기록
         "-c:v",
         "ffv1",
         "-c:a",

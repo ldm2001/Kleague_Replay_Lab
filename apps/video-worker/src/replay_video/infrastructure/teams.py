@@ -38,7 +38,7 @@ class TeamPalette:
     outlier_limit: float
 
 # 두 상자 간 교집합 대 합집합 비율 계산
-def _boxIou(
+def boxIou(
     first: tuple[float, float, float, float],
     second: tuple[float, float, float, float],
 ) -> float:
@@ -55,7 +55,7 @@ def _boxIou(
     return inter / denom if denom > 0.0 else 0.0
 
 # 두 CIE Lab 색상 좌표 사이 유클리드 색차 계산
-def _labDistance(
+def labDistance(
     first: tuple[float, float, float],
     second: tuple[float, float, float],
 ) -> float:
@@ -113,7 +113,7 @@ def isolatedIndices(
     selected: list[int] = []
     for idx in range(count):
         box = boxes[idx]
-        if all(_boxIou(box, boxes[other]) <= max_iou for other in range(count) if other != idx):
+        if all(boxIou(box, boxes[other]) <= max_iou for other in range(count) if other != idx):
             selected.append(idx)
     return tuple(selected)
 
@@ -144,7 +144,7 @@ def teamPalette(samples: Sequence[tuple[float, float, float]]) -> TeamPalette | 
         return None
     c0 = (float(centers[0, 0]), float(centers[0, 1]), float(centers[0, 2]))
     c1 = (float(centers[1, 0]), float(centers[1, 1]), float(centers[1, 2]))
-    delta_e = _labDistance(c0, c1)
+    delta_e = labDistance(c0, c1)
     if delta_e < _MIN_DELTA_E:
         return None
     # 밝기 순으로 어두운 팀 A와 밝은 팀 B 중심 고정 정렬
@@ -164,8 +164,8 @@ def labTag(
 ) -> str | None:
     if lab is None or palette is None:
         return None
-    dist_a = _labDistance(lab, palette.center_a)
-    dist_b = _labDistance(lab, palette.center_b)
+    dist_a = labDistance(lab, palette.center_a)
+    dist_b = labDistance(lab, palette.center_b)
     if min(dist_a, dist_b) > palette.outlier_limit:
         return "OUTLIER"
     if abs(dist_a - dist_b) < _AMBIGUOUS_MARGIN:
@@ -191,6 +191,7 @@ def torsoLabRgb(
     rgb: np.ndarray,
     box: tuple[float, float, float, float],
 ) -> tuple[float, float, float] | None:
+    # 3채널 영상과 넓이가 있는 상자만 처리
     if rgb.size == 0 or rgb.ndim != 3 or rgb.shape[2] != 3:
         return None
     fh, fw = rgb.shape[:2]
@@ -199,6 +200,7 @@ def torsoLabRgb(
     bh = y2 - y1
     if bw <= 0.0 or bh <= 0.0:
         return None
+    # 상자 가운데 위쪽의 상의 영역 좌표 계산
     cx1 = max(0, min(fw - 1, int(round(x1 + bw * 0.22))))
     cx2 = max(cx1 + 1, min(fw, int(round(x1 + bw * 0.78))))
     cy1 = max(0, min(fh - 1, int(round(y1 + bh * 0.18))))
@@ -206,6 +208,7 @@ def torsoLabRgb(
     crop = rgb[cy1:cy2, cx1:cx2]
     if crop.shape[0] < 4 or crop.shape[1] < 4:
         return None
+    # 잔디색 화소를 제외하되 남은 화소가 적으면 전체 사용
     hsv = cv2.cvtColor(crop, cv2.COLOR_RGB2HSV)
     grass = cv2.inRange(hsv, _GRASS_LOW, _GRASS_HIGH)
     keep = grass == 0
@@ -216,6 +219,7 @@ def torsoLabRgb(
         pixels = lab_img.reshape(-1, 3)
     if pixels.size == 0:
         return None
+    # 화소 중앙값을 표준 Lab 범위로 환산해 반환
     med = np.median(pixels.astype(np.float32), axis=0)
     return (
         float(med[0]) * (100.0 / 255.0),
@@ -240,6 +244,7 @@ class TeamTracker:
         _continuity: int,
         _timestamp_ms: int,
     ) -> None:
+        # 추적 번호와 상자가 있는 사람 검출만 수집
         persons: list[tuple[str, tuple[float, float, float, float]]] = []
         for item in detections:
             label = getattr(item, "label", None)
@@ -249,28 +254,34 @@ class TeamTracker:
                 persons.append((track_id, tuple(float(v) for v in box)))
         if not persons:
             return
+        # 다른 선수와 과도하게 겹치지 않은 상자 순번 계산
         boxes = [item[1] for item in persons]
         isolated = set(isolatedIndices(boxes))
+        # 추적별 상의 색 표본을 최대 16개까지 수집
         for idx, (track_id, box) in enumerate(persons):
             bucket = self._labs.setdefault(track_id, [])
             if len(bucket) >= 16:
                 continue
+            # 겹친 상자는 표본이 2개 미만일 때만 사용
             if idx not in isolated and len(bucket) >= 2:
                 continue
             lab = torsoLabRgb(rgb, box)
             if lab is None:
                 continue
             bucket.append(lab)
+            # 팔레트 확정 전에는 고립 상자 표본을 보정용으로 보관
             if self.palette is None and idx in isolated and len(self._samples) < _MAX_CALIB_SAMPLES:
                 self._samples.append(lab)
 
     # 수집된 상체 Lab 표본으로 추적 조각별 최종 팀 표지 사전 반환
     def tags(self) -> dict[str, str]:
+        # 확정된 팔레트가 없으면 보정 표본으로 팔레트 계산
         active = self.palette if self.palette is not None else teamPalette(self._samples)
         if active is None:
             return {}
         self.palette = active
         resolved: dict[str, str] = {}
+        # 추적별 표본을 두 팀과 이상값으로 집계
         for track_id, samples in self._labs.items():
             counts = {"A": 0, "B": 0, "OUTLIER": 0}
             for lab in samples:
@@ -280,9 +291,11 @@ class TeamTracker:
             total = counts["A"] + counts["B"] + counts["OUTLIER"]
             if total == 0:
                 continue
+            # 이상값이 팀 표본보다 많으면 이상값으로 분류
             if counts["OUTLIER"] > counts["A"] + counts["B"]:
                 resolved[track_id] = "OUTLIER"
                 continue
+            # 한쪽 팀 표본 비율이 60퍼센트 이상일 때만 팀 확정
             team_votes = counts["A"] + counts["B"]
             if team_votes == 0:
                 continue

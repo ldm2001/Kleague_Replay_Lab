@@ -435,6 +435,7 @@ def perceptionDoc(
         "schemaVersion": "perception-run-v1",
         "sourceSha256": "a" * 64,
         "processingStatus": "COMPLETE",
+        # 1초 구간을 100밀리초 간격으로 모두 처리한 범위
         "coverage": {
             "startMs": 0,
             "endMs": 1000,
@@ -444,12 +445,14 @@ def perceptionDoc(
             "failedSamples": 0,
         },
         "models": [],
+        # 저장 경로와 실제 파일의 지문과 크기
         "artifact": {
             "path": stored_path,
             "contentType": "application/gzip",
             "contentSha256": content_sha256 or digest(artifact),
             "sizeBytes": artifact.stat().st_size,
         },
+        # 관측과 사건이 없는 빈 요약
         "summary": {
             "roleObservationCount": 0,
             "poseObservationCount": 0,

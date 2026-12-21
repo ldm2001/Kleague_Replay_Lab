@@ -16,6 +16,7 @@ from replay_video.validation import (
 # 유형별 기본 정답 사례 생성
 def caseDoc(action, factKey=None, split="EVALUATION", ballBox=None, includeBall=False):
     facts = ACTION_FACTS[action]
+    # 행동별 첫 사실을 기본으로 한 정답 사례 구성
     base = {
         "id": "case-1",
         "sourceSha256": "a" * 64,
@@ -36,8 +37,10 @@ def caseDoc(action, factKey=None, split="EVALUATION", ballBox=None, includeBall=
             "evidenceSha256": "b" * 64,
         },
     }
+    # 핸드볼이 아니면 대상 상자 추가
     if action != "HAND_ARM_BALL_CONTACT":
         base["targetBox"] = [70, 20, 120, 120]
+    # 공 상자는 요청 시에만 값 그대로 포함
     if includeBall:
         base["ballBox"] = ballBox
     return base
@@ -96,6 +99,7 @@ def test_pushing_validation():
 # 태클 유형 검증과 선택 공 상자 허용 및 잘못된 공 상자 거부 확인
 def test_tackle_validation():
     fact = "observations.ballContactBeforeOpponent"
+    # 공 상자 없음과 빈 값과 좌표 있음의 세 사례 구성
     withoutBall = caseDoc("TACKLE_MOTION", factKey=fact)
     nullBall = {
         **caseDoc("TACKLE_MOTION", factKey="observations.legExtended", ballBox=None, includeBall=True),
@@ -110,6 +114,7 @@ def test_tackle_validation():
         ),
         "id": "case-3",
     }
+    # 모든 사례를 확인으로 예측해 평가 실행
     cases = [withoutBall, nullBall, withBall]
     preds = [predItem(c, "CONFIRMED") for c in cases]
     result = evaluation(
@@ -117,12 +122,14 @@ def test_tackle_validation():
         predDoc("TACKLE_MOTION", preds),
         action="TACKLE_MOTION",
     )
+    # 태클 보고서 스키마와 사실별 집계 확인
     assert result["schemaVersion"] == "tackle-validation-report-v2"
     assert result["status"] == "MEASURED"
     assert list(result["facts"]) == list(ACTION_FACTS["TACKLE_MOTION"])
     assert result["facts"][fact]["tp"] == 1
     assert result["facts"]["observations.legExtended"]["tp"] == 1
     assert result["facts"]["observations.ballContact"]["tp"] == 1
+    # 뒤집힌 좌표와 음수와 잘못된 형식의 공 상자 거부
     for badBall in ([10, 10, 5, 20], [-1, 0, 10, 10], "bad", True):
         badCase = caseDoc("TACKLE_MOTION", ballBox=badBall, includeBall=True)
         with pytest.raises(ValueError, match="invalid box"):
@@ -134,6 +141,7 @@ def test_tackle_validation():
 
 # 핸드볼 단일 행위자 검증과 targetId null 및 targetBox 금지 확인
 def test_handball_validation():
+    # 공 상자 없음과 공 상자 있음과 공 상자 빈 값의 세 사례 구성
     first = caseDoc("HAND_ARM_BALL_CONTACT", factKey="observations.ballHandArmContact")
     second = {
         **caseDoc(
@@ -154,6 +162,7 @@ def test_handball_validation():
         "id": "case-3",
         "expected": "REFUTED",
     }
+    # 세 사실의 정답과 일치하는 예측으로 평가 실행
     cases = [first, second, third]
     preds = [predItem(first, "CONFIRMED"), predItem(second, "CONFIRMED"), predItem(third, "REFUTED")]
     result = evaluation(
@@ -161,12 +170,14 @@ def test_handball_validation():
         predDoc("HAND_ARM_BALL_CONTACT", preds),
         action="HAND_ARM_BALL_CONTACT",
     )
+    # 핸드볼 보고서 스키마와 사실별 집계 확인
     assert result["schemaVersion"] == "handball-validation-report-v2"
     assert result["status"] == "MEASURED"
     assert list(result["facts"]) == list(ACTION_FACTS["HAND_ARM_BALL_CONTACT"])
     assert result["facts"]["observations.ballHandArmContact"]["tp"] == 1
     assert result["facts"]["observations.armMovesTowardBall"]["tp"] == 1
     assert result["facts"]["observations.directGoalByActor"]["tn"] == 1
+    # 대상 선수 지정과 대상 상자 포함 사례 거부
     with pytest.raises(ValueError, match="handball target must be null"):
         evaluation(
             labelDoc("HAND_ARM_BALL_CONTACT", [{**first, "targetId": "player-2"}]),
@@ -179,6 +190,7 @@ def test_handball_validation():
             predDoc("HAND_ARM_BALL_CONTACT", []),
             action="HAND_ARM_BALL_CONTACT",
         )
+    # 같은 시각 같은 행위자의 다른 상자 거부
     conflict = {
         **second,
         "actorBox": [20, 20, 70, 120],
@@ -197,6 +209,7 @@ def test_handball_correspondence():
         "track-1": [10, 20, 60, 120],
         "track-2": [200, 200, 250, 300],
     }
+    # 행위자 한 명만 대응하고 대상 값은 비움 확인
     matched = correspondence(case, tracks, action="HAND_ARM_BALL_CONTACT")
     assert matched == {
         "status": "MATCHED",
@@ -205,8 +218,10 @@ def test_handball_correspondence():
         "actorIou": pytest.approx(1.0),
         "targetIou": None,
     }
+    # 고정 추적 문자열이 일치할 때 대응 확인
     checked = correspondence(case, tracks, bound="track-1", action="HAND_ARM_BALL_CONTACT")
     assert checked["status"] == "MATCHED"
+    # 추적이 없으면 보류
     abstained = correspondence(case, {}, action="HAND_ARM_BALL_CONTACT")
     assert abstained == {
         "status": "ABSTAIN",
@@ -215,6 +230,7 @@ def test_handball_correspondence():
         "actorIou": None,
         "targetIou": None,
     }
+    # 고정 추적 불일치와 쌍 형식과 대상 상자 포함 사례 거부
     with pytest.raises(ValueError, match="person correspondence mismatch"):
         correspondence(case, tracks, bound="track-2", action="HAND_ARM_BALL_CONTACT")
     with pytest.raises(ValueError, match="invalid bound tracks"):
@@ -227,7 +243,7 @@ def test_handball_correspondence():
         )
 
 # 미지원 행위 유형과 스키마 교차 오류 거부 확인
-def test_unsupported_action_and_cross_schema():
+def test_schema_rejection():
     case = caseDoc("TACKLE_MOTION")
     with pytest.raises(ValueError, match="unsupported action"):
         evaluation(labelDoc("TACKLE_MOTION", [case]), predDoc("TACKLE_MOTION", []), action="UNKNOWN")
@@ -271,11 +287,13 @@ def test_multitype_schema_files(action, slug):
 # CLI --action 인자의 다유형 검증 실행 확인
 @pytest.mark.parametrize("action", ["PUSHING_MOTION", "TACKLE_MOTION", "HAND_ARM_BALL_CONTACT"])
 def test_cli_multitype(tmp_path, action):
+    # 정답과 예측 문서를 파일로 기록
     case = caseDoc(action)
     labelsPath = tmp_path / "labels.json"
     predsPath = tmp_path / "preds.json"
     labelsPath.write_text(json.dumps(labelDoc(action, [case])))
     predsPath.write_text(json.dumps(predDoc(action, [predItem(case, "CONFIRMED")])))
+    # 소스 경로를 지정해 검증 모듈을 명령줄로 실행
     environment = dict(os.environ)
     environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
     run = subprocess.run(
@@ -293,6 +311,7 @@ def test_cli_multitype(tmp_path, action):
         check=False,
         env=environment,
     )
+    # 정상 종료와 행동별 보고서 스키마와 집계 확인
     assert run.returncode == 0, run.stderr
     output = json.loads(run.stdout)
     assert output["schemaVersion"] == ACTION_SCHEMAS[action][2]

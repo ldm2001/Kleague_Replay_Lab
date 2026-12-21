@@ -14,5 +14,5 @@
   ],
   "python.testing.cwd": "${workspaceFolder}",
   "typescript.tsdk": "${workspaceFolder}/node_modules/typescript/lib",
-  "python-envs.defaultEnvManager": "ms-python.python:venv"
+  "python-envs.defaultEnvManager": "ms-python.python:system"
 }

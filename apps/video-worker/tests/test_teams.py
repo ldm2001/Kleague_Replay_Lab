@@ -43,7 +43,7 @@ def paintedJersey(
     return frame
 
 # 상의 색상 추출의 잔디 제거와 형광 노랑 심판 보호 및 녹색 유니폼 폴백 확인
-def test_torso_grass_mask_and_neon_referee() -> None:
+def test_torso_color() -> None:
     box = (120.0, 60.0, 160.0, 150.0)
     navy_frame = paintedJersey((55, 25, 18))
     navy_lab = torsoLab(navy_frame, box)
@@ -70,7 +70,7 @@ def test_isolated_indices() -> None:
     assert isolatedIndices(boxes) == (2,)
 
 # 전역 팀 팔레트 보정과 심판 예외 분리 및 저대비 안전 해제 확인
-def test_palette_clustering_and_low_contrast_guard() -> None:
+def test_team_palette() -> None:
     navy = [(16.0 + (i % 3), 3.0, -20.0 + (i % 2)) for i in range(12)]
     white = [(88.0 - (i % 3), -1.0, 2.0 - (i % 2)) for i in range(12)]
     neon_ref = (94.0, -20.0, 82.0)
@@ -149,7 +149,7 @@ def test_av1_cpu_decoder_args(monkeypatch) -> None:
     assert decoderArgs("hevc") == ["-hwaccel", "videotoolbox"]
 
 # 2단계 추적 조각 다수결 팀 분류와 상호작용 동일 팀 필터링 확인
-def test_stage2_team_tracker_and_interaction_filter() -> None:
+def test_stage2_team_filter() -> None:
     @dataclass
     class TrackDet:
         label: str

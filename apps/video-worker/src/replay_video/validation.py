@@ -135,6 +135,7 @@ def bestTrack(target, trackMap, threshold):
 
 # 라벨 행위자 및 대상 상자와 기준 시각 인식 추적의 대응 판별
 def correspondence(case, tracks, threshold=0.4, bound=None, action="HOLDING_MOTION"):
+    # 행동 종류와 추적 목록과 겹침 문턱 형식 확인
     actionSpec(action)
     if not isinstance(tracks, Mapping):
         raise ValueError("invalid tracks")
@@ -144,6 +145,7 @@ def correspondence(case, tracks, threshold=0.4, bound=None, action="HOLDING_MOTI
         or not 0 < threshold <= 1
     ):
         raise ValueError("invalid threshold")
+    # 핸드볼은 행위자 한 명만 대응하고 고정 추적 값은 문자열 하나 허용
     singleActor = action == "HAND_ARM_BALL_CONTACT"
     if singleActor:
         if not isinstance(case, dict) or "actorBox" not in case or "targetBox" in case:
@@ -154,6 +156,7 @@ def correspondence(case, tracks, threshold=0.4, bound=None, action="HOLDING_MOTI
                 raise ValueError("invalid bound tracks")
             identifier(bound)
     else:
+        # 두 사람 행동은 두 상자와 서로 다른 고정 추적 쌍 확인
         if not isinstance(case, dict) or "actorBox" not in case or "targetBox" not in case:
             raise ValueError("invalid case")
         actorBox = box(case["actorBox"])
@@ -165,11 +168,14 @@ def correspondence(case, tracks, threshold=0.4, bound=None, action="HOLDING_MOTI
             identifier(bound[1])
             if bound[0] == bound[1]:
                 raise ValueError("invalid bound tracks")
+    # 추적 번호와 상자 형식 확인 후 대응 후보 구성
     trackMap = {}
     for trackId, candidate in tracks.items():
         identifier(trackId)
         trackMap[trackId] = box(candidate)
+    # 정답 상자와 가장 많이 겹치는 추적 선택
     actorTrack, actorIou = bestTrack(actorBox, trackMap, threshold)
+    # 행위자 추적이 없으면 보류하고 고정 추적과 다르면 거부
     if singleActor:
         if actorTrack is None:
             return {
@@ -188,6 +194,7 @@ def correspondence(case, tracks, threshold=0.4, bound=None, action="HOLDING_MOTI
             "actorIou": actorIou,
             "targetIou": None,
         }
+    # 대상 추적 선택과 미대응이나 동일 추적일 때 보류
     targetTrack, targetIou = bestTrack(targetBox, trackMap, threshold)
     if actorTrack is None or targetTrack is None or actorTrack == targetTrack:
         return {
@@ -197,6 +204,7 @@ def correspondence(case, tracks, threshold=0.4, bound=None, action="HOLDING_MOTI
             "actorIou": actorIou,
             "targetIou": targetIou,
         }
+    # 고정 추적 쌍과 다르면 거부하고 일치하면 대응 결과 반환
     if bound is not None and (bound[0], bound[1]) != (actorTrack, targetTrack):
         raise ValueError("person correspondence mismatch")
     return {
@@ -232,6 +240,7 @@ def proposition(entry, action="HOLDING_MOTION"):
 def caseKey(case, action="HOLDING_MOTION"):
     actionSpec(action)
     singleActor = action == "HAND_ARM_BALL_CONTACT"
+    # 핸드볼은 대상 상자가 없는 필수 필드 목록 사용
     required = (
         (
             "id", "sourceSha256", "matchId", "eventId", "split", "actorId",
@@ -245,24 +254,29 @@ def caseKey(case, action="HOLDING_MOTION"):
             "targetBox", "factKey", "expected", "provenance",
         )
     )
+    # 태클과 핸드볼만 공 상자를 선택 필드로 허용
     optional = ("ballBox",) if action in ("TACKLE_MOTION", "HAND_ARM_BALL_CONTACT") else ()
     caseFields(case, required, optional)
+    # 식별자와 분할과 기대 상태 값 확인
     for key in ("id", "matchId"):
         identifier(case[key])
     if case["split"] not in ("DEVELOPMENT", "EVALUATION"):
         raise ValueError("invalid split")
     if case["expected"] not in STATES:
         raise ValueError("invalid state")
+    # 개발 검토 출처와 검토자와 근거 해시 확인
     provenance = case["provenance"]
     fields(provenance, ("origin", "reviewer", "evidenceSha256"))
     if provenance["origin"] != "DEVELOPMENT_REVIEW":
         raise ValueError("invalid label origin")
     identifier(provenance["reviewer"])
     digest(provenance["evidenceSha256"])
+    # 관측 명제 키 생성과 기준 시각의 구간 포함 확인
     key = proposition(case, action)
     timestamp(case["referenceTimeMs"])
     if not case["startMs"] <= case["referenceTimeMs"] <= case["endMs"]:
         raise ValueError("invalid reference timestamp")
+    # 행위자와 대상과 공 상자 좌표 확인
     box(case["actorBox"], strict=True)
     if not singleActor:
         box(case["targetBox"], strict=True)
@@ -279,28 +293,33 @@ def predictionKey(entry, action="HOLDING_MOTION"):
 
 # 정답 자료 계약과 인물 상자 일치 및 분할 누수 확인 후 명제 색인 반환
 def answers(data, action="HOLDING_MOTION"):
+    # 행동별 정답 스키마 판과 사례 목록 형식 확인
     _, (labelSchema, _, _) = actionSpec(action)
     fields(data, ("schemaVersion", "cases"))
     if data["schemaVersion"] != labelSchema:
         raise ValueError("unsupported schema")
     if not isinstance(data["cases"], list):
         raise ValueError("invalid cases")
+    # 중복과 상자 충돌과 분할 누수 확인용 기록 초기화
     ids = set()
     found = {}
     boxes = {}
     partitions = {key: {} for key in ("sourceSha256", "matchId", "eventId")}
+    # 핸드볼은 행위자만 나머지는 행위자와 대상의 상자 확인
     roles = (
         (("actorId", "actorBox"),)
         if action == "HAND_ARM_BALL_CONTACT"
         else (("actorId", "actorBox"), ("targetId", "targetBox"))
     )
     for case in data["cases"]:
+        # 사례 식별자와 관측 명제의 중복 거부
         key = caseKey(case, action)
         if case["id"] in ids:
             raise ValueError("duplicate case id")
         ids.add(case["id"])
         if key in found:
             raise ValueError("duplicate observation")
+        # 같은 영상과 시각의 같은 사람에 서로 다른 상자 거부
         for roleId, roleBox in roles:
             person = (case["sourceSha256"], case["referenceTimeMs"], case[roleId])
             coords = box(case[roleBox], strict=True)
@@ -308,6 +327,7 @@ def answers(data, action="HOLDING_MOTION"):
             if not sameBox(prior, coords):
                 raise ValueError("conflicting person box")
         found[key] = case
+        # 같은 영상이나 경기나 사건이 두 분할에 걸치면 거부
         for name, seen in partitions.items():
             prior = seen.setdefault(case[name], case["split"])
             if prior != case["split"]:
@@ -346,12 +366,14 @@ def ratio(numerator, denominator):
 
 # 평가 분할의 사실별 미확인과 혼동 행렬 집계
 def metrics(pairs):
+    # 혼동 행렬과 미확인 집계 초기화
     result = {
         "count": len(pairs), "scorableCount": 0,
         "tp": 0, "fp": 0, "fn": 0, "tn": 0,
         "unknownPredictionCount": 0, "unknownTruthCount": 0,
         "scorableAbstentionCount": 0,
     }
+    # 쌍별 미확인 집계와 정답이 미확인인 쌍의 채점 제외
     for truth, prediction in pairs:
         result["unknownPredictionCount"] += int(prediction == "UNKNOWN")
         result["unknownTruthCount"] += int(truth == "UNKNOWN")
@@ -359,12 +381,14 @@ def metrics(pairs):
             continue
         result["scorableCount"] += 1
         result["scorableAbstentionCount"] += int(prediction == "UNKNOWN")
+        # 정답과 예측 조합별 혼동 행렬 누적
         if truth == "CONFIRMED":
             result["tp" if prediction == "CONFIRMED" else "fn"] += 1
         elif prediction == "CONFIRMED":
             result["fp"] += 1
         elif prediction == "REFUTED":
             result["tn"] += 1
+    # 정밀도와 재현율과 응답 범위와 보류 비율 계산
     count = result["scorableCount"]
     abstained = result["scorableAbstentionCount"]
     result["precision"] = ratio(result["tp"], result["tp"] + result["fp"])
@@ -376,15 +400,18 @@ def metrics(pairs):
 # 정답과 예측의 분리 결합 수치 반환 및 의미 승인 제외
 def evaluation(label, prediction, action="HOLDING_MOTION"):
     facts, (_, _, reportSchema) = actionSpec(action)
+    # 정답과 예측 문서 검증 후 평가 분할 사례만 선택
     found = answers(label, action)
     state = guesses(prediction, found, action)
     cases = [case for case in label["cases"] if case["split"] == "EVALUATION"]
+    # 사실별 정답과 예측 쌍 수집과 누락 예측 집계
     pairs = {fact: [] for fact in facts}
     missing = 0
     for case in cases:
         key = tuple(case[name] for name in JOIN)
         missing += int(key not in state)
         pairs[case["factKey"]].append((case["expected"], state.get(key, "UNKNOWN")))
+    # 채점 가능한 사례가 없으면 측정 불가로 보고
     scorable = sum(case["expected"] != "UNKNOWN" for case in cases)
     return {
         "schemaVersion": reportSchema,

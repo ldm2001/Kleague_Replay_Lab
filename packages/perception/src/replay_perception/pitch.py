@@ -233,7 +233,7 @@ def propagatePitch(
         cur_w2i = np.linalg.inv(cur_i2w)
     except np.linalg.LinAlgError:
         return None
-    if not _saneHomography(cur_w2i, cur_i2w, width, height):
+    if not homographySanity(cur_w2i, cur_i2w, width, height):
         return None
     return PitchEstimate(
         i2w=tuple(tuple(float(v) for v in row) for row in cur_i2w),
@@ -244,7 +244,7 @@ def propagatePitch(
     )
 
 # 히트맵 단일 채널에서 3x3 지역 최대값과 서브픽셀 중심 좌표 추출
-def _channelPeaks(
+def channelPeaks(
     channel: np.ndarray, threshold: float, limit: int = 1, min_sep: float = 6.0
 ) -> list[tuple[float, float, float]]:
     if channel.ndim != 2 or channel.size == 0:
@@ -281,7 +281,7 @@ def _channelPeaks(
     return found
 
 # 두 2차원 직선의 무한 교차점 계산
-def _lineCrossing(
+def lineCrossing(
     a1: tuple[float, float],
     a2: tuple[float, float],
     b1: tuple[float, float],
@@ -301,11 +301,11 @@ def _lineCrossing(
     return a1[0] + t * dax, a1[1] + t * day
 
 # 두 선분 또는 직교 연장선의 표준 구장 안쪽 교차점 계산
-def _worldLineCrossing(
+def worldLineCrossing(
     seg_a: tuple[tuple[float, float], tuple[float, float]],
     seg_b: tuple[tuple[float, float], tuple[float, float]],
 ) -> tuple[float, float] | None:
-    pt = _lineCrossing(seg_a[0], seg_a[1], seg_b[0], seg_b[1], min_sin=0.8)
+    pt = lineCrossing(seg_a[0], seg_a[1], seg_b[0], seg_b[1], min_sin=0.8)
     if pt is None:
         return None
     x_m, y_m = pt
@@ -314,7 +314,7 @@ def _worldLineCrossing(
     return x_m, y_m
 
 # 지면 키포인트 및 직선 교차점 대응으로부터 클린룸 OpenCV 호모그래피 추정
-def _solveHomography(
+def homographyFit(
     world_pts: list[tuple[float, float]],
     image_pts: list[tuple[float, float]],
     width: int,
@@ -359,7 +359,7 @@ def _solveHomography(
     reproj_px = float(np.median(errors))
     if not math.isfinite(reproj_px) or reproj_px > _MAX_REPROJ_PX:
         return None
-    if not _saneHomography(h_w2i, h_i2w, width, height):
+    if not homographySanity(h_w2i, h_i2w, width, height):
         return None
     return PitchEstimate(
         i2w=tuple(tuple(float(v) for v in row) for row in h_i2w),
@@ -370,7 +370,7 @@ def _solveHomography(
     )
 
 # 추정된 피치 호모그래피의 물리 범위와 투영 축척 정상 여부 확인
-def _saneHomography(
+def homographySanity(
     h_w2i: np.ndarray, h_i2w: np.ndarray, width: int, height: int
 ) -> bool:
     if not (np.isfinite(h_w2i).all() and np.isfinite(h_i2w).all()):
@@ -462,7 +462,7 @@ class PitchCalibrator:
         }
 
     # 삼원색 입력을 960x540 단정밀도 텐서로 전처리
-    def _tensor(self, rgb: np.ndarray) -> Any:
+    def inputTensor(self, rgb: np.ndarray) -> Any:
         if (
             not isinstance(rgb, np.ndarray)
             or rgb.dtype != np.uint8
@@ -482,7 +482,7 @@ class PitchCalibrator:
         )
 
     # 키포인트 히트맵에서 지면 대응점 목록 추출
-    def _groundKeypoints(
+    def groundKeypoints(
         self, heatmap: np.ndarray, width: int, height: int
     ) -> tuple[list[tuple[float, float]], list[tuple[float, float]], set[tuple[float, float]]]:
         hm_h, hm_w = heatmap.shape[1], heatmap.shape[2]
@@ -493,7 +493,7 @@ class PitchCalibrator:
         for ch in range(min(len(_KEYPOINT_WORLD_M), heatmap.shape[0])):
             if ch in _ELEVATED_KP_CHANNELS:
                 continue
-            peaks = _channelPeaks(heatmap[ch], _KP_THRESHOLD, limit=1)
+            peaks = channelPeaks(heatmap[ch], _KP_THRESHOLD, limit=1)
             if not peaks:
                 continue
             rx, ry, _ = peaks[0]
@@ -504,20 +504,22 @@ class PitchCalibrator:
         return world_pts, image_pts, seen_world
 
     # 라인 히트맵에서 두 끝점 추출 후 직교 지면 직선 교차점 보강
-    def _lineCrossings(
+    def lineCrossings(
         self,
         heatmap: np.ndarray,
         width: int,
         height: int,
         seen_world: set[tuple[float, float]],
     ) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+        # 히트맵 좌표를 원본 화소로 바꾸는 배율 계산
         hm_h, hm_w = heatmap.shape[1], heatmap.shape[2]
         sx, sy = width / float(hm_w), height / float(hm_h)
         detected: dict[int, tuple[tuple[float, float], tuple[float, float]]] = {}
+        # 지면 선 채널마다 두 끝점 봉우리를 찾아 충분히 떨어진 선만 채택
         for ch, _world_seg in _GROUND_LINES_M.items():
             if ch >= heatmap.shape[0]:
                 continue
-            peaks = _channelPeaks(heatmap[ch], _LINE_THRESHOLD, limit=2, min_sep=8.0)
+            peaks = channelPeaks(heatmap[ch], _LINE_THRESHOLD, limit=2, min_sep=8.0)
             if len(peaks) < 2:
                 continue
             p1 = (peaks[0][0] * sx, peaks[0][1] * sy)
@@ -525,17 +527,19 @@ class PitchCalibrator:
             if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) < 12.0:
                 continue
             detected[ch] = (p1, p2)
+        # 검출된 선의 모든 쌍에서 경기장 좌표 교점과 화면 교점 계산
         extra_world: list[tuple[float, float]] = []
         extra_image: list[tuple[float, float]] = []
         keys = sorted(detected)
         for idx_a, ch_a in enumerate(keys):
             for ch_b in keys[idx_a + 1 :]:
-                wpt = _worldLineCrossing(_GROUND_LINES_M[ch_a], _GROUND_LINES_M[ch_b])
+                wpt = worldLineCrossing(_GROUND_LINES_M[ch_a], _GROUND_LINES_M[ch_b])
                 if wpt is None:
                     continue
+                # 이미 확보한 대응점과 가까운 교점 제외
                 if any(math.hypot(wpt[0] - sw[0], wpt[1] - sw[1]) < 0.8 for sw in seen_world):
                     continue
-                ipt = _lineCrossing(
+                ipt = lineCrossing(
                     detected[ch_a][0],
                     detected[ch_a][1],
                     detected[ch_b][0],
@@ -544,8 +548,10 @@ class PitchCalibrator:
                 if ipt is None:
                     continue
                 u, v = ipt
+                # 화면 밖으로 크게 벗어난 교점 제외
                 if not (-0.25 * width <= u <= 1.25 * width and -0.25 * height <= v <= 1.25 * height):
                     continue
+                # 새 대응점 기록과 중복 방지용 좌표 등록
                 extra_world.append(wpt)
                 extra_image.append((u, v))
                 seen_world.add(wpt)
@@ -553,14 +559,14 @@ class PitchCalibrator:
 
     # 단일 삼원색 프레임에서 2단 적응형 피치 호모그래피 추정
     def predict(self, rgb: np.ndarray) -> PitchEstimate | None:
-        tensor = self._tensor(rgb)
+        tensor = self.inputTensor(rgb)
         height, width = rgb.shape[:2]
         torch = self._runtime.torch
         with torch.inference_mode(), torch.autocast(device_type=self._device, enabled=False):
             kp_out = self._kp_net(tensor)
         kp_hm = kp_out[0, :-1].detach().float().cpu().numpy()
-        world_pts, image_pts, seen_world = self._groundKeypoints(kp_hm, width, height)
-        fast = _solveHomography(world_pts, image_pts, width, height, "kp_only")
+        world_pts, image_pts, seen_world = self.groundKeypoints(kp_hm, width, height)
+        fast = homographyFit(world_pts, image_pts, width, height, "kp_only")
         if (
             fast is not None
             and fast.inlier_count >= _FAST_MIN_INLIERS
@@ -571,10 +577,10 @@ class PitchCalibrator:
         with torch.inference_mode(), torch.autocast(device_type=self._device, enabled=False):
             ln_out = self._line_net(tensor)
         ln_hm = ln_out[0, :-1].detach().float().cpu().numpy()
-        extra_w, extra_i = self._lineCrossings(ln_hm, width, height, seen_world)
+        extra_w, extra_i = self.lineCrossings(ln_hm, width, height, seen_world)
         if not extra_w:
             return fast
-        combined = _solveHomography(
+        combined = homographyFit(
             [*world_pts, *extra_w],
             [*image_pts, *extra_i],
             width,

@@ -606,24 +606,28 @@ def test_model_cache(tmp_path, monkeypatch):
 
     # 검출기 모형 선언
     class StubDetector:
+        # 검출기 적재 횟수 기록과 경로·장치 보관
         def __init__(self, path, device="cpu"):
             loads["detector"] += 1
             self.path, self.device = path, device
 
     # 역할 모델 모형 선언
     class StubRole:
+        # 역할 모델 적재 횟수 기록과 경로·장치 보관
         def __init__(self, path, device="cpu"):
             loads["role"] += 1
             self.path, self.device = path, device
 
     # 자세 모델 모형 선언
     class StubPose:
+        # 자세 모델 적재 횟수 기록과 경로·장치 보관
         def __init__(self, path, device="cpu"):
             loads["pose"] += 1
             self.path, self.device = path, device
 
     # 모델 묶음 모형 선언
     class StubBundle:
+        # 검출기와 역할 모델과 자세 모델 모형 보관
         def __init__(self, detector, role, pose):
             self.detector, self.role, self.pose = detector, role, pose
 
@@ -675,10 +679,12 @@ def test_model_cache(tmp_path, monkeypatch):
 
 # 환경 변수 기반 표본 간격과 카메라 보정 활성화 설정 검증 확인
 def test_sample_interval(monkeypatch):
+    # 설정이 없거나 비어 있으면 기본 간격 100 사용
     monkeypatch.delenv("WORKER_PERCEPTION_INTERVAL_MS", raising=False)
     assert sampleIntervalMs() == 100
     monkeypatch.setenv("WORKER_PERCEPTION_INTERVAL_MS", "")
     assert sampleIntervalMs() == 100
+    # 50에서 500 사이 정수만 허용하고 범위 밖이나 비정수 값 거부
     for text, expected in (("50", 50), ("100", 100), ("250", 250), ("500", 500)):
         monkeypatch.setenv("WORKER_PERCEPTION_INTERVAL_MS", text)
         assert sampleIntervalMs() == expected
@@ -686,6 +692,7 @@ def test_sample_interval(monkeypatch):
         monkeypatch.setenv("WORKER_PERCEPTION_INTERVAL_MS", invalid)
         with pytest.raises(ValueError, match="WORKER_PERCEPTION_INTERVAL_MS_INVALID"):
             sampleIntervalMs()
+    # 카메라 보정은 기본 켬이며 켬과 끔 표기 인식과 알 수 없는 값 거부
     monkeypatch.delenv("WORKER_CAMERA_COMPENSATION", raising=False)
     assert cameraEnabled() is True
     for text in ("", "1", "true", "YES", "on"):
@@ -796,6 +803,7 @@ def test_camera_wiring(tmp_path, monkeypatch):
         recorded.append(kwargs)
         return {"ok": True}
 
+    # 인식 패키지 모듈을 대역 모듈로 교체
     modules = {
         "replay_perception": ModuleType("replay_perception"),
         "replay_perception.detector": ModuleType("replay_perception.detector"),
@@ -814,6 +822,7 @@ def test_camera_wiring(tmp_path, monkeypatch):
     modules["replay_perception.roles"].YoloRoleDetector = StubModel
     for name, module in modules.items():
         monkeypatch.setitem(sys.modules, name, module)
+    # 기본 설정과 간격 50과 카메라 보정 해제 순으로 세 번 실행
     monkeypatch.delenv("WORKER_PERCEPTION_INTERVAL_MS", raising=False)
     monkeypatch.delenv("WORKER_CAMERA_COMPENSATION", raising=False)
     cacheReset()
@@ -825,15 +834,18 @@ def test_camera_wiring(tmp_path, monkeypatch):
         localScan(tmp_path / "c.mp4", tmp_path / "o3", duration_ms=1000)
     finally:
         cacheReset()
+    # 기본 간격 100과 실행별 카메라 보정기 연결 확인
     assert len(recorded) == 3
     first_observer = recorded[0]["frame_observer"]
     second_observer = recorded[1]["frame_observer"]
     assert recorded[0]["sample_interval_ms"] == 100
     assert isinstance(getattr(first_observer, "__self__", None), CameraAdapter)
     assert first_observer.__name__ == "update"
+    # 간격 설정 반영과 실행 간 보정기 비공유 확인
     assert recorded[1]["sample_interval_ms"] == 50
     assert isinstance(getattr(second_observer, "__self__", None), CameraAdapter)
     assert first_observer.__self__ is not second_observer.__self__
+    # 보정 해제 시 프레임 관측기 미연결 확인
     assert recorded[2]["frame_observer"] is None
 
 # 기본 후보 한정 관측 예산이 120초로 확장되었는지 확인
@@ -843,9 +855,11 @@ def test_default_window_budget(monkeypatch):
 
 # 환경 변수와 실행 장치별 역할 모델 CoreML 가속 설정과 전달 확인
 def test_role_coreml_setting(tmp_path, monkeypatch):
+    # 설정이 없을 때는 맥의 mps 장치에서만 사용
     monkeypatch.delenv("WORKER_ROLE_COREML", raising=False)
     assert roleCoremlEnabled("cpu") is False
     assert roleCoremlEnabled("mps") is (sys.platform == "darwin")
+    # 끔 표기 네 가지 인식과 알 수 없는 값 거부
     for text in ("0", "false", "NO", "off"):
         monkeypatch.setenv("WORKER_ROLE_COREML", text)
         assert roleCoremlEnabled("mps") is False
@@ -876,6 +890,7 @@ def test_role_coreml_setting(tmp_path, monkeypatch):
         def __init__(self, detector, role, pose):
             self.detector, self.role, self.pose = detector, role, pose
 
+    # 인식 패키지 모듈을 대역 모듈로 교체
     modules = {
         "replay_perception": ModuleType("replay_perception"),
         "replay_perception.detector": ModuleType("replay_perception.detector"),
@@ -894,6 +909,7 @@ def test_role_coreml_setting(tmp_path, monkeypatch):
     modules["replay_perception.roles"].YoloRoleDetector = StubRole
     for name, module in modules.items():
         monkeypatch.setitem(sys.modules, name, module)
+    # mps 장치에서 켬과 끔 설정으로 두 번 실행
     monkeypatch.setenv("WORKER_PERCEPTION_DEVICE", "mps")
     monkeypatch.setenv("WORKER_ROLE_COREML", "1")
     cacheReset()
@@ -903,11 +919,12 @@ def test_role_coreml_setting(tmp_path, monkeypatch):
         localScan(tmp_path / "b.mp4", tmp_path / "o2", duration_ms=1000)
     finally:
         cacheReset()
+    # 역할 모델에 전달된 장치와 CoreML 사용 여부 확인
     expected_first = ("mps", sys.platform == "darwin")
     assert role_calls == [expected_first, ("mps", False)]
 
 # 시각 후보나 시각 관측과 중첩되는 휘슬만 클립 필수 후보로 보장하고 음향 단독 생성 금지 확인
-def test_whistle_candidates_require_visual_support() -> None:
+def test_whistle_visual_support() -> None:
     shots = (Shot(1, 0, 700_000),)
     cues = [
         {"id": "w1", "startMs": 348_700, "endMs": 349_500},

@@ -232,6 +232,7 @@ def test_context_klt():
 
 # 단일 비동기 스캔의 2Hz 변화 신호와 15Hz 방송 단서 및 메모리 추적 표본 동시 생성 확인
 def test_scan_cues(tmp_path: Path):
+    # 잔디색 배경에 색 띠와 GOAL 글자를 그린 득점 그래픽 화면 구성
     image = np.full((540, 960, 3), (45, 112, 48), dtype=np.uint8)
     cv2.rectangle(image, (29, 22), (260, 50), (125, 53, 9), -1)
     cv2.rectangle(image, (190, 22), (260, 50), (20, 12, 175), -1)
@@ -239,6 +240,7 @@ def test_scan_cues(tmp_path: Path):
     cv2.putText(
         image, "GOAL", (88, 46), cv2.FONT_HERSHEY_DUPLEX, 0.9, (250, 250, 250), 2, cv2.LINE_AA
     )
+    # 득점 화면 20프레임과 단색 화면 10프레임을 영상으로 기록
     source = tmp_path / "fused-goal.mp4"
     writer = cv2.VideoWriter(str(source), cv2.VideoWriter_fourcc(*"mp4v"), 15.0, (960, 540))
     assert writer.isOpened()
@@ -249,6 +251,7 @@ def test_scan_cues(tmp_path: Path):
             writer.write(np.full((540, 960, 3), (180, 40, 40), dtype=np.uint8))
     finally:
         writer.release()
+    # 한 번의 스캔에서 신호와 추적점과 방송 득점 단서가 함께 나오는지 확인
     metadata = videoMeta(source)
     result = visualScan(source, metadata, sample_fps=2.0)
     assert result.signals

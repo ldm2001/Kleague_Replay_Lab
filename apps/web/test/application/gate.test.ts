@@ -67,6 +67,21 @@ const stored = {
                 whistleMs: null,
                 whistleCount: 0,
                 sceneMetric: METRIC
+            }),
+            candidateSnapshot({
+                id: "cand-foul",
+                index: 3,
+                category: "FOUL_CANDIDATE",
+                startMs: 84000,
+                endMs: 90000,
+                anchorMs: 86000,
+                signalScore: 0.8,
+                cameraSufficiency: "HIGH",
+                reasons: ["HOLDING_EPISODE_DETECTED"],
+                episodeFocusMs: 85200,
+                whistleMs: null,
+                whistleCount: 0,
+                sceneMetric: { ...METRIC, minMs: 85200, maxMs: 88700 }
             })
         ],
         evidence: [
@@ -87,6 +102,15 @@ const stored = {
                 contentSha256: "b".repeat(64),
                 startMs: 376000,
                 endMs: 384000
+            },
+            {
+                evidenceId: "ev-foul",
+                candidateIndex: 3,
+                kind: "CLIP",
+                objectKey: "evidence/foul.mp4",
+                contentSha256: "c".repeat(64),
+                startMs: 84000,
+                endMs: 90000
             }
         ]
     }),
@@ -97,31 +121,37 @@ const stored = {
 const internal = () => mediaView(stored).analysis!;
 
 describe("review candidate gate", () => {
-    it("open boundary publishes selected scene and goal cue", () => {
-        // 닫힘 시험이 빈 입력 때문에 통과하지 않도록 같은 원자료의 선별 결과 확인
+    it("open boundary publishes selected scenes and goal cue", () => {
+        // 기본 시험이 빈 입력 때문에 통과하지 않도록 같은 원자료의 선별 결과 확인
         const open = publicAnalysis(internal(), true);
         expect(open.candidates.map((item) => item.id)).toEqual(["cand-goal"]);
-        expect(open.reviewAssist?.reviewScenes.map((item) => item.id)).toEqual(["cand-hold"]);
+        expect(open.reviewAssist?.reviewScenes.map((item) => item.id)).toEqual([
+            "cand-foul",
+            "cand-hold"
+        ]);
         expect(open.reviewAssist?.goalCues?.["cand-goal"]).toBeDefined();
     });
 
-    it("default boundary withholds review scenes and goal cues", () => {
+    it("default boundary publishes problem scene and withholds goal play", () => {
         // 운영 경로와 같은 기본 호출의 공개 응답 구성
         const closed = publicAnalysis(internal());
-        // 미확정 검토 장면과 득점 단서가 공개 응답에 실리지 않음 확인
-        expect(closed.reviewAssist?.reviewScenes).toEqual([]);
+        // 득점 구간 밖 문제 장면만 공개되고 득점 구간과 겹친 장면과 득점 단서는 실리지 않음 확인
+        expect(closed.reviewAssist?.reviewScenes.map((item) => item.id)).toEqual(["cand-foul"]);
         expect(closed.reviewAssist).not.toHaveProperty("goalCues");
         expect(JSON.stringify(closed)).not.toContain("cand-hold");
         expect(closed).not.toHaveProperty("reviewPool");
     });
 
-    it("closed boundary changes only review scenes and goal cues", () => {
-        // 같은 내부 자료의 열림 응답과 닫힘 응답 구성
+    it("default boundary changes only goal play scenes and goal cues", () => {
+        // 같은 내부 자료의 열림 응답과 기본 응답 구성
         const open = publicAnalysis(internal(), true);
         const closed = publicAnalysis(internal());
         // 규정 체크 기준과 공식 판례와 판본 안내와 경기 대응 키는 그대로 공개됨 확인
-        const { reviewScenes: _scenes, goalCues: _cues, ...shared } = open.reviewAssist!;
-        expect(closed.reviewAssist).toEqual({ ...shared, reviewScenes: [] });
+        const { reviewScenes: scenes, goalCues: _cues, ...shared } = open.reviewAssist!;
+        expect(closed.reviewAssist).toEqual({
+            ...shared,
+            reviewScenes: scenes.filter((item) => item.id === "cand-foul")
+        });
         expect(shared.ruleGuides.length).toBeGreaterThan(0);
         // 완료된 규정 평가와 나머지 공개 항목은 달라지지 않음 확인
         const { reviewAssist: _open, ...openRest } = open;
@@ -129,30 +159,33 @@ describe("review candidate gate", () => {
         expect(closedRest).toEqual(openRest);
     });
 
-    it("report use case withholds review scenes and goal cues", async () => {
+    it("report use case publishes problem scene and withholds goal play", async () => {
         // 결과 조회 경로의 공개 응답 구성
         const output = await report({
             clock: { now: () => NOW },
             repository: { analysis: async () => stored }
         })({ anonymousSessionId: SESSION, analysisId: ANALYSIS });
-        // 완료 득점은 공개되고 미확정 검토 장면과 득점 단서는 실리지 않음 확인
+        // 완료 득점과 득점 구간 밖 문제 장면은 공개되고 득점 구간 장면과 득점 단서는 실리지 않음 확인
         expect(output).toMatchObject({
             candidates: [{ id: "cand-goal" }],
-            reviewAssist: { reviewScenes: [] }
+            reviewAssist: { reviewScenes: [{ id: "cand-foul" }] }
         });
         expect(output).not.toHaveProperty("reviewAssist.goalCues");
         expect(JSON.stringify(output)).not.toContain("cand-hold");
     });
 
-    it("status use case withholds review scenes and goal cues", async () => {
+    it("status use case publishes problem scene and withholds goal play", async () => {
         // 진행 조회 경로의 공개 응답 구성
         const output = await status({
             clock: { now: () => NOW },
             repository: { status: async () => stored }
         })({ anonymousSessionId: SESSION, videoAssetId: stored.videoAssetId });
-        // 완료 득점은 공개되고 미확정 검토 장면과 득점 단서는 실리지 않음 확인
+        // 완료 득점과 득점 구간 밖 문제 장면은 공개되고 득점 구간 장면과 득점 단서는 실리지 않음 확인
         expect(output).toMatchObject({
-            analysis: { candidates: [{ id: "cand-goal" }], reviewAssist: { reviewScenes: [] } }
+            analysis: {
+                candidates: [{ id: "cand-goal" }],
+                reviewAssist: { reviewScenes: [{ id: "cand-foul" }] }
+            }
         });
         expect(output).not.toHaveProperty("analysis.reviewAssist.goalCues");
         expect(JSON.stringify(output)).not.toContain("cand-hold");
@@ -164,7 +197,7 @@ describe("review candidate gate", () => {
             internal()
                 .reviewPool?.map((item) => item.id)
                 .sort()
-        ).toEqual(["cand-goal", "cand-hold"]);
+        ).toEqual(["cand-foul", "cand-goal", "cand-hold"]);
     });
 
     it("legacy history unchanged by open boundary", () => {

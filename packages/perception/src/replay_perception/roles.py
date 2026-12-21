@@ -208,11 +208,13 @@ def coremlCache(directory: Path, digest: str) -> Path:
 def coremlModel(
     model: Any, directory: Path, digest: str, torch_mod: Any
 ) -> tuple[Any, str] | None:
+    # CoreML 실행 환경이 없으면 변환 생략
     ct = coremlRuntime()
     if ct is None:
         return None
     cache_path = coremlCache(directory, digest)
     try:
+        # 같은 지문의 변환 결과가 캐시에 있으면 그대로 읽음
         if cache_path.is_dir():
             loaded = ct.models.MLModel(str(cache_path), compute_units=ct.ComputeUnit.ALL)
             return loaded, str(getattr(ct, "__version__", ""))
@@ -230,11 +232,13 @@ def coremlModel(
                 output = self.inner(image)
                 return output[0] if isinstance(output, (tuple, list)) else output
 
+        # 고정 크기 입력으로 모델 추적
         wrapper = RawHead(model).eval()
         dummy = torch_mod.zeros((1, 3, _INPUT_SIZE, _INPUT_SIZE), dtype=torch_mod.float32)
         with torch_mod.no_grad():
             wrapper(dummy)
             traced = torch_mod.jit.trace(wrapper, dummy)
+        # 반정밀도 ML 프로그램으로 변환
         converted = ct.convert(
             traced,
             inputs=[
@@ -249,6 +253,7 @@ def coremlModel(
             compute_precision=ct.precision.FLOAT16,
             minimum_deployment_target=ct.target.macOS14,
         )
+        # 임시 폴더에 저장한 뒤 이름 변경으로 캐시 위치에 배치
         staging = tempfile.mkdtemp(dir=directory, prefix=f".{cache_path.name}.")
         try:
             staged = Path(staging) / cache_path.name
@@ -256,13 +261,16 @@ def coremlModel(
             try:
                 os.rename(staged, cache_path)
             except OSError:
+                # 다른 실행이 먼저 만든 캐시가 있으면 그대로 사용
                 if not cache_path.is_dir():
                     raise
         finally:
             shutil.rmtree(staging, ignore_errors=True)
+        # 저장된 모델 읽음과 변환기 판 반환
         loaded = ct.models.MLModel(str(cache_path), compute_units=ct.ComputeUnit.ALL)
         return loaded, str(getattr(ct, "__version__", ""))
     except Exception:
+        # 캐시 읽음이나 변환 실패 시 없음 반환
         return None
 
 # 객체의 모듈과 클래스 이름을 정규화된 전역 이름으로 생성
@@ -662,7 +670,7 @@ class YoloRoleDetector:
         return deepcopy(self._last_transform)
 
     # 단일 삼원색 입력을 정사각형 여백 배열과 좌표 변환 정보로 전처리
-    def _tensor(self, rgb: np.ndarray) -> tuple[np.ndarray, dict[str, Any]]:
+    def squareInput(self, rgb: np.ndarray) -> tuple[np.ndarray, dict[str, Any]]:
         if (
             not isinstance(rgb, np.ndarray)
             or rgb.dtype != np.uint8
@@ -700,7 +708,8 @@ class YoloRoleDetector:
         return chw, transform
 
     # 모델 원시 예측 행을 원본 좌표계의 역할 검출 목록으로 변환
-    def _roles(self, rows: np.ndarray, transform: dict[str, Any]) -> tuple[RoleDetection, ...]:
+    def roles(self, rows: np.ndarray, transform: dict[str, Any]) -> tuple[RoleDetection, ...]:
+        # 유한하지 않거나 크기와 점수 범위가 잘못된 출력 거부
         if (
             not np.isfinite(rows).all()
             or np.any(rows[:, 2:4] <= 0)
@@ -708,25 +717,31 @@ class YoloRoleDetector:
             or np.any(rows[:, 4:] > 1)
         ):
             raise ValueError("ROLE_OUTPUT_INVALID")
+        # 원본 크기와 조정된 크기와 여백과 배율 읽음
         width, height = transform["sourceWidth"], transform["sourceHeight"]
         resized_width, resized_height = transform["resizedWidth"], transform["resizedHeight"]
         left, top = transform["paddingLTRB"][0], transform["paddingLTRB"][1]
         scale_x, scale_y = transform["scaleX"], transform["scaleY"]
+        # 행별 최고 점수와 역할을 구해 신뢰도 문턱 이상만 남김
         scores = rows[:, 4:].max(axis=1)
         labels = rows[:, 4:].argmax(axis=1)
         selected = scores >= _CONFIDENCE
         rows, scores, labels = rows[selected], scores[selected], labels[selected]
+        # 중심과 크기 표기를 모서리 좌표로 변환
         boxes = np.concatenate(
             (rows[:, :2] - rows[:, 2:4] / 2, rows[:, :2] + rows[:, 2:4] / 2), axis=1
         )
+        # 여백을 뺀 실제 영상 영역과 겹치는 상자만 남김
         overlap = np.minimum(
             boxes[:, 2:], [left + resized_width, top + resized_height]
         ) - np.maximum(boxes[:, :2], [left, top])
         supported = np.all(overlap > 0, axis=1)
         boxes, scores, labels = boxes[supported], scores[supported], labels[supported]
+        # 비최대 억제로 겹치는 중복 상자 제거
         kept = nms(boxes, scores, labels)
         results = []
         for index in kept:
+            # 여백과 배율을 되돌려 원본 좌표로 바꾸고 넓이가 없는 상자 제외
             box = boxes[index].copy()
             box[[0, 2]] = np.clip((box[[0, 2]] - left) / scale_x, 0, width)
             box[[1, 3]] = np.clip((box[[1, 3]] - top) / scale_y, 0, height)
@@ -743,7 +758,7 @@ class YoloRoleDetector:
         return tuple(results)
 
     # CoreML 단일 배치 추론으로 원시 예측 행 배열 반환
-    def _coremlRows(self, chw: np.ndarray) -> np.ndarray:
+    def coremlRows(self, chw: np.ndarray) -> np.ndarray:
         arr = (chw.astype(np.float32) / 255.0)[None, ...]
         prediction = self._coreml.predict({"image": arr})
         if not isinstance(prediction, dict) or "output" not in prediction:
@@ -765,11 +780,11 @@ class YoloRoleDetector:
         self._last_transform = None
         if not rgbs:
             return []
-        prepared = [self._tensor(rgb) for rgb in rgbs]
+        prepared = [self.squareInput(rgb) for rgb in rgbs]
         if self._coreml is not None:
             # 신경망 엔진 수치 드리프트와 속도 저하 방지를 위해 단일 배치 순차 추론 유지
             decoded = [
-                (self._roles(self._coremlRows(chw), transform), transform)
+                (self.roles(self.coremlRows(chw), transform), transform)
                 for chw, transform in prepared
             ]
             self._last_transform = decoded[-1][1]
@@ -796,7 +811,7 @@ class YoloRoleDetector:
         decoded: list[tuple[tuple[RoleDetection, ...], dict[str, Any]]] = []
         for index, (_chw, transform) in enumerate(prepared):
             rows = raw_np[index].T.astype(np.float64)
-            decoded.append((self._roles(rows, transform), transform))
+            decoded.append((self.roles(rows, transform), transform))
         self._last_transform = decoded[-1][1]
         return decoded
 
@@ -804,10 +819,10 @@ class YoloRoleDetector:
     def predict(self, rgb: np.ndarray) -> tuple[RoleDetection, ...]:
         # 마지막 좌표 변환을 아직 없는 상태로 초기화
         self._last_transform = None
-        chw, transform = self._tensor(rgb)
+        chw, transform = self.squareInput(rgb)
         if self._coreml is not None:
-            rows = self._coremlRows(chw)
-            results = self._roles(rows, transform)
+            rows = self.coremlRows(chw)
+            results = self.roles(rows, transform)
             self._last_transform = transform
             return results
         torch = self._runtime.torch
@@ -837,7 +852,7 @@ class YoloRoleDetector:
             raise ValueError("ROLE_OUTPUT_INVALID")
         # 장치 텐서를 분리해 중앙 처리 장치로 옮기고 예측 위치별 행 배열로 변환
         rows = raw.detach().float().cpu().numpy()[0].T.astype(np.float64)
-        results = self._roles(rows, transform)
+        results = self.roles(rows, transform)
         self._last_transform = transform
         return results
 

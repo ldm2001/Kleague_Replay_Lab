@@ -868,6 +868,30 @@ export class StatusStore implements StatusPort, ResultPort, EvidencePort, Latest
                      )
                     then (obs.observation->'measurements'->'penaltyBoxMarginM'->>'value')::double precision
                   end
+                ),
+                'contactFallFrames', count(*) filter (
+                  where obs.observation->'measurements'->'pitchFootDistanceM'->>'state' = 'MEASURED'
+                    and obs.observation->'measurements'->'pitchReprojErrorPx'->>'state' = 'MEASURED'
+                    and (obs.observation->'measurements'->'pitchReprojErrorPx'->>'value')::double precision <= 10.0
+                    and (obs.observation->'measurements'->'pitchFootDistanceM'->>'value')::double precision <= 1.2
+                    and exists (
+                      select 1
+                      from analysis_incident_observations as fall
+                      where fall.analysis_id = obs.analysis_id
+                        and fall.expires_at > ${command.now}
+                        and (fall.observation->>'endMs')::int >= cue_scope.obs_start_ms
+                        and (fall.observation->>'startMs')::int <= cue_scope.obs_end_ms
+                        and (fall.observation->>'endMs')::int >= (obs.observation->>'endMs')::int
+                        and (fall.observation->>'endMs')::int <= (obs.observation->>'endMs')::int + 1000
+                        and fall.observation->'measurements'->'pitchFootDistanceM'->>'state' = 'MEASURED'
+                        and fall.observation->'measurements'->'pitchReprojErrorPx'->>'state' = 'MEASURED'
+                        and (fall.observation->'measurements'->'pitchReprojErrorPx'->>'value')::double precision <= 10.0
+                        and (fall.observation->'measurements'->'pitchFootDistanceM'->>'value')::double precision <= 2.5
+                        and greatest(
+                          coalesce((fall.observation->'measurements'->'aTorsoTiltAngle'->>'value')::double precision, 0),
+                          coalesce((fall.observation->'measurements'->'bTorsoTiltAngle'->>'value')::double precision, 0)
+                        ) >= 20.0
+                    )
                 )
               )
               from analysis_incident_observations as obs

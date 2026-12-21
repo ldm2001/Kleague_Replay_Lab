@@ -493,7 +493,7 @@ def optionalAv() -> tuple[Any, Any]:
         return None, None
 
 # 표지 그림을 제외한 첫 실제 영상 스트림 선택
-def _videoStream(container: Any) -> Any:
+def videoStream(container: Any) -> Any:
     for stream in container.streams:
         if stream.type != "video":
             continue
@@ -504,13 +504,13 @@ def _videoStream(container: Any) -> Any:
     raise RuntimeError("video-stream-missing")
 
 # PyAV 프레임에서 원본 시작점 기준 밀리초 시각 계산
-def _frameTimeMs(frame: Any, origin_pts: int | None, origin_base: Any) -> float:
+def frameTimeMs(frame: Any, origin_pts: int | None, origin_base: Any) -> float:
     if frame.pts is None or frame.time_base is None or origin_pts is None or origin_base is None:
         return float("nan")
     return float((frame.pts * frame.time_base - origin_pts * origin_base) * 1000)
 
 # OpenCV 기반 비동기 540p 프레임 생성기 폴백
-def _cv2Frames(
+def cv2Frames(
     source: Path,
     stride_insp: int,
     stride_sig: int,
@@ -519,6 +519,7 @@ def _cv2Frames(
     stop_event: threading.Event,
     sink: queue.Queue[tuple[str, Any]],
 ) -> None:
+    # 영상 열기 실패를 오류 신호로 전달
     capture = cv2.VideoCapture(str(source))
     if not capture.isOpened():
         capture.release()
@@ -527,18 +528,22 @@ def _cv2Frames(
     frame_index = 0
     try:
         while not stop_event.is_set() and capture.grab():
+            # 점검용과 신호용 표본 간격 해당 여부 계산
             need_insp = (frame_index % stride_insp) == 0
             need_sig = (frame_index % stride_sig) == 0
             if need_insp or need_sig:
+                # 필요한 프레임만 복호
                 ok, raw = capture.retrieve()
                 if not ok:
                     raise RuntimeError("context-frame-read-failed")
                 decoder_ms = capture.get(cv2.CAP_PROP_POS_MSEC)
+                # 목표 크기보다 큰 프레임만 축소
                 if raw.shape[1] > target_w or raw.shape[0] > target_h:
                     bgr = cv2.resize(raw, (target_w, target_h), interpolation=cv2.INTER_AREA)
                 else:
                     bgr = raw
                 payload = (frame_index, decoder_ms, bgr, need_insp, need_sig)
+                # 대기열이 찬 동안 중단 신호를 확인하며 재시도
                 while not stop_event.is_set():
                     try:
                         sink.put(("FRAME", payload), timeout=0.05)
@@ -546,6 +551,7 @@ def _cv2Frames(
                     except queue.Full:
                         continue
             frame_index += 1
+        # 정상 종료 시 전체 프레임 수 전달
         sink.put(("EOF", frame_index))
     except Exception as error:
         sink.put(("ERROR", error))
@@ -553,7 +559,7 @@ def _cv2Frames(
         capture.release()
 
 # 다중 스레드 순차 복호화 기반 비동기 PyAV 프레임 생성기
-def _avFrames(
+def avFrames(
     source: Path,
     stride_insp: int,
     stride_sig: int,
@@ -564,12 +570,12 @@ def _avFrames(
 ) -> None:
     av_mod, _hwaccel_cls = optionalAv()
     if av_mod is None:
-        _cv2Frames(source, stride_insp, stride_sig, target_w, target_h, stop_event, sink)
+        cv2Frames(source, stride_insp, stride_sig, target_w, target_h, stop_event, sink)
         return
     container = None
     try:
         container = av_mod.open(str(source), mode="r", timeout=(10, 20))
-        stream = _videoStream(container)
+        stream = videoStream(container)
         origin_pts = stream.start_time
         origin_base = stream.time_base
         # AV1 포함 모든 스트림에서 고속 다중 스레드 순차 복호화 사용
@@ -583,12 +589,16 @@ def _avFrames(
             for frame in frame_iter:
                 if stop_event.is_set():
                     break
+                # 첫 유효 프레임의 표시 시각을 기준 시각으로 보관
                 if origin_pts is None and frame.pts is not None and frame.time_base is not None:
                     origin_pts, origin_base = frame.pts, frame.time_base
+                # 점검용과 신호용 표본 간격 해당 여부 계산
                 need_insp = (frame_index % stride_insp) == 0
                 need_sig = (frame_index % stride_sig) == 0
                 if need_insp or need_sig:
-                    decoder_ms = _frameTimeMs(frame, origin_pts, origin_base)
+                    # 기준 시각 대비 프레임 시각 계산
+                    decoder_ms = frameTimeMs(frame, origin_pts, origin_base)
+                    # 목표 크기보다 큰 프레임만 축소 변환
                     if frame.width > target_w or frame.height > target_h:
                         bgr = frame.to_ndarray(
                             width=target_w,
@@ -599,6 +609,7 @@ def _avFrames(
                     else:
                         bgr = frame.to_ndarray(format="bgr24")
                     payload = (frame_index, decoder_ms, bgr, need_insp, need_sig)
+                    # 대기열이 찬 동안 중단 신호를 확인하며 재시도
                     while not stop_event.is_set():
                         try:
                             sink.put(("FRAME", payload), timeout=0.05)
@@ -668,7 +679,7 @@ def visualScan(
     stop_event = threading.Event()
     frame_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=12)
     producer = threading.Thread(
-        target=_avFrames,
+        target=avFrames,
         args=(source_path, stride_insp, stride_sig, target_w, target_h, stop_event, frame_queue),
         daemon=True,
     )

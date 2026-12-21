@@ -115,12 +115,14 @@ def sampleFrame(
 ):
     # 기본 단일 선수와 공이 있는 프레임 구성
     entries = actors if actors is not None else [actorEntry(0, "p1", 200)]
+    # 선수 검출과 자세를 나누고 공 검출 추가
     detections = [item for item, _ in entries]
     poses = [pose for _, pose in entries if pose is not None]
     if balls is not None:
         detections.extend(balls)
     else:
         detections.append(ballItem(100, 220, 140))
+    # 복호기 시각 기준의 프레임 행 구성
     record = {
         "kind": "FRAME",
         "sourceSha256": SOURCE_SHA,
@@ -141,6 +143,7 @@ def sampleFrame(
         "poses": poses,
         "interactions": [],
     }
+    # 카메라 관측은 주어졌을 때만 포함
     if camera is not None:
         record["camera"] = camera
     return record

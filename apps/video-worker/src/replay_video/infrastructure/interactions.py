@@ -61,15 +61,19 @@ def scanModes(path, check_cancelled=None):
     raw_bytes = 0
     has_camera = False
     has_pitch = False
+    # 압축 관측 파일을 줄 단위로 읽으며 카메라와 피치 필드 존재 확인
     with gzip.open(path, "rb") as source:
         while line := source.readline(MAX_ROW_BYTES + 1):
             if check_cancelled:
                 check_cancelled()
+            # 줄 길이와 누적 크기 상한 확인
             raw_bytes += len(line)
             if len(line) > MAX_ROW_BYTES or raw_bytes > MAX_RAW_BYTES:
                 raise ValueError("OBSERVATION_INPUT_LIMIT")
+            # 두 키와 유니코드 이스케이프가 모두 없는 줄은 해석 없이 건너뜀
             if b'"camera"' not in line and b'"pitch"' not in line and b"\\u" not in line:
                 continue
+            # 프레임 행의 두 필드 존재 기록과 둘 다 확인된 시점의 조기 반환
             row = json.loads(line)
             if isinstance(row, dict) and row.get("kind") == "FRAME":
                 if "camera" in row:

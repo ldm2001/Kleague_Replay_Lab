@@ -117,7 +117,7 @@ class RtdetrDetector:
         }
 
     # 고정된 로컬 모델로 단일 삼원색 표본의 원시 출력을 검출 목록으로 변환
-    def _detections(self, result: Any, width: int, height: int) -> tuple[Detection, ...]:
+    def frameDetections(self, result: Any, width: int, height: int) -> tuple[Detection, ...]:
         # 상자 목록에 저장된 값 목록 저장
         boxes = values(result["boxes"])
         # 점수 목록에 저장된 값 목록 저장
@@ -177,10 +177,12 @@ class RtdetrDetector:
         return tuple(detections)
 
     # 모델 출력을 CPU로 옮겨 장치 동적 마스킹 동기화 없이 후처리 수행
-    def _boxes(self, outputs: Any, sizes: list[list[int]]) -> list[Any]:
+    def boxResults(self, outputs: Any, sizes: list[list[int]]) -> list[Any]:
+        # 출력의 점수와 상자 텐서와 텐서 형 읽음
         logits = getattr(outputs, "logits", None)
         pred_boxes = getattr(outputs, "pred_boxes", None)
         tensor_type = getattr(self._torch, "Tensor", None)
+        # 두 출력이 텐서이면 CPU로 옮겨 후처리
         if (
             tensor_type is not None
             and isinstance(logits, tensor_type)
@@ -195,6 +197,7 @@ class RtdetrDetector:
                 threshold=SCORE_THRESHOLD,
                 target_sizes=target_sizes,
             )
+        # 그 밖의 출력은 실행 장치에서 그대로 후처리
         target_sizes = self._torch.tensor(sizes, device=self._device)
         return self._processor.post_process_object_detection(
             outputs,
@@ -224,11 +227,11 @@ class RtdetrDetector:
         inputs = self._processor(images=rgbs, return_tensors="pt").to(self._device)
         with self._torch.inference_mode():
             outputs = self._model(**inputs)
-        processed = self._boxes(outputs, sizes)
+        processed = self.boxResults(outputs, sizes)
         if not processed:
             return [() for _ in rgbs]
         return [
-            self._detections(item, width, height)
+            self.frameDetections(item, width, height)
             for item, (height, width) in zip(processed, sizes, strict=False)
         ]
 
@@ -255,12 +258,12 @@ class RtdetrDetector:
             # 승인 검출 모델로 현재 표본의 원시 예측값 계산
             outputs = self._model(**inputs)
         # 고정 점수 기준을 적용하고 예측 상자를 원본 화면 크기로 복원
-        processed = self._boxes(outputs, [[height, width]])
+        processed = self.boxResults(outputs, [[height, width]])
         # 처리된이 비어 있거나 조건을 충족하지 않는지 확인
         if not processed:
             # 승인 검출 구조와 사용자 연산 비활성 및 레이블 대응 설정의 일치 여부 반환
             return ()
-        return self._detections(processed[0], width, height)
+        return self.frameDetections(processed[0], width, height)
 
 # 모델 설정이 승인된 구조와 로컬 실행 조건을 만족하는지 확인
 def safeConfig(config: Any) -> bool:

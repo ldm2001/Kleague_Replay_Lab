@@ -24,6 +24,7 @@ def frameRow(
     *,
     pitch: dict | None = None,
 ) -> dict:
+    # 두 선수 검출과 측정된 카메라 상태를 담은 프레임 행 구성
     row = {
         "kind": "FRAME",
         "sourceSha256": SOURCE_SHA,
@@ -44,6 +45,7 @@ def frameRow(
             "fromTimestampMs": ms - 100 if ms > 0 else None,
             "affine": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
         },
+        # 같은 상호작용에 묶인 두 추적의 사람 상자
         "detections": [
             {"detectionId": 1, "trackId": "track-a", "label": "person", "box": box_a, "score": 0.9},
             {"detectionId": 2, "trackId": "track-b", "label": "person", "box": box_b, "score": 0.9},
@@ -53,6 +55,7 @@ def frameRow(
             {"id": f"int-{ms}", "actorTrackIds": ["track-a", "track-b"], "endMs": ms}
         ],
     }
+    # 피치 보정 관측은 주어졌을 때만 포함
     if pitch is not None:
         row["pitch"] = pitch
     return row
@@ -69,7 +72,7 @@ def test_pitch_calib_setting(monkeypatch) -> None:
         pitchCalibEnabled()
 
 # 판본 4 피치 미터 거리·페널티박스 경계 거리 및 미보정 프레임 폴백 확인
-def test_v4_pitch_measurements_and_fallback() -> None:
+def test_v4_pitch_distances() -> None:
     # 10px = 1m 단순 축척 호모그래피로 발끝 미터 투영 정밀 검증
     scale_i2w = [[0.1, 0.0, 0.0], [0.0, 0.1, 0.0], [0.0, 0.0, 1.0]]
     calibrated = {"status": "CALIBRATED", "reprojErrorPx": 2.4, "i2w": scale_i2w}
@@ -113,6 +116,7 @@ def test_v4_pitch_measurements_and_fallback() -> None:
 # 보강 파이프라인의 피치 블록 자동 감지 및 판본 4 산출물 생성 확인
 def test_enrichment_auto_v4(tmp_path) -> None:
     raw_path = tmp_path / "perception.jsonl.gz"
+    # 화소 10개를 1미터로 바꾸는 보정 행렬과 보정된 프레임 한 행 구성
     scale_i2w = [[0.1, 0.0, 0.0], [0.0, 0.1, 0.0], [0.0, 0.0, 1.0]]
     rows = [
         {"kind": "HEADER", "sourceSha256": SOURCE_SHA},
@@ -123,6 +127,7 @@ def test_enrichment_auto_v4(tmp_path) -> None:
             pitch={"status": "CALIBRATED", "reprojErrorPx": 1.8, "i2w": scale_i2w},
         ),
     ]
+    # 관측 파일 기록과 산출물 정보 구성
     with gzip.open(raw_path, "wb") as stream:
         for item in rows:
             stream.write((json.dumps(item) + "\n").encode())
@@ -132,6 +137,7 @@ def test_enrichment_auto_v4(tmp_path) -> None:
         "sizeBytes": raw_path.stat().st_size,
         "contentSha256": hashlib.sha256(raw_path.read_bytes()).hexdigest(),
     }
+    # 보강 실행 후 상호작용 관측 머리 행과 본문 행 읽음
     shots = (Shot(index=0, start_ms=0, end_ms=1000),)
     out = enrichment(tmp_path, artifact, SOURCE_SHA, shots, (), rich=True)
     enriched_rows = [
@@ -140,6 +146,7 @@ def test_enrichment_auto_v4(tmp_path) -> None:
     ]
     header = next(r for r in enriched_rows if r.get("kind") == "INTERACTION_OBSERVATION_HEADER")
     obs = next(r for r in enriched_rows if r.get("kind") == "INTERACTION_OBSERVATION")
+    # 피치 보정이 있으면 v4 스키마와 미터 단위 측정값 기록 확인
     assert header["schemaVersion"] == SCHEMA_V4
     assert header["method"] == METHOD_V4
     assert obs["measurements"]["pitchFootDistanceM"]["value"] == pytest.approx(1.0)

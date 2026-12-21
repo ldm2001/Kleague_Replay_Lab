@@ -42,12 +42,15 @@ def savedShots(raw: object) -> tuple[Shot, ...]:
 
 # 1단계 후보 목록을 도메인 모델로 복원
 def savedCandidates(raw: object) -> tuple[Candidate, ...]:
+    # 저장된 후보 목록 형식 확인
     if not isinstance(raw, list):
         raise ValueError("ENRICHMENT_CANDIDATES_INVALID")
     items: list[Candidate] = []
+    # 항목별 필드를 후보 객체로 복원
     for value in raw:
         if not isinstance(value, Mapping):
             raise ValueError("ENRICHMENT_CANDIDATES_INVALID")
+        # 누락된 사유와 장면 번호는 빈 목록으로 대체
         reasons = value.get("reasons") or ()
         shot_indices = value.get("shotIndices") or ()
         items.append(
@@ -70,17 +73,21 @@ def savedCandidates(raw: object) -> tuple[Candidate, ...]:
 
 # 1단계 저장 증거 목록을 재사용 모델로 복원
 def savedEvidence(raw: object, *, source_has_audio: bool) -> tuple[Evidence, ...]:
+    # 저장된 근거 목록 형식 확인
     if not isinstance(raw, list):
         raise ValueError("ENRICHMENT_EVIDENCE_INVALID")
     items: list[Evidence] = []
+    # 항목별 필드를 근거 객체로 복원
     for value in raw:
         if not isinstance(value, Mapping):
             raise ValueError("ENRICHMENT_EVIDENCE_INVALID")
+        # 필수 필드 읽음과 형 변환
         kind = str(value["kind"])
         object_key = str(value["objectKey"])
         content_sha256 = str(value["contentSha256"])
         start_ms = int(value["startMs"])
         end_ms = int(value["endMs"])
+        # 클립 근거에만 원본 음성 유무에 따른 보존 상태 기록
         items.append(
             Evidence(
                 candidate_index=int(value["candidateIndex"]),

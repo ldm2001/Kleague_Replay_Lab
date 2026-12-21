@@ -63,7 +63,7 @@ def sampleMeta(duration_ms: int = 600_000) -> VideoMetadata:
     )
 
 # 침식 잔디 마스크의 내부 보존과 상하단 가장자리 및 비경기 화면 차단 확인
-def test_turf_mask_interior_and_graphic_rejection() -> None:
+def test_turf_mask() -> None:
     pitch = pitchFrame()
     interior, ratio, bbox = turfMask(pitch)
     assert ratio >= 0.70
@@ -83,7 +83,7 @@ def test_turf_mask_interior_and_graphic_rejection() -> None:
     assert turfRatio(cv2.cvtColor(graphic, cv2.COLOR_BGR2HSV)) == 0.0
 
 # 샷별 잔디 비율 중앙값 분류와 비녹색 영상 안전 폴백 확인
-def test_shot_angles_and_non_green_fallback() -> None:
+def test_shot_angles() -> None:
     shot_list = (
         Shot(index=0, start_ms=0, end_ms=5_000),
         Shot(index=1, start_ms=5_000, end_ms=15_000),
@@ -107,7 +107,7 @@ def test_shot_angles_and_non_green_fallback() -> None:
     assert tuple(item.index for item in pitchShots(indoor)) == (0, 1, 2)
 
 # 넓은 경기장 샷 존재 시 비경기장 변화 후보 제외와 미분류 영상 폴백 확인
-def test_candidates_non_pitch_filter_and_fallback() -> None:
+def test_candidate_pitch_filter() -> None:
     meta = sampleMeta(30_000)
     raw_signals = (
         Signal(frame_index=60, timestamp_ms=2_000, score=0.80),
@@ -139,7 +139,7 @@ def test_candidates_non_pitch_filter_and_fallback() -> None:
     assert [item.anchor_ms for item in fallback] == [2_000, 10_000]
 
 # 격자 에너지의 클로즈업 차단과 벤치 착석 차단과 군중 상한과 실제 낙상 경합 포착 확인
-def test_frame_energy_guards_and_duel_signals() -> None:
+def test_frame_energy_guards() -> None:
     mask, _, pbbox = turfMask(pitchFrame(320, 180))
     w, h = 640, 360
 
@@ -186,7 +186,7 @@ def test_frame_energy_guards_and_duel_signals() -> None:
     assert e_clash >= 1.9 and c_clash >= 1
 
 # 열점 병합의 다중 프레임 우선과 휘슬 가산과 샷 경계 및 12초 상한 제한 확인
-def test_hotspot_episodes_ranking_and_shot_clamping() -> None:
+def test_hotspot_episodes() -> None:
     shots = (
         Shot(index=1, start_ms=80_000, end_ms=92_000, camera_angle=PITCH_WIDE_LABEL),
         Shot(index=2, start_ms=100_000, end_ms=130_000, camera_angle=PITCH_WIDE_LABEL),
@@ -212,7 +212,7 @@ def test_hotspot_episodes_ranking_and_shot_clamping() -> None:
     assert episodes[0].end_ms - episodes[0].start_ms <= 12_000
 
 # 지연 득점 자막의 직전 넓은 경기장 샷 역추적과 앞선 샷 혼입 차단 확인
-def test_goal_play_span_delayed_banner_and_shot_boundary() -> None:
+def test_goal_play_span() -> None:
     shots = (
         Shot(index=106, start_ms=500_000, end_ms=508_500, camera_angle=PITCH_WIDE_LABEL),
         Shot(index=107, start_ms=509_000, end_ms=520_000, camera_angle=PITCH_WIDE_LABEL),
@@ -249,7 +249,7 @@ def test_goal_play_span_delayed_banner_and_shot_boundary() -> None:
     assert merged[0].anchor_ms == anchor_3
 
 # 열점 후보 우선순위 배치와 라이브 골 전개 관측 창과 비득점 영상 퍼널 연결 확인
-def test_hotspot_funnel_priority_and_non_goal_adapter(tmp_path: Path) -> None:
+def test_hotspot_funnel(tmp_path: Path) -> None:
     meta = sampleMeta(600_000)
     spots = (
         PitchHotspot(
@@ -325,6 +325,7 @@ def test_hotspot_funnel_priority_and_non_goal_adapter(tmp_path: Path) -> None:
     artifact_file.parent.mkdir(parents=True, exist_ok=True)
     artifact_file.write_bytes(b"gz")
 
+    # 전달된 관측 구간 기록과 고정 실행 요약 반환
     def fakeObserve(source: Path, output: Path, **kwargs: object) -> dict[str, object]:
         captured["windows"] = kwargs.get("windows")
         return {
@@ -354,3 +355,43 @@ def test_hotspot_funnel_priority_and_non_goal_adapter(tmp_path: Path) -> None:
     out = adapter(meta.source, tmp_path, meta, (), shots)
     assert captured["windows"] == ((83_000, 91_000),)
     assert any("PITCH_HOTSPOT_FALL" in item.reasons for item in out.candidates)
+
+# 짧은 단독 경합이 길게 이어지는 밀집 장면보다 앞서는 순위와 6초 창 상한 확인
+def test_hotspot_duel_rank() -> None:
+    shots = (
+        Shot(index=1, start_ms=0, end_ms=20_000, camera_angle=PITCH_WIDE_LABEL),
+        Shot(index=2, start_ms=30_000, end_ms=40_000, camera_angle=PITCH_WIDE_LABEL),
+    )
+    # 여러 선수가 계속 몰린 세트피스 밀집 표본 준비
+    crowd = tuple(
+        EnergySample(ts_ms=2_000 + 1_000 * step, shot_index=1, energy=5.0, falls=0, ball_duels=1, clashes=3)
+        for step in range(8)
+    )
+    # 두 선수와 공만 얽힌 짧은 단독 경합 표본 준비
+    duel = (
+        EnergySample(ts_ms=33_000, shot_index=2, energy=5.0, falls=0, ball_duels=1, clashes=1),
+        EnergySample(ts_ms=34_000, shot_index=2, energy=4.0, falls=0, ball_duels=1, clashes=0),
+    )
+    episodes = hotspotEpisodes((*crowd, *duel), shots=shots, duration_ms=60_000)
+    assert len(episodes) == 2
+    assert episodes[0].shot_index == 2
+    assert all(item.end_ms - item.start_ms <= 6_000 for item in episodes)
+
+# 지속 가중이 없는 점수 척도에서 낙상 열점의 클립 근거 보장 확인
+def test_fall_hotspot_clip() -> None:
+    meta = sampleMeta(600_000)
+    spot = PitchHotspot(
+        start_ms=552_600,
+        end_ms=558_500,
+        peak_ms=555_600,
+        shot_index=115,
+        score=6.5,
+        max_energy=4.5,
+        falls=2,
+        ball_duels=2,
+        clashes=1,
+        reasons=("PITCH_HOTSPOT", "PITCH_HOTSPOT_FALL", "PITCH_HOTSPOT_BALL_DUEL", "PITCH_HOTSPOT_CLASH"),
+    )
+    result = hotspotCandidates((), (spot,), meta.duration_ms)
+    assert len(result) == 1
+    assert EVIDENCE_REASON in result[0].reasons

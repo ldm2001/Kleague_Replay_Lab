@@ -65,10 +65,12 @@ def test_evidence_pts(tmp_path):
     (5.3, True, 255, 600),
 ])
 def test_frame_timeline(tmp_path, offset, variable, requested, expected):
+    # 시험 영상과 출력 경로 준비
     original = tmp_path / "original.mp4"
     source = tmp_path / "source.mkv"
     destination = tmp_path / "frame.jpg"
     fixture(original)
+    # 가변 간격이면 가운데 프레임을 빼고 시작 시각을 옮겨 다시 부호화
     filters = "select='lt(n,3)+gte(n,6)'," if variable else ""
     subprocess.run(
         [
@@ -80,10 +82,12 @@ def test_frame_timeline(tmp_path, offset, variable, requested, expected):
         timeout=20,
         check=True,
     )
+    # 독립 계산한 시간표에서 요청 시각 이후 첫 프레임 선택
     origin, timestamps = timeline(source)
     target = origin + Fraction(requested, 1000)
     independent = next(timestamp for timestamp in timestamps if timestamp >= target)
 
+    # 추출 프레임의 시각과 밝기가 기대값과 일치하는지 확인
     actual = frame(source, destination, requested)
 
     assert actual == round((independent - origin) * 1000) == expected
@@ -140,10 +144,12 @@ def test_inclusive_bounds(
 # 원본 PTS와 밝기 표식이 긴 탐색 뒤에도 일치하는지 확인
 @pytest.mark.parametrize("offset", [0, 5.3])
 def test_bframe_pts(tmp_path, offset):
+    # 시험 영상과 출력 경로 준비
     original = tmp_path / "original.mp4"
     source = tmp_path / "source.mkv"
     destination = tmp_path / "frame.jpg"
     fixture(original)
+    # 시작 시각을 옮기고 B프레임을 넣어 다시 부호화
     subprocess.run(
         [
             "ffmpeg", "-nostdin", "-v", "error", "-stream_loop", "4",
@@ -155,10 +161,12 @@ def test_bframe_pts(tmp_path, offset):
         timeout=20,
         check=True,
     )
+    # 독립 계산한 시간표에서 요청 시각 이후 첫 프레임 선택
     origin, timestamps = timeline(source)
     target = origin + Fraction(3355, 1000)
     independent = next(timestamp for timestamp in timestamps if timestamp >= target)
 
+    # 추출 프레임의 시각과 밝기가 독립 계산과 일치하는지 확인
     actual = frame(source, destination, 3355)
 
     assert actual == round((independent - origin) * 1000) == 3400
@@ -198,6 +206,7 @@ def setup(monkeypatch, *, details=None, output_log=None, content=True, code=0):
 
 # 첫 실제 영상 선택과 안전한 단일 프레임 디코딩 인자 확인
 def test_decoder_binding(tmp_path, monkeypatch):
+    # 음성과 첨부 그림 뒤에 실제 영상 스트림이 오는 구성
     calls = setup(monkeypatch, details=[
         {"index": 0, "codec_type": "audio"},
         {"index": 1, "codec_type": "video", "disposition": {"attached_pic": 1}},
@@ -205,15 +214,18 @@ def test_decoder_binding(tmp_path, monkeypatch):
     ])
     destination = tmp_path / "frame.jpg"
 
+    # 요청 시각 이후 첫 프레임 시각 반환과 결과 파일 생성 확인
     assert frame(tmp_path / "source.mkv", destination, 155) == 200
 
     assert destination.is_file()
     assert len(calls) == 1
     command, options = calls[0]
+    # 세 번째 스트림 지정과 표시 시각 기준 한 프레임 선택 필터 확인
     assert command[command.index("-map") + 1] == "0:2"
     assert command[command.index("-vf") + 1] == (
         "trim=start_pts=5455,trim=end_frame=1,showinfo@evidence=checksum=0"
     )
+    # 시각 보존 옵션 포함과 프레임률 변환 옵션 부재 확인
     assert command[command.index("-frames:v") + 1] == "1"
     assert command[command.index("-fps_mode") + 1] == "passthrough"
     assert "-copyts" in command
@@ -222,6 +234,7 @@ def test_decoder_binding(tmp_path, monkeypatch):
     assert "-nostats" in command
     assert "-r" not in command
     assert "-start_at_zero" not in command
+    # 제한 시간과 셸 미사용과 임시 파일 경유 기록 확인
     assert 0 < options["timeout"] <= 60
     assert not options.get("shell", False)
     assert str(destination) not in command

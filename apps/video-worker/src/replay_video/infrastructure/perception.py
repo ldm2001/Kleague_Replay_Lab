@@ -63,7 +63,7 @@ MAX_HOTSPOT_CANDIDATES = 20
 # 정밀 관측과 무관하게 클립 근거를 보장할 최상위 낙상 열점 수 상한 정의
 MAX_FALL_CLIP_CANDIDATES = 6
 # 클립 근거를 보장할 낙상 열점 최소 순위 점수 기준 정의
-MIN_FALL_CLIP_SCORE = 8.0
+MIN_FALL_CLIP_SCORE = 6.0
 # 열점과 기존 후보 병합 시 허용할 최대 창 길이 정의
 MAX_HOTSPOT_MERGE_MS = 12_000
 # 음향 휘슬 단서에서 생성·보장할 후보 사유 정의
@@ -484,6 +484,7 @@ def cachedDetector(
     *,
     check_cancelled: Callable[[], None] | None = None,
 ) -> Any:
+    # 영상 검증과 일반 단위 테스트에서 검출 모델 불러오기 분리
     try:
         from replay_perception.assets import directory as detectorDirectory
         from replay_perception.detector import RtdetrDetector

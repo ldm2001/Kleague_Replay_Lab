@@ -36,10 +36,14 @@ import { mediaView } from "./view";
 // 검토 보조 구역에 노출할 최대 후보 장면 수 정의
 const MAX_REVIEW_SCENES = 12;
 
+// 미확정 검토 장면과 득점 전개 단서의 공개 범위 형식 정의
+type ReviewGate = Readonly<{ scenes: boolean; goals: boolean }>;
+
 // 인식 실행 승인 상태별 미확정 검토 장면과 득점 단서의 공개 여부 정의
 // 엔진의 승인 상태가 늘면 누락 키 컴파일 오류로 공개 여부 결정 요구
-const REVIEW_OPEN: Readonly<Record<PerceptionAdmission["status"], boolean>> = {
-    NOT_ADMITTED: false
+// 미승인 실행은 득점 구간 밖 문제 장면만 공개하고 득점 전개 장면과 득점 단서는 보류
+const REVIEW_OPEN: Readonly<Record<PerceptionAdmission["status"], ReviewGate>> = {
+    NOT_ADMITTED: { scenes: true, goals: false }
 };
 
 // 휘슬 또는 경기 중단 검토 구간을 판별하는 사유 코드 집합 정의
@@ -622,9 +626,14 @@ const sceneKind = (candidate: CandidateView): ReviewSceneKind => {
             if (metric.closeContactFrames >= 2) {
                 return "DUEL_CONTACT";
             }
+            // 근접 접촉 뒤 1초 안의 넘어짐이 두 프레임 이상 실측된 후보 승격
+            if ((metric.contactFallFrames ?? 0) >= 2) {
+                return "DUEL_CONTACT";
+            }
             return "MOTION_REVIEW";
         }
-        if ((metric?.obsCount ?? 0) > 0 || reasons.includes("PITCH_HOTSPOT_FALL")) {
+        // 동시성 실측이 없는 후보는 선수 쌍 관측이 하나라도 있을 때만 근접 경합으로 유지
+        if ((metric?.obsCount ?? 0) > 0) {
             return "DUEL_CONTACT";
         }
     }
@@ -813,14 +822,20 @@ const sceneCues = (
 const reviewScenes = (
     all: readonly CandidateView[],
     completedIds: ReadonlySet<string>,
-    goals: readonly CandidateView[]
+    goals: readonly CandidateView[],
+    goalPlay: boolean
 ): readonly ReviewSceneView[] => {
     // 제외되지 않고 재생 또는 미리보기 증거를 가진 미완료 후보 선별
+    // 득점 전개 보류 시 완료된 득점 구간과 시간이 겹치는 후보 제외
     const eligible = all.filter(
         (candidate) =>
             !completedIds.has(candidate.id) &&
             candidate.filter?.status !== "EXCLUDED" &&
-            (candidate.evidence?.length ?? 0) > 0
+            (candidate.evidence?.length ?? 0) > 0 &&
+            (goalPlay ||
+                !goals.some(
+                    (goal) => goal.endMs >= candidate.startMs && goal.startMs <= candidate.endMs
+                ))
     );
     // 후보별 중립 관찰 구분 부여
     const tagged = eligible.map((candidate) => ({
@@ -938,7 +953,7 @@ const reviewScenes = (
 const reviewAssist = (
     all: readonly CandidateView[],
     completed: readonly CandidateView[],
-    open: boolean
+    gate: ReviewGate
 ): ReviewAssistView => {
     // 완료 평가에 포함된 후보 식별자 집합 생성
     const completedIds = new Set(completed.map((item) => item.id));
@@ -972,19 +987,24 @@ const reviewAssist = (
         editionNotice: DUAL_EDITION_NOTICE,
         matchedMatchKey,
         ruleGuides: reviewRuleGuides(),
-        // 미확정 검토 장면과 득점 단서는 공개 조건이 열린 경우에만 포함
-        reviewScenes: open ? reviewScenes(all, completedIds, goalCandidates) : [],
-        ...(open && goalCues ? { goalCues } : {}),
+        // 미확정 검토 장면과 득점 단서는 각 공개 조건이 열린 경우에만 포함
+        reviewScenes: gate.scenes
+            ? reviewScenes(all, completedIds, goalCandidates, gate.goals)
+            : [],
+        ...(gate.goals && goalCues ? { goalCues } : {}),
         precedents
     };
 };
 
 // 결과 조회와 진행 조회가 같은 공개 경계를 사용
 // 엔진이 내는 승인 상태는 미승인 하나이므로 운영 호출은 미승인 정책을 기본값으로 적용
+// 참·거짓 인자는 검토 장면과 득점 단서 전체의 열림·닫힘으로 해석
 export const publicAnalysis = (
     result: AnalysisView,
-    open: boolean = REVIEW_OPEN.NOT_ADMITTED
+    open: boolean | ReviewGate = REVIEW_OPEN.NOT_ADMITTED
 ): AnalysisView => {
+    // 공개 범위 인자를 장면·득점 단서별 조건으로 정규화
+    const gate: ReviewGate = typeof open === "boolean" ? { scenes: open, goals: open } : open;
     // 예전 수동 평가 이력인지 구분하여 기존 조회 계약 보존
     if (
         !result.diagnostics &&
@@ -1103,7 +1123,7 @@ export const publicAnalysis = (
         completedScopeCount: candidates.filter((candidate) => candidate.varScopeEvaluation != null)
             .length,
         // 확정 판정과 분리된 IFAB 병기 체크 기준과 검토 보조 장면 및 공식 판례
-        reviewAssist: reviewAssist(reviewPool ?? result.candidates, candidates, open),
+        reviewAssist: reviewAssist(reviewPool ?? result.candidates, candidates, gate),
         // 파울 확정과 별개로 관리하는 후보 장면 목록
         candidates
     };

@@ -1987,4 +1987,123 @@ describe("analysis result", () => {
         // 주심 휘슬 후보는 휘슬 중단으로 보존 확인
         expect(byId.get("cand-whistle")?.kind).toBe("WHISTLE_STOP");
     });
+
+    it("promotes a hotspot scene when a measured close contact is followed by a fall within one second", () => {
+        // 근접 접촉 직후 넘어짐 실측 후보 승격과 접촉만 있는 후보 및 단일 프레임 후보 강등 유지 확인
+        const base = fixture(3);
+        const reasons = [
+            "PITCH_HOTSPOT",
+            "PITCH_HOTSPOT_BALL_DUEL",
+            "LOCAL_OBSERVER_EVIDENCE_REQUIRED"
+        ];
+        const metric = {
+            obsCount: 7,
+            hypCount: 0,
+            minMs: 83684,
+            maxMs: 85185,
+            minGap: 0,
+            minWrist: 14,
+            minElbow: 88,
+            maxTilt: 23.0,
+            maxSpeed: 230,
+            minBallDist: 30.5,
+            maxBallDeflect: null,
+            avgHeight: 125.2,
+            maxCompSpeed: 200,
+            minWristRatio: 0.14,
+            minPitchDistM: 0.71,
+            minBoxMarginM: 9.2,
+            closeContactFrames: 0,
+            contactMinPitchDistM: null,
+            contactMaxTilt: null,
+            contactMinMs: null,
+            contactMaxMs: null,
+            contactBoxMarginM: null
+        };
+        const candidates = [
+            {
+                ...base.candidates[0]!,
+                id: "cand-contact-fall",
+                startMs: 82184,
+                endMs: 86984,
+                anchorMs: 84084,
+                reasons,
+                sceneMetric: { ...metric, contactFallFrames: 5 }
+            },
+            {
+                ...base.candidates[1]!,
+                id: "cand-contact-only",
+                startMs: 221423,
+                endMs: 228826,
+                anchorMs: 224000,
+                reasons,
+                sceneMetric: { ...metric, contactFallFrames: 0 }
+            },
+            {
+                ...base.candidates[2]!,
+                id: "cand-contact-single",
+                startMs: 342744,
+                endMs: 353450,
+                anchorMs: 345000,
+                reasons,
+                sceneMetric: { ...metric, contactFallFrames: 1 }
+            }
+        ];
+        const published = publicAnalysis({
+            ...base,
+            candidates,
+            diagnostics: {
+                rawProposalCount: 3,
+                invalidOutputCount: 0,
+                recognizedEventCount: 0,
+                supportedEventTypes: ["CORNER_KICK"],
+                reasons: []
+            }
+        }, true);
+        const byId = new Map(
+            published.reviewAssist!.reviewScenes.map((item) => [item.id, item])
+        );
+        // 접촉 직후 넘어짐이 두 프레임 이상 실측된 후보만 근접 경합으로 승격 확인
+        expect(byId.get("cand-contact-fall")?.kind).toBe("DUEL_CONTACT");
+        // 넘어짐이 뒤따르지 않거나 한 프레임뿐인 후보는 화면 변화로 유지 확인
+        expect(byId.get("cand-contact-only")?.kind).toBe("MOTION_REVIEW");
+        expect(byId.get("cand-contact-single")?.kind).toBe("MOTION_REVIEW");
+    });
+
+    it("keeps a fall hotspot without any pair observation out of close duel scenes", () => {
+        // 선수 쌍 관측이 전혀 없는 단독 넘어짐 후보의 근접 경합 승격 차단 확인
+        const base = fixture(1);
+        const candidates = [
+            {
+                ...base.candidates[0]!,
+                id: "cand-lone-fall",
+                startMs: 290091,
+                endMs: 295278,
+                anchorMs: 291300,
+                reasons: [
+                    "motion_spike",
+                    "baseline_detector",
+                    "PITCH_HOTSPOT",
+                    "PITCH_HOTSPOT_FALL",
+                    "PITCH_HOTSPOT_CLASH"
+                ]
+            }
+        ];
+        const published = publicAnalysis({
+            ...base,
+            candidates,
+            diagnostics: {
+                rawProposalCount: 1,
+                invalidOutputCount: 0,
+                recognizedEventCount: 0,
+                supportedEventTypes: ["CORNER_KICK"],
+                reasons: []
+            }
+        }, true);
+        const scene = published.reviewAssist!.reviewScenes.find(
+            (item) => item.id === "cand-lone-fall"
+        );
+        // 쌍 거리 실측이 없는 넘어짐은 근접 경합이 아닌 화면 변화로 분류 확인
+        expect(scene?.kind).toBe("MOTION_REVIEW");
+    });
 });

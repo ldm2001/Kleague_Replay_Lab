@@ -71,6 +71,7 @@ class ScanSession:
     def scan(
         self, source: Path | str, metadata: VideoMetadata, sample_fps: float = 2.0
     ) -> ScanResult:
+        # 같은 원본과 메타데이터와 표본 간격의 스캔 결과 재사용
         key = (str(source), metadata, float(sample_fps))
         cached = self._scan_cache.get(key)
         if cached is not None:
@@ -88,6 +89,7 @@ class ScanSession:
                 stage = "SEGMENTING" if percent < 15 else "EXTRACTING_FACTS"
                 self.progress(stage, percent, "visual-scan")
 
+        # 시각 스캔 실행과 실패 시 음향 작업 풀 정리
         try:
             result = visualScan(
                 source,
@@ -103,6 +105,7 @@ class ScanSession:
                 self._audio_pool = None
                 self._audio_future = None
             raise
+        # 결과를 캐시와 최근 스캔으로 보관
         self._scan_cache[key] = result
         self._latest_scan = result
         return result

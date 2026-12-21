@@ -32,7 +32,9 @@ EPISODE_GAP_MS = 2_500
 # 휘슬 단서 근접 가산 허용 시간 간격 정의
 WHISTLE_NEAR_MS = 4_000
 # 열점 사건 창 최대 허용 길이 정의
-_MAX_SPAN_MS = 12_000
+_MAX_SPAN_MS = 6_000
+# 표본당 충돌 쌍 초과분에 적용할 밀집 장면 순위 감점 계수 정의
+_CROWD_PENALTY = 0.8
 # 열점 사건 창 앞쪽 여유 시간 정의
 _WINDOW_LEAD_MS = 2_000
 # 열점 사건 창 뒤쪽 여유 시간 정의
@@ -87,7 +89,7 @@ class EnergySample:
     clashes: int
 
 # 경기장 경계 상자 기준 좌표를 공간 격자 칸 번호로 변환
-def _gridCell(
+def gridCell(
     x: float,
     y: float,
     bx0: float,
@@ -100,20 +102,23 @@ def _gridCell(
     return (gx, gy)
 
 # 현재 선수와 직전 프레임 선수의 일대일 최단 거리 대응 계산
-def _playerLinks(
+def playerLinks(
     centers: list[tuple[float, float]],
     prev_players: list[tuple[float, float, float, float]] | None,
 ) -> dict[int, tuple[float, float, float]]:
     if not prev_players:
         return {}
+    # 직전 프레임 선수 상자의 중심 좌표 계산
     prev_centers = [
         (0.5 * (item[0] + item[2]), 0.5 * (item[1] + item[3])) for item in prev_players
     ]
+    # 현재와 직전 중심의 모든 쌍 거리 계산 후 가까운 순 정렬
     pairs: list[tuple[float, int, int]] = []
     for cur_idx, (cx, cy) in enumerate(centers):
         for prev_idx, (px, py) in enumerate(prev_centers):
             pairs.append((math.hypot(cx - px, cy - py), cur_idx, prev_idx))
     pairs.sort(key=lambda item: item[0])
+    # 가까운 쌍부터 일대일로 연결
     used_cur: set[int] = set()
     used_prev: set[int] = set()
     links: dict[int, tuple[float, float, float]] = {}
@@ -127,16 +132,18 @@ def _playerLinks(
     return links
 
 # 검출 목록에서 침식 경기장 내부 선수 상자와 공 중심 좌표 선별
-def _pitchActors(
+def pitchActors(
     dets: Sequence[Any],
     mask: np.ndarray,
     width: int,
     height: int,
 ) -> tuple[list[tuple[float, float, float, float]], list[tuple[float, float]]]:
+    # 잔디 마스크 크기와 결과 목록 초기화
     mh, mw = mask.shape[:2]
     players: list[tuple[float, float, float, float]] = []
     balls: list[tuple[float, float]] = []
     for det in dets:
+        # 상자가 없거나 넓이가 없는 검출 제외
         label = getattr(det, "label", None)
         box = getattr(det, "box", None)
         if box is None or len(box) != 4:
@@ -144,16 +151,19 @@ def _pitchActors(
         x1, y1, x2, y2 = (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
         if x2 <= x1 or y2 <= y1:
             continue
+        # 화면 높이 대비 너무 작은 사람 상자 제외
         if label == "person":
             bh = y2 - y1
             if bh / height < 0.035:
                 continue
+            # 발 위치가 잔디 마스크 안인 선수만 채택
             foot_x = 0.5 * (x1 + x2)
             fx = min(mw - 1, max(0, int(foot_x * mw / width)))
             fy = min(mh - 1, max(0, int(y2 * mh / height)))
             if mask[fy, fx] > 0:
                 players.append((x1, y1, x2, y2))
         elif label == "sports ball":
+            # 공은 상자 중심 좌표로 기록
             balls.append((0.5 * (x1 + x2), 0.5 * (y1 + y2)))
     return (players, balls)
 
@@ -172,7 +182,7 @@ def frameEnergy(
     if width <= 0 or height <= 0 or mask.size == 0:
         return (0.0, 0, 0, 0, None)
     mh, mw = mask.shape[:2]
-    players, balls = _pitchActors(dets, mask, width, height)
+    players, balls = pitchActors(dets, mask, width, height)
     # 선수 부족 또는 근접 촬영 화면 제외
     if len(players) < 2:
         return (0.0, 0, 0, 0, None)
@@ -213,14 +223,14 @@ def frameEnergy(
                     continue
                 nearest = min(math.hypot(cx - scx, cy - scy) for scx, scy in rivals)
                 if nearest <= 2.4 * med_h:
-                    gx, gy = _gridCell(cx, cy, bx0, by0, bw, bh_box)
+                    gx, gy = gridCell(cx, cy, bx0, by0, bw, bh_box)
                     grid[gy, gx] = min(
                         _CELL_CAP,
                         max(grid[gy, gx], min(_FALL_CAP, grid[gy, gx] + 3.6)),
                     )
                     fall_grid[gy, gx] += 1
     # 같은 팀 겹침을 제외하고 공 근접 또는 동적 접근 수렴을 만족하는 선수 쌍의 충돌 에너지 누적
-    links = _playerLinks(centers, prev_players)
+    links = playerLinks(centers, prev_players)
     player_count = len(players)
     for first in range(player_count):
         x1, y1, x2, y2 = players[first]
@@ -250,7 +260,7 @@ def frameEnergy(
             if not (ball_near or closing):
                 continue
             inc = 2.6 if ball_near else 1.9
-            gx, gy = _gridCell(mx, my, bx0, by0, bw, bh_box)
+            gx, gy = gridCell(mx, my, bx0, by0, bw, bh_box)
             grid[gy, gx] = min(
                 _CELL_CAP,
                 max(grid[gy, gx], min(_CLASH_CAP, grid[gy, gx] + inc)),
@@ -269,7 +279,7 @@ def frameEnergy(
                 known = {tag for tag in near_tags if tag in ("A", "B")}
                 if len(known) == 1 and all(tag in ("A", "B") for tag in near_tags):
                     continue
-            gx, gy = _gridCell(bx, by, bx0, by0, bw, bh_box)
+            gx, gy = gridCell(bx, by, bx0, by0, bw, bh_box)
             grid[gy, gx] = min(_CELL_CAP, grid[gy, gx] + 2.4)
             ball_grid[gy, gx] += 1
     # 최고 에너지 격자와 주변 아홉 칸의 단서 횟수 집계
@@ -288,7 +298,8 @@ def frameEnergy(
     return (round(peak_energy, 4), falls_hot, ball_duels_hot, clashes_hot, players)
 
 # 표본 레코드의 여섯 항목 값 추출
-def _sampleFields(item: Any) -> tuple[int, int, float, int, int, int]:
+def sampleFields(item: Any) -> tuple[int, int, float, int, int, int]:
+    # 에너지 표본 객체의 필드 읽음
     if isinstance(item, EnergySample):
         return (
             item.ts_ms,
@@ -298,6 +309,7 @@ def _sampleFields(item: Any) -> tuple[int, int, float, int, int, int]:
             item.ball_duels,
             item.clashes,
         )
+    # 저장된 사전 표본의 필드 읽음과 형 변환
     if isinstance(item, Mapping):
         return (
             int(item["ts_ms"]),
@@ -307,6 +319,7 @@ def _sampleFields(item: Any) -> tuple[int, int, float, int, int, int]:
             int(item["ball_duels"]),
             int(item["clashes"]),
         )
+    # 순서 고정 튜플 표본의 형 변환
     return (
         int(item[0]),
         int(item[1]),
@@ -317,9 +330,10 @@ def _sampleFields(item: Any) -> tuple[int, int, float, int, int, int]:
     )
 
 # 음향 단서 입력에서 휘슬 계열 시작과 종료 시각 구간 목록 추출
-def _whistleSpans(audio_cues: Any) -> list[tuple[int, int]]:
+def whistleSpans(audio_cues: Any) -> list[tuple[int, int]]:
     if not audio_cues:
         return []
+    # 사전 입력이면 관측 묶음 또는 최상위의 단서 목록 선택
     raw_items: Any = audio_cues
     if isinstance(audio_cues, Mapping):
         nested = audio_cues.get("observations")
@@ -329,11 +343,14 @@ def _whistleSpans(audio_cues: Any) -> list[tuple[int, int]]:
             raw_items = audio_cues["cues"]
         else:
             return []
+    # 목록이 아니거나 문자열인 입력 제외
     if not isinstance(raw_items, Sequence) or isinstance(raw_items, (str, bytes)):
         return []
     spans: list[tuple[int, int]] = []
+    # 단서 형태별 시작과 끝 시각 수집
     for cue in raw_items:
         if isinstance(cue, Mapping):
+            # 사전 단서는 휘슬 종류만 채택하고 두 가지 키 표기 허용
             kind = cue.get("kind")
             if kind is not None and not (isinstance(kind, str) and "WHISTLE" in kind.upper()):
                 continue
@@ -344,39 +361,44 @@ def _whistleSpans(audio_cues: Any) -> list[tuple[int, int]]:
                 end_val = max(start_val, int(end_raw))
                 spans.append((start_val, end_val))
         elif hasattr(cue, "start_ms") and hasattr(cue, "end_ms"):
+            # 객체 단서의 구간 속성 사용
             start_val = int(cue.start_ms)
             end_val = max(start_val, int(cue.end_ms))
             spans.append((start_val, end_val))
         elif isinstance(cue, (int, float)) and not isinstance(cue, bool):
+            # 숫자 단서는 한 시점 구간으로 기록
             point = int(cue)
             spans.append((point, point))
     return spans
 
 # 열점 구간과 근접한 휘슬 음향 단서 존재 여부 확인
-def _nearWhistle(start_ms: int, end_ms: int, spans: list[tuple[int, int]]) -> bool:
+def nearWhistle(start_ms: int, end_ms: int, spans: list[tuple[int, int]]) -> bool:
     return any(
         w_end >= start_ms - WHISTLE_NEAR_MS and w_start <= end_ms + WHISTLE_NEAR_MS
         for w_start, w_end in spans
     )
 
 # 열점 구간의 전후 여유 확장과 샷 경계 및 최대 길이 제한 계산
-def _episodeWindow(
+def episodeWindow(
     start_ms: int,
     end_ms: int,
     peak_ms: int,
     shot: Shot | None,
     duration_ms: int,
 ) -> tuple[int, int]:
+    # 앞뒤 여유를 더한 구간을 영상 길이 안으로 제한
     win_start = max(0, start_ms - _WINDOW_LEAD_MS)
     win_end = end_ms + _WINDOW_TRAIL_MS
     if duration_ms > 0:
         win_end = min(duration_ms, win_end)
+    # 장면 경계 안으로 제한하고 뒤집힌 구간은 정점 기준으로 복구
     if shot is not None:
         win_start = max(win_start, shot.start_ms)
         win_end = min(win_end, shot.end_ms)
         if win_end < win_start:
             win_start = max(0, min(peak_ms, shot.end_ms))
             win_end = max(win_start, shot.end_ms)
+    # 최대 길이 초과 시 정점 중심으로 잘라 경계 안에 맞춤
     if win_end - win_start > _MAX_SPAN_MS:
         half = _MAX_SPAN_MS // 2
         c_start = peak_ms - half
@@ -400,7 +422,11 @@ def hotspotEpisodes(
 ) -> tuple[PitchHotspot, ...]:
     # 기준 에너지 이상의 유효 표본만 시간 순으로 정렬
     hot_samples = sorted(
-        (fields for fields in (_sampleFields(item) for item in records) if fields[2] >= HOT_ENERGY_MIN),
+        (
+            fields
+            for fields in (sampleFields(item) for item in records)
+            if fields[2] >= HOT_ENERGY_MIN
+        ),
         key=lambda item: (item[0], item[1]),
     )
     if not hot_samples:
@@ -438,7 +464,7 @@ def hotspotEpisodes(
             )
     # 샷 경계 색인과 휘슬 시간 구간 준비
     shot_map = {item.index: item for item in shots}
-    whistle_spans = _whistleSpans(audio_cues)
+    whistle_spans = whistleSpans(audio_cues)
     episodes: list[PitchHotspot] = []
     for group in groups:
         count = group["count"]
@@ -446,14 +472,16 @@ def hotspotEpisodes(
         falls = int(group["falls"])
         ball_duels = int(group["ball_duels"])
         clashes = int(group["clashes"])
-        mult = 0.72 if count == 1 else 1.0 + 0.16 * min(5, count - 1)
-        whistle_hit = _nearWhistle(group["start_ms"], group["end_ms"], whistle_spans)
+        # 표본당 충돌 쌍이 한 쌍을 넘는 세트피스 밀집 정도 계산
+        crowd = max(0.0, clashes / max(1, count) - 1.0)
+        whistle_hit = nearWhistle(group["start_ms"], group["end_ms"], whistle_spans)
         bonus = (
             (1.4 if falls > 0 else 0.0)
             + (0.6 if ball_duels > 0 else 0.0)
             + (1.5 if whistle_hit else 0.0)
         )
-        rank_score = round(max_energy * mult + bonus, 4)
+        # 지속 시간 가중 없이 최대 에너지와 단서 가산에서 밀집 감점을 뺀 순위 점수 계산
+        rank_score = round(max_energy + bonus - _CROWD_PENALTY * crowd, 4)
         reasons = ["PITCH_HOTSPOT"]
         if falls > 0:
             reasons.append("PITCH_HOTSPOT_FALL")
@@ -461,7 +489,7 @@ def hotspotEpisodes(
             reasons.append("PITCH_HOTSPOT_BALL_DUEL")
         if clashes > 0:
             reasons.append("PITCH_HOTSPOT_CLASH")
-        win_start, win_end = _episodeWindow(
+        win_start, win_end = episodeWindow(
             group["start_ms"],
             group["end_ms"],
             group["peak_ms"],
@@ -487,7 +515,7 @@ def hotspotEpisodes(
     return tuple(episodes)
 
 # 표지 그림을 제외한 첫 실제 영상 스트림 선별
-def _videoStream(container: Any) -> Any:
+def videoStream(container: Any) -> Any:
     for stream in container.streams:
         if stream.type != "video":
             continue
@@ -498,18 +526,18 @@ def _videoStream(container: Any) -> Any:
     raise RuntimeError("video-stream-missing")
 
 # 복호화 프레임의 원본 시작점 기준 밀리초 시각 계산
-def _frameTimeMs(frame: Any, origin_pts: int | None, origin_base: Any) -> float:
+def frameTimeMs(frame: Any, origin_pts: int | None, origin_base: Any) -> float:
     if frame.pts is None or frame.time_base is None or origin_pts is None or origin_base is None:
         return float("nan")
     return float((frame.pts * frame.time_base - origin_pts * origin_base) * 1000)
 
 # 종횡비를 유지한 탐색 해상도 크기 계산
-def _scaledSize(width: int, height: int) -> tuple[int, int]:
+def scaledSize(width: int, height: int) -> tuple[int, int]:
     scale = min(1.0, SCAN_WIDTH / max(1, width), SCAN_HEIGHT / max(1, height))
     return (max(16, round(width * scale)), max(16, round(height * scale)))
 
 # OpenCV 순차 디코딩으로 활성 경기장 샷 표본 생성
-def _cvSamples(
+def cvSamples(
     source_path: Path,
     metadata: VideoMetadata,
     ranges: list[tuple[int, int, int]],
@@ -518,26 +546,32 @@ def _cvSamples(
     target_h: int,
     check_cancelled: Callable[[], None] | None,
 ) -> Iterator[tuple[int, int, np.ndarray]]:
+    # 영상 열기 실패 시 자원 해제 후 오류 발생
     capture = cv2.VideoCapture(str(source_path))
     if not capture.isOpened():
         capture.release()
         raise RuntimeError("video-open-failed")
+    # 프레임 번호와 구간 위치와 직전 시각 초기화
     frame_index = 0
     range_pos = 0
     last_ts = -1
     try:
         while capture.grab():
+            # 64프레임마다 취소 요청 확인
             if check_cancelled is not None and frame_index % 64 == 0:
                 check_cancelled()
+            # 표본 간격에 해당하지 않는 프레임은 복호 없이 건너뜀
             current_index = frame_index
             frame_index += 1
             if current_index % stride != 0:
                 continue
             if check_cancelled is not None:
                 check_cancelled()
+            # 표본 프레임 복호
             ok, raw = capture.retrieve()
             if not ok:
                 raise RuntimeError("hotspot-frame-read-failed")
+            # 복호기 시각이 비정상이거나 역행하면 프레임 번호로 시각 추정
             decoder_ms = capture.get(cv2.CAP_PROP_POS_MSEC)
             if (
                 not math.isfinite(decoder_ms)
@@ -548,12 +582,15 @@ def _cvSamples(
             else:
                 ts_ms = round(decoder_ms)
             last_ts = ts_ms
+            # 현재 시각을 지난 구간 건너뜀과 마지막 구간 이후 종료
             while range_pos < len(ranges) and ts_ms > ranges[range_pos][1]:
                 range_pos += 1
             if range_pos >= len(ranges):
                 break
+            # 구간 시작 이전 프레임 제외
             if ts_ms < ranges[range_pos][0]:
                 continue
+            # 목표 크기보다 큰 프레임만 축소
             if raw.shape[1] > target_w or raw.shape[0] > target_h:
                 bgr = cv2.resize(raw, (target_w, target_h), interpolation=cv2.INTER_AREA)
             else:
@@ -563,7 +600,7 @@ def _cvSamples(
         capture.release()
 
 # PyAV 다중 스레드 순차 디코딩으로 활성 경기장 샷 표본 생성
-def _avSamples(
+def avSamples(
     av_mod: Any,
     _hwaccel_cls: Any,
     source_path: Path,
@@ -576,7 +613,7 @@ def _avSamples(
 ) -> Iterator[tuple[int, int, np.ndarray]]:
     container = av_mod.open(str(source_path), mode="r", timeout=(10, 20))
     try:
-        stream = _videoStream(container)
+        stream = videoStream(container)
         origin_pts = stream.start_time
         origin_base = stream.time_base
         # AV1 포함 전 코덱에서 고속 다중 스레드 순차 복호화 사용
@@ -596,7 +633,7 @@ def _avSamples(
                 continue
             if check_cancelled is not None:
                 check_cancelled()
-            decoder_ms = _frameTimeMs(frame, origin_pts, origin_base)
+            decoder_ms = frameTimeMs(frame, origin_pts, origin_base)
             if (
                 not math.isfinite(decoder_ms)
                 or decoder_ms < 0
@@ -653,7 +690,7 @@ def pitchHotspots(
     ]
     source_path = Path(source).expanduser().resolve()
     stride = max(1, round(metadata.fps / max(sample_fps, 0.1)))
-    target_w, target_h = _scaledSize(metadata.width, metadata.height)
+    target_w, target_h = scaledSize(metadata.width, metadata.height)
     expected_samples = max(
         1,
         sum(max(1, round((end - start) * max(sample_fps, 0.1) / 1000.0)) for start, end, _ in ranges),
@@ -687,7 +724,7 @@ def pitchHotspots(
         for dets, bgr, (ts_ms, shot_index, mask, pbbox, fw, fh) in zip(
             batch_dets, batch_bgrs, batch_meta, strict=False
         ):
-            players, _ = _pitchActors(dets, mask, fw, fh)
+            players, _ = pitchActors(dets, mask, fw, fh)
             player_labs = [torsoLab(bgr, box) for box in players]
             if len(players) >= 6:
                 for idx in isolatedIndices(players):
@@ -702,7 +739,7 @@ def pitchHotspots(
     # 환경에 맞는 순차 디코더로 활성 경기장 샷 표본 순회
     av_mod, hwaccel_cls = optionalAv()
     sample_stream = (
-        _avSamples(
+        avSamples(
             av_mod,
             hwaccel_cls,
             source_path,
@@ -714,7 +751,7 @@ def pitchHotspots(
             check_cancelled,
         )
         if av_mod is not None
-        else _cvSamples(
+        else cvSamples(
             source_path,
             metadata,
             ranges,
