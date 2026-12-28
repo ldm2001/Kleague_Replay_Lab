@@ -14,8 +14,12 @@ from replay_video.domain.interactions import (
     SPACE_V2,
     validation,
 )
+from replay_video.infrastructure import interactions
 from replay_video.infrastructure.interactions import enrichment
 from fixtures.interaction import frame
+
+# 역할 이월로 이어진 쌍의 행에만 붙는 표지
+FLAG = "CARRIED_PAIR_NOT_JUDGED"
 
 # 측정 생성기 반환
 def observer():
@@ -399,3 +403,223 @@ def test_enrichment_auto_version(tmp_path, mode):
         assert second_measurements["participantASpeed"]["value"] == pytest.approx(200.0)
         assert second_measurements["participantACompensatedSpeed"]["state"] == "MEASURED"
         assert second_measurements["participantACompensatedSpeed"]["value"] == pytest.approx(0.0)
+
+# 세 사람이 있는 표본에 기존 근접 쌍과 이월 쌍 구성
+def crowd(ms, pairs=(), carried=None, pose=2):
+    value = frame(ms)
+    # 셋째 사람의 검출 추가
+    box = [200, 0, 300, 200]
+    value["detections"].append(
+        {"detectionId": 2, "trackId": "t3", "label": "person", "box": box}
+    )
+
+    # 두 사람을 잇는 원시 근접 기록 생성
+    def record(pair, kind):
+        return {
+            "id": f"{kind}-{ms}-{'-'.join(pair)}",
+            "actorTrackIds": list(pair),
+            "startMs": 0,
+            "endMs": ms,
+        }
+
+    value["interactions"] = [record(pair, "interaction") for pair in pairs]
+    # 이월 정보가 없는 이전 원시 파일의 표본 반환
+    if carried is None:
+        return value
+    # 이월 쌍에서 자세가 없는 사람의 추가 자세 구성
+    source = value["detections"][pose]["box"]
+    value["carryPairs"] = [record(pair, "carry") for pair in carried]
+    value["carryPoses"] = [
+        {**deepcopy(value["poses"][1]), "detectionId": pose, "sourceBox": source}
+    ]
+    value["carryStatus"] = {"state": "COMPLETED", "omittedPairCount": 0, "reason": None}
+    return value
+
+# 기존 쌍 두 행과 이월 쌍 세 행이 나오는 세 표본 구성
+def crowds(keys=True, pose=2):
+    first, second = ("t1", "t2"), ("t2", "t3")
+    plan = (((first,), ()), ((first,), (second,)), ((), (first, second)))
+    return [
+        crowd(index * 100, pairs, carried if keys else None, pose)
+        for index, (pairs, carried) in enumerate(plan)
+    ]
+
+# 원시 표본을 확장한 뒤 기존 행과 이월 행과 요약으로 분리
+def extension(root, frames, media=(), **options):
+    root.mkdir()
+    header = {"kind": "HEADER", "sourceSha256": "a" * 64}
+    artifact = rawArchive(root, "raw.jsonl.gz", [header, *frames])
+    shots = [SimpleNamespace(index=0, start_ms=0, end_ms=10_000)]
+    published = enrichment(root, artifact, "a" * 64, shots, media, **options)
+    rows = archiveRows(root / published["path"])
+    found = [row for row in rows if row["kind"] == "INTERACTION_OBSERVATION"]
+    # 이월 행이 모두 기존 행 뒤와 요약 앞에 있는지 확인
+    assert rows[-1]["kind"] == "INTERACTION_OBSERVATION_SUMMARY"
+    flags = [FLAG in row["actionType"]["reasons"] for row in found]
+    assert flags == sorted(flags)
+    if True in flags:
+        assert rows[-1 - flags.count(True):-1] == found[flags.index(True):]
+    base = [row for row, flag in zip(found, flags) if not flag]
+    return base, found[len(base):], rows[-1]
+
+# 관측 행을 시각과 두 추적 조각으로 축약
+def places(rows):
+    return [
+        (row["endMs"], row["participantA"]["trackId"], row["participantB"]["trackId"])
+        for row in rows
+    ]
+
+# 이월 쌍의 행에만 표지가 붙고 이력과 출처가 이어지는지 확인
+def test_carried_rows(tmp_path):
+    # 둘째 표본의 시각에만 맞는 재사용 프레임 근거 준비
+    image = SimpleNamespace(
+        kind="FRAME",
+        start_ms=100,
+        end_ms=100,
+        timestamp_ms=100,
+        object_key="stored/frame.jpg",
+        content_sha256="b" * 64,
+    )
+    base, carried, summary = extension(tmp_path / "run", crowds(), [image])
+    # 같은 표본의 같은 쌍은 기존 행과 이월 행 가운데 한쪽에만 존재
+    assert places(base) == [(0, "t1", "t2"), (100, "t1", "t2")]
+    assert places(carried) == [(100, "t2", "t3"), (200, "t1", "t2"), (200, "t2", "t3")]
+    # 기존 사유를 지우지 않고 끝에 붙인 표지 확인
+    for row in carried:
+        assert row["actionType"] == {
+            "state": "UNKNOWN",
+            "value": None,
+            "reasons": ["ACTION_TYPE_METHOD_UNAVAILABLE", FLAG],
+        }
+    # 기존 기록에서 시작된 쌍의 이월 행이 첫 시각과 후보 식별자를 이어 쓰는지 확인
+    assert carried[1]["startMs"] == 0
+    assert carried[1]["candidateId"] == base[0]["candidateId"]
+    assert carried[1]["measurements"]["participantASpeed"]["state"] == "MEASURED"
+    assert len({row["observationId"] for row in (*base, *carried)}) == 5
+    # 기존 행과 같은 방식의 원시 행 출처와 미디어 근거 확인
+    assert [row["upstream"]["lineNumber"] for row in carried] == [3, 4, 4]
+    assert carried[0]["upstream"] == base[1]["upstream"]
+    assert carried[0]["evidence"] == base[1]["evidence"] != []
+    assert carried[0]["evidenceReasons"] == []
+    assert carried[1]["evidenceReasons"] == ["MEDIA_EVIDENCE_NOT_LINKED"]
+    # 합계는 두 종류를 더하고 이월 수는 새 항목으로 분리
+    assert summary["observationCount"] == 5
+    assert summary["carriedObservationCount"] == 3
+    assert summary["carriedOmittedCount"] == 0
+    assert summary["carriedReason"] is None
+
+# 이월 정보가 있어도 기존 행과 기존 집계가 그대로인지 확인
+def test_carried_base(tmp_path):
+    plain, none, before = extension(tmp_path / "plain", crowds(keys=False))
+    base, carried, after = extension(tmp_path / "carry", crowds())
+    # 원시 파일의 해시가 들어가는 출처를 뺀 기존 행 비교
+    strip = lambda rows: [{**row, "upstream": None} for row in rows]
+    assert strip(base) == strip(plain)
+    assert none == [] and len(carried) == 3
+    # 이월 정보가 없는 이전 원시 파일의 요약에는 새 항목이 없는지 확인
+    assert not [key for key in before if key.startswith("carried")]
+    # 행 합계를 뺀 기존 집계가 이월 행에 영향받지 않는지 확인
+    assert {key: after[key] for key in before if key != "observationCount"} == {
+        key: before[key] for key in before if key != "observationCount"
+    }
+
+# 한 표본의 두 목록에 함께 있는 쌍은 기존 행만 남는지 확인
+def test_carried_duplicate(tmp_path):
+    pair = ("t2", "t1")
+    base, carried, summary = extension(tmp_path / "run", [crowd(0, [pair], [pair])])
+    assert places(base) == [(0, "t1", "t2")]
+    assert carried == []
+    assert (summary["observationCount"], summary["carriedObservationCount"]) == (1, 0)
+
+# 상한에 닿으면 이월 행부터 생략하고 기존 집계는 이월 생략과 무관한지 확인
+@pytest.mark.parametrize(
+    ("limits", "counts"),
+    [
+        # 기존 행이 쓰고 남은 한 행만 이월 행에 배정
+        ({"BUDGET_ROWS": 3}, (2, 0, 1, 2)),
+        # 기존 행이 상한을 정확히 채우면 이월 행 전부 생략
+        ({"BUDGET_ROWS": 2}, (2, 0, 0, 3)),
+        # 기존 행도 넘치면 기존 생략 표시와 이월 전부 생략
+        ({"BUDGET_ROWS": 1}, (1, 1, 0, 3)),
+        # 바이트 상한도 기존 행이 먼저 사용
+        ({"BUDGET_BYTES": 1}, (0, 2, 0, 3)),
+        # 한 행 상한을 넘는 이월 행은 기존 행과 같은 규칙으로 생략
+        ({"MAX_OBSERVATION_BYTES": 16}, (0, 2, 0, 3)),
+    ],
+)
+def test_carried_budget(tmp_path, monkeypatch, limits, counts):
+    for name, value in limits.items():
+        monkeypatch.setattr(interactions, name, value)
+    base, carried, summary = extension(tmp_path / "run", crowds())
+    seen, omitted, extra, dropped = counts
+    assert (len(base), len(carried)) == (seen, extra)
+    # 이월 행만 생략된 경우 기존 생략 표시가 켜지지 않는지 확인
+    assert (summary["omittedObservationCount"], summary["truncated"]) == (omitted, omitted > 0)
+    assert summary["observationCount"] == seen + extra
+    assert (summary["carriedObservationCount"], summary["carriedOmittedCount"]) == (extra, dropped)
+
+# 전체 출력 상한이 가까우면 확장을 실패시키지 않고 이월 행만 생략하는지 확인
+def test_carried_output(tmp_path, monkeypatch):
+    # 기존 행까지의 비압축 크기를 재고 한 행 상한만큼의 여유를 뺀 상한 설정
+    base, _, _ = extension(tmp_path / "plain", crowds(keys=False))
+    packed = tmp_path / "plain" / "interaction-observations.jsonl.gz"
+    size = len(gzip.decompress(packed.read_bytes()))
+    monkeypatch.setattr(interactions, "MAX_ROW_BYTES", 65_536)
+    monkeypatch.setattr(interactions, "MAX_RAW_BYTES", size + 65_536)
+    kept, carried, summary = extension(tmp_path / "run", crowds())
+    assert places(kept) == places(base)
+    assert carried == []
+    assert summary["carriedOmittedCount"] == 3
+
+# 둘째 측정기의 오류가 이월 행만 버리고 기존 행 기록을 막지 않는지 확인
+def test_carried_fault(tmp_path):
+    plain, _, _ = extension(tmp_path / "plain", crowds(keys=False))
+    # 마지막 표본의 추가 자세가 기존 자세와 겹치는 계약 위반 구성
+    frames = [*crowds()[:2], crowds(pose=1)[2]]
+    base, carried, summary = extension(tmp_path / "run", frames)
+    strip = lambda rows: [{**row, "upstream": None} for row in rows]
+    assert strip(base) == strip(plain)
+    assert carried == []
+    # 오류 전에 모은 한 행은 생략 수로 남고 실패 사유 보존
+    assert summary["observationCount"] == 2
+    assert summary["carriedObservationCount"] == 0
+    assert summary["carriedOmittedCount"] == 1
+    assert summary["carriedReason"] == "POSE_ASSOCIATION_INVALID"
+
+# 이월 정보가 있는 파일에서도 취소가 격리되지 않고 위로 전달되는지 확인
+def test_carried_stop(tmp_path):
+    calls = []
+
+    # 마지막 표본을 읽는 시점의 작업 취소 재현
+    def cancellation():
+        calls.append(None)
+        if len(calls) == 8:
+            raise RuntimeError("cancelled")
+
+    with pytest.raises(RuntimeError, match="cancelled"):
+        extension(tmp_path / "run", crowds(), check_cancelled=cancellation)
+    assert not (tmp_path / "run" / "interaction-observations.jsonl.gz").exists()
+
+# 실패 기록을 지나면 두 측정기의 이력이 함께 초기화되는지 확인
+def test_carried_reset(tmp_path):
+    frames = crowds()
+    frames.insert(2, {"kind": "FRAME_FAILURE", "code": "DECODE_FAILED"})
+    _, carried, _ = extension(tmp_path / "run", frames)
+    assert places(carried)[1] == (200, "t1", "t2")
+    assert carried[1]["startMs"] == 200
+
+# 둘째 측정기가 기존 측정기와 같은 판본과 팀 구분을 쓰는지 확인
+def test_carried_settings(tmp_path):
+    frames = crowds()
+    for value in frames[1:]:
+        value["camera"] = {
+            "state": "MEASURED",
+            "fromTimestampMs": value["frame"]["timestampMs"] - 100,
+            "affine": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        }
+    teams = {"t1": "B", "t2": "A", "t3": "A"}
+    base, carried, _ = extension(tmp_path / "run", frames, rich=True, track_teams=teams)
+    # 같은 팀인 둘째와 셋째 사람의 이월 쌍 제외
+    assert places(carried) == [(200, "t1", "t2")]
+    assert {row["schemaVersion"] for row in (*base, *carried)} == {"interaction-observation-v3"}
+    assert {row["method"]["id"] for row in carried} == {row["method"]["id"] for row in base}

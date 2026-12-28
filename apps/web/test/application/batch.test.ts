@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { agentSample } from "../fixtures/agent";
+import { agentCarried, agentSample } from "../fixtures/agent";
 import { interactionFixture } from "../fixtures/interaction";
 import { incidentBatch } from "../../src/application/use-cases/incidents/batch";
 import { incidentEvaluation } from "../../src/application/use-cases/incidents/admission";
@@ -34,6 +34,73 @@ const frame = (startMs = 100, endMs = startMs) => {
         objectKey: `evidence/analysis/job/1/${"d".repeat(64)}/frame.jpg`, startMs, endMs
     }] };
     return f;
+};
+
+// 다중 표본 잡기 궤적과 검증된 클립 근거의 배치 입력 생성
+const trajectory = () => {
+    // 잡기 동작 연속 구간 표본 시각 목록 정의
+    const times = [1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800];
+    // 공통 클립 해시 정의
+    const clipHash = "d".repeat(64);
+    // 다중 표본 원시 잡기 관측 목록 생성
+    const observations = times.map((timestampMs, i) => {
+        // 기본 표본 생성
+        const sample = agentSample({
+            timestampMs,
+            height: 1000,
+            values: {
+                aLeftWristToBTorso: i >= 2 && i <= 6 ? 20 : 120,
+                aRightWristToBTorso: i >= 2 && i <= 6 ? 70 : 170,
+                bLeftWristToATorso: 400,
+                bRightWristToATorso: 450,
+                aLeftElbowAngle: 170 - i * 5,
+                aRightElbowAngle: 165,
+                participantBSpeed: i < 2 ? 800 : 200
+            }
+        });
+        // 검증 대상 클립 근거 연결
+        sample.evidence = [{
+            evidenceIndex: 0,
+            kind: "CLIP",
+            path: "clips/holding.mp4",
+            timestampMs,
+            startMs: 900,
+            endMs: 1900,
+            contentSha256: clipHash,
+            coversMeasurementWindow: true
+        }];
+        return sample;
+    });
+    // 분석 결과와 저장소와 보관 생성
+    const payload: AnalysisPayload = {
+        kind: "ANALYZED",
+        pipelineVersion: "video-local-observers-av-v1",
+        limitations: [],
+        shots: [],
+        candidates: [],
+        evidence: [{
+            candidateIndex: 0,
+            kind: "CLIP",
+            objectKey: `evidence/analysis/job/1/${clipHash}/holding.mp4`,
+            contentSha256: clipHash,
+            startMs: 900,
+            endMs: 1900,
+            width: null,
+            height: null
+        }]
+    };
+    const storage = {
+        head: vi.fn(async () => ({ sizeBytes: 4, contentSha256: Buffer.from(clipHash, "hex") }))
+    };
+    const archive = {
+        schemaVersion: "private-incidents-v1" as const,
+        sourceSha256: observations[0]!.sourceSha256,
+        artifactSha256: observations[0]!.upstream.artifactSha256,
+        observations,
+        truncated: false
+    };
+    const context = { analysisId: "analysis", jobId: "job", jobRevision: 1 };
+    return { times, observations, payload, storage, archive, context };
 };
 
 describe("private incident batch", () => {
@@ -120,74 +187,9 @@ describe("private incident batch", () => {
     });
 
     it("multi-frame raw holding trajectory hypothesis generation without admission", async () => {
-        // 잡기 동작 연속 구간 표본 시각 목록 정의
-        const times = [1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800];
-        // 공통 클립 해시 정의
-        const clipHash = "d".repeat(64);
-        // 다중 표본 원시 잡기 관측 목록 생성
-        const observations = times.map((timestampMs, i) => {
-            // 기본 표본 생성
-            const sample = agentSample({
-                timestampMs,
-                height: 1000,
-                values: {
-                    aLeftWristToBTorso: i >= 2 && i <= 6 ? 20 : 120,
-                    aRightWristToBTorso: i >= 2 && i <= 6 ? 70 : 170,
-                    bLeftWristToATorso: 400,
-                    bRightWristToATorso: 450,
-                    aLeftElbowAngle: 170 - i * 5,
-                    aRightElbowAngle: 165,
-                    participantBSpeed: i < 2 ? 800 : 200
-                }
-            });
-            // 검증 대상 클립 근거 연결
-            sample.evidence = [{
-                evidenceIndex: 0,
-                kind: "CLIP",
-                path: "clips/holding.mp4",
-                timestampMs,
-                startMs: 900,
-                endMs: 1900,
-                contentSha256: clipHash,
-                coversMeasurementWindow: true
-            }];
-            return sample;
-        });
-        // 분석 결과와 저장소와 보관 생성
-        const payload: AnalysisPayload = {
-            kind: "ANALYZED",
-            pipelineVersion: "video-local-observers-av-v1",
-            limitations: [],
-            shots: [],
-            candidates: [],
-            evidence: [{
-                candidateIndex: 0,
-                kind: "CLIP",
-                objectKey: `evidence/analysis/job/1/${clipHash}/holding.mp4`,
-                contentSha256: clipHash,
-                startMs: 900,
-                endMs: 1900,
-                width: null,
-                height: null
-            }]
-        };
-        const storage = {
-            head: vi.fn(async () => ({ sizeBytes: 4, contentSha256: Buffer.from(clipHash, "hex") }))
-        };
-        const archive = {
-            schemaVersion: "private-incidents-v1" as const,
-            sourceSha256: observations[0]!.sourceSha256,
-            artifactSha256: observations[0]!.upstream.artifactSha256,
-            observations,
-            truncated: false
-        };
+        const { times, payload, storage, archive, context } = trajectory();
         // 비공개 사건 배치 실행
-        const batch = await incidentBatch(
-            archive,
-            payload,
-            { analysisId: "analysis", jobId: "job", jobRevision: 1 },
-            storage
-        );
+        const batch = await incidentBatch(archive, payload, context, storage);
         // 모든 표본의 가설 보강과 사건 기록 생성 확인
         expect(batch.rows).toHaveLength(times.length);
         for (const row of batch.rows) {
@@ -210,5 +212,32 @@ describe("private incident batch", () => {
         expect([...evaluated.admission.factIds]).toEqual([]);
         expect(evaluated.publicResults).toEqual([]);
         expect(storage.head).toHaveBeenCalledOnce();
+    });
+
+    it("carried rows stored without judgement or influence", async () => {
+        const f = trajectory();
+        const plain = await incidentBatch(f.archive, f.payload, f.context, f.storage);
+        // 같은 궤적을 그대로 따라가는 이월 행을 Worker처럼 뒤에 추가
+        const carried = f.observations.map(agentCarried);
+        const archive = { ...f.archive, observations: [...f.observations, ...carried] };
+        const batch = await incidentBatch(archive, f.payload, f.context, f.storage);
+        // 표지 없는 행은 이월 행이 없을 때와 완전히 같은 결과
+        expect(batch.rows.slice(0, f.times.length)).toEqual(plain.rows);
+        // 표지 있는 행은 고치지 않고 가설과 사건 기록 없이 저장
+        const rest = batch.rows.slice(f.times.length);
+        expect(rest.map((row) => row.observation)).toEqual(carried);
+        expect(rest.map((row) => row.record)).toEqual(carried.map(() => null));
+    });
+
+    it("single unflagged row left unjudged beside carried rows", async () => {
+        const f = trajectory();
+        const [first, ...others] = f.observations;
+        // 같은 후보 묶음 안에 표지 없는 행 하나와 이월 행 여덟 개 배치
+        const { candidateId } = first!;
+        const carried = others.map((row) => ({ ...agentCarried(row), candidateId }));
+        const observations = [first!, ...carried];
+        const archive = { ...f.archive, observations };
+        const batch = await incidentBatch(archive, f.payload, f.context, f.storage);
+        expect(batch.rows.map((row) => row.observation)).toEqual(observations);
     });
 });

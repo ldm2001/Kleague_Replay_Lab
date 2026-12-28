@@ -7,6 +7,7 @@ import { images, path } from "../../assets/image";
 import { Footer } from "../../components/Footer";
 import { AssistPanel } from "../../components/AssistPanel";
 import { SceneView } from "../../components/SceneView";
+import { goalState } from "../../components/SceneView/guide";
 
 // 결과 조회 중과 조회 성공 및 실패를 구분할 상태 형식 정의
 type State =
@@ -27,7 +28,7 @@ const STAGE_STATUS = new Set([
     "DETECTING",
     "EXTRACTING_FACTS",
     "BUILDING_EVIDENCE",
-    "EVALUATING"
+    "APPLYING_RULES"
 ]);
 
 // 서버 파이프라인이 아직 최종 완료 전인지 확인
@@ -85,31 +86,22 @@ export function ResultView({ analysisId }: Readonly<{ analysisId: string }>) {
         state.kind === "READY" && state.analysis.resultPolicy === "COMPLETED_ONLY";
     // 아직 최종 분석이 끝나지 않아 결과 대신 진행 대기 화면을 보여줄지 확인
     const waiting = state.kind === "READY" && activeJob(state.analysis);
-    // 단순 화면 변화를 제외한 실제 검토 후보 수 계산
+    // 공개 후보마다 단순 득점과 문제 단서가 있는 득점 구분
+    const goalStates =
+        state.kind === "READY"
+            ? state.analysis.candidates.map((item) =>
+                  goalState(item, state.analysis.reviewAssist?.goalCues?.[item.id])
+              )
+            : [];
+    // 단순 화면 변화를 제외한 검토 장면과 문제 단서가 있는 득점의 합계 계산
     const reviewSceneCount =
         state.kind === "READY"
             ? (state.analysis.reviewAssist?.reviewScenes.filter(
                   (item) => item.kind !== "MOTION_REVIEW"
-              ).length ?? 0)
+              ).length ?? 0) + goalStates.filter((item) => item === "ISSUE").length
             : 0;
     // 정상 득점만 존재하는지 확인해 문제 장면 없는 경우 본문 구성을 단순화
-    const hasNonGoalCandidate =
-        state.kind === "READY" &&
-        state.analysis.candidates.some((item) => {
-            const scope = item.varScopeEvaluation;
-            const goalScope =
-                scope?.kind === "COMPETITION_VAR_SCOPE" &&
-                scope.status === "COMPLETED" &&
-                scope.topic === "GOAL_RELATED";
-            const automaticDone = item.automaticJudgment?.status === "COMPLETED";
-            const incidentDone =
-                item.incidentEvaluations?.some((ev) => ev.conclusions.length > 0) ?? false;
-            const cues = state.analysis.reviewAssist?.goalCues?.[item.id];
-            const goalIssue = Boolean(
-                (cues?.actions && cues.actions.length > 0) || typeof cues?.whistleMs === "number"
-            );
-            return !(goalScope && !automaticDone && !incidentDone && !goalIssue);
-        });
+    const hasNonGoalCandidate = goalStates.some((item) => item !== "PLAIN");
     // 영상 장면과 함께 우측 통합 설명 패널을 표시할 수 있는지 확인
     const hasScenes =
         state.kind === "READY" &&

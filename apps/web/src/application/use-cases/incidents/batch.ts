@@ -3,7 +3,12 @@ import type { AnalysisEvidence, AnalysisPayload } from "../../ports/repositories
 import type { CompletionStorage } from "../../ports/storage/upload";
 import type { IncidentArchive } from "./archive";
 import { incidentDigest } from "@replay/rule-engine";
-import type { IncidentMatch, PrivateIncidentBatch, PrivateIncidentRow } from "@replay/shared-types";
+import {
+    carriedRow,
+    type IncidentMatch,
+    type PrivateIncidentBatch,
+    type PrivateIncidentRow
+} from "@replay/shared-types";
 import { agentCalibration } from "../agent/calibration";
 import { annotatedObservations } from "../agent/detect";
 import { annotatedPushingObservations, pushingCalibration } from "../agent/pushing";
@@ -30,18 +35,21 @@ export async function incidentBatch(
 ): Promise<PrivateIncidentBatch> {
     const verified = new Set<number>();
     const rows: PrivateIncidentRow[] = [];
+    // 넘어지는 동안 이어 붙인 행은 가설 판별에 넣지 않고 그대로 저장
+    const direct = archive.observations.filter((row) => !carriedRow(row));
+    const carried = archive.observations.filter(carriedRow);
     // 다중 표본 후보 궤적이 있을 때 잡기·밀기·태클 가설 보강 순차 적용
-    const observations =
-        archive.observations.length > 1
+    const judged =
+        direct.length > 1
             ? annotatedTackleObservations(
                   annotatedPushingObservations(
-                      annotatedObservations(archive.observations, agentCalibration),
+                      annotatedObservations(direct, agentCalibration),
                       pushingCalibration
                   ),
                   tackleCalibration
               )
-            : archive.observations;
-    for (const observation of observations) {
+            : direct;
+    for (const observation of [...judged, ...carried]) {
         for (const reference of observation.evidence) {
             const entry = payload.evidence?.[reference.evidenceIndex];
             if (

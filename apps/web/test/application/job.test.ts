@@ -34,6 +34,8 @@ import {
     avPerceptionPayload,
     perceptionPayload
 } from "../fixtures/perception";
+// 점수판 관측 시험 자료 가져옴
+import { scoreboard, unseenboard } from "../fixtures/scoreboard";
 
 // 현재시각 시험용 날짜 준비
 const NOW = new Date("2026-08-29T00:00:00.000Z");
@@ -414,11 +416,37 @@ describe("result", () => {
     });
 
     it.each([
+        ["observed", scoreboard()],
+        ["unobserved", unseenboard()]
+    ])("fast stage %s scoreboard transfer", async (_name, board) => {
+        const repository = new ResultFake();
+        const payload = {
+            ...baselinePayload(), pipelineVersion: "video-cues-fast-v1", scoreboard: board
+        };
+        await expect(result({
+            clock, repository, hasher: { sha256: async () => Uint8Array.from([1]) }
+        })({
+            jobId: PERCEPTION_JOB_ID, workerId: "worker-1", jobRevision: 2,
+            leaseToken: "secret", payload
+        })).resolves.toEqual({ kind: "ACCEPTED" });
+        // 점수판 관측이 바뀌지 않고 저장 명령에 담겼는지 확인
+        expect(repository.commands[0]?.payload).toEqual(payload);
+    });
+
+    it.each([
         ["null shot", () => ({ ...baselinePayload(), shots: [null] })],
         ["null candidate", () => ({ ...baselinePayload(), candidates: [null] })],
         ["numeric candidate", () => ({ ...baselinePayload(), candidates: [7] })],
         ["null evidence", () => ({ ...baselinePayload(), evidence: [null] })],
         ["null observer evidence", () => ({ ...perceptionPayload(), evidence: [null] })],
+        ["null scoreboard", () => ({ ...baselinePayload(), scoreboard: null })],
+        ["fast stage scoreboard", () => ({
+            ...baselinePayload(), pipelineVersion: "video-cues-fast-v1",
+            scoreboard: { ...scoreboard(), score: "2:1" }
+        })],
+        ["observer stage scoreboard", () => ({
+            ...perceptionPayload(), scoreboard: { ...unseenboard(), reason: "OTHER" }
+        })],
         ["array evidence object key", () => {
             const payload = baselinePayload();
             const [item] = payload.evidence;

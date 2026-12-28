@@ -1556,7 +1556,8 @@ describe("analysis result", () => {
                     minWristRatio: 0.09,
                     hypCloseFrames: 5,
                     hypSpeedRatio: 1.4,
-                    hypDurationMs: 900
+                    hypDurationMs: 900,
+                    holdImpededFrames: 10
                 }
             }
         ];
@@ -2105,5 +2106,85 @@ describe("analysis result", () => {
         );
         // 쌍 거리 실측이 없는 넘어짐은 근접 경합이 아닌 화면 변화로 분류 확인
         expect(scene?.kind).toBe("MOTION_REVIEW");
+    });
+
+    it("drops a short duel candidate fully contained in a kept duel scene", () => {
+        // 유지된 근접 경합 장면 안에 완전히 들어간 짧은 후보의 중복 표시 차단과 장면 밖으로 이어지는 짧은 후보 유지 확인
+        const base = fixture(3);
+        const reasons = [
+            "PITCH_HOTSPOT",
+            "PITCH_HOTSPOT_BALL_DUEL",
+            "LOCAL_OBSERVER_EVIDENCE_REQUIRED"
+        ];
+        const metric = {
+            obsCount: 7,
+            hypCount: 0,
+            minMs: 347400,
+            maxMs: 351300,
+            minGap: 0,
+            minWrist: 14,
+            minElbow: 88,
+            maxTilt: 23.0,
+            maxSpeed: 230,
+            minBallDist: 30.5,
+            maxBallDeflect: null,
+            avgHeight: 125.2,
+            maxCompSpeed: 200,
+            minWristRatio: 0.14,
+            minPitchDistM: 0.71,
+            minBoxMarginM: 9.2,
+            closeContactFrames: 0,
+            contactMinPitchDistM: null,
+            contactMaxTilt: null,
+            contactMinMs: null,
+            contactMaxMs: null,
+            contactBoxMarginM: null,
+            contactFallFrames: 5
+        };
+        const candidates = [
+            {
+                ...base.candidates[0]!,
+                id: "cand-wide",
+                startMs: 342744,
+                endMs: 353450,
+                anchorMs: 348000,
+                reasons,
+                sceneMetric: { ...metric, obsCount: 20 }
+            },
+            {
+                ...base.candidates[1]!,
+                id: "cand-inner",
+                startMs: 347349,
+                endMs: 351334,
+                anchorMs: 349000,
+                reasons,
+                sceneMetric: metric
+            },
+            {
+                ...base.candidates[2]!,
+                id: "cand-edge",
+                startMs: 350950,
+                endMs: 354450,
+                anchorMs: 352500,
+                reasons,
+                sceneMetric: metric
+            }
+        ];
+        const published = publicAnalysis({
+            ...base,
+            candidates,
+            diagnostics: {
+                rawProposalCount: 3,
+                invalidOutputCount: 0,
+                recognizedEventCount: 0,
+                supportedEventTypes: ["CORNER_KICK"],
+                reasons: []
+            }
+        }, true);
+        const duel = published.reviewAssist!.reviewScenes
+            .filter((item) => item.kind === "DUEL_CONTACT")
+            .map((item) => item.id);
+        // 4초보다 짧아도 유지된 장면에 완전히 포함된 후보는 제외하고 장면 밖 1초가 남는 후보는 유지 확인
+        expect(duel).toEqual(["cand-wide", "cand-edge"]);
     });
 });

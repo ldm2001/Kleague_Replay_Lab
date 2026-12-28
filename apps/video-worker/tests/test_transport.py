@@ -602,6 +602,20 @@ def test_perception_requirement(tmp_path: Path) -> None:
         # 로컬 보고서와 연결 산출물을 검증하여 제출 자료 구성
         report(TransportApi(), CLAIM, path)
 
+# 보고서에 있는 점수판 관측만 전송 결과로 옮기는지 확인
+@pytest.mark.parametrize("scoreboard", [None, {"status": "NOT_OBSERVED", "reason": "NO_SPAN"}])
+def test_scoreboard_transfer(tmp_path: Path, scoreboard) -> None:
+    value = summaryDoc()
+    # 관측이 있는 분석 보고서와 관측이 없는 보강 보고서 구성
+    if scoreboard is not None:
+        value["scoreboard"] = scoreboard
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(value))
+    payload = report(TransportApi(), CLAIM, path)
+    # 관측이 없으면 빈 값이 아니라 항목 자체가 없는지 확인
+    assert ("scoreboard" in payload) is (scoreboard is not None)
+    assert payload.get("scoreboard") == scoreboard
+
 # 로컬 인식 산출물과 메타데이터 일치 확인
 @pytest.mark.parametrize("change, message", [
     ({"contentType": "video/mp4"}, "perception-artifact-invalid"),
@@ -855,4 +869,21 @@ def test_perception_raw_data(tmp_path: Path) -> None:
     # 인식 보고서의 원시 관측 배열 거부를 위한 예상 예외 확인
     with pytest.raises(RuntimeError, match="perception-raw-data-invalid"):
         # 로컬 보고서와 연결 산출물을 검증하여 제출 자료 구성
+        report(TransportApi(), CLAIM, path)
+
+# 이월 쌍과 이월 자세와 이월 상태가 보고서에 섞이면 거부하는지 확인
+@pytest.mark.parametrize("name", ("carryPairs", "carryPoses", "carryStatus"))
+def test_carried_raw_data(tmp_path: Path, name: str) -> None:
+    # 정상 요약과 연결된 비공개 산출물 준비
+    artifact = tmp_path / "perception" / "perception.jsonl.gz"
+    artifact.parent.mkdir()
+    artifact.write_bytes(b"gzip-data")
+    # 프레임 전용 이월 자료를 요약에 혼입
+    value = summaryDoc(pipeline="video-local-observers-v1")
+    value["perception"] = {**perceptionDoc(artifact), name: []}
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(value))
+
+    # 원시 자료 혼입 오류로 제출 자료 구성 중단 확인
+    with pytest.raises(RuntimeError, match="perception-raw-data-invalid"):
         report(TransportApi(), CLAIM, path)

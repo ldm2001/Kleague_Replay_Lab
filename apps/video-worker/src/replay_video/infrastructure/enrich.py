@@ -14,7 +14,7 @@ from ..domain.models import (
     Shot,
     VideoMetadata,
 )
-from .evidence import evidence
+from .evidence import clipTarget, evidence
 from .interactions import enrichment as interactionEnrichment
 from .perception import PerceptionAdapter
 from .probe import videoMeta
@@ -187,11 +187,7 @@ def enrichment(
         missing_candidates = tuple(
             item
             for item in candidate_list
-            if (
-                item.scene_event is not None
-                or item.broadcast_cue is not None
-                or "LOCAL_OBSERVER_EVIDENCE_REQUIRED" in item.reasons
-            )
+            if clipTarget(item)
             and not any(
                 existing.kind == "CLIP"
                 and existing.candidate_index == item.index

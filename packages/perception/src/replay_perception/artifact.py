@@ -10,8 +10,8 @@ from pathlib import Path
 from typing import Any, BinaryIO
 # 진단 기록을 상한 안에서 압축할 도구 읽음
 import zlib
-# 보고서 관련 함수와 자료형 읽음
-from .report import gitWorktree
+# 실행 환경 공용 경로 검사 도구 읽음
+from .runtime import gitWorktree
 
 
 # 최댓값 원시 바이트에 512 및 1024의 곱 및 1024의 곱 저장

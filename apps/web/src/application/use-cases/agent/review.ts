@@ -1,6 +1,7 @@
 // 판례 입력 형식 검사와 판례와 보정과 가정과 사건 기록과 진단 묶음과 시점 요약 자료형 가져오기
 import {
     agentCaseData,
+    carriedRow,
     type AgentAssumption,
     type AgentCalibration,
     type AgentCaseInput,
@@ -76,10 +77,12 @@ export function agentDraft(args: Readonly<{
         // 관측 산출물 불일치 거절
         throw new Error("OBSERVATION_ARTIFACT_MISMATCH");
     }
+    // 넘어지는 동안 이어 붙인 행을 뺀 직접 관측 선택
+    const direct = archive.observations.filter((row) => !carriedRow(row));
     // 일부만 기록한 보관의 결합 실패와 그 밖 보관의 판례 시점 결합 결과 생성
     const bound: AgentBound = archive.truncated
         ? { view: null, reasons: ["BOUND_VIEW_INCOMPLETE"] }
-        : agentView(archive.observations, input);
+        : agentView(direct, input);
     // 결합 결과의 기술 실행 결과 생성
     const run = agentSession(bound, calibration);
     // 결합 실패의 사건 기록과 근거 경로 없는 초안 반환

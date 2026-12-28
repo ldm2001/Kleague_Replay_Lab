@@ -848,6 +848,42 @@ def test_camera_wiring(tmp_path, monkeypatch):
     # 보정 해제 시 프레임 관측기 미연결 확인
     assert recorded[2]["frame_observer"] is None
 
+# 로컬 스캔이 역할 이월과 쌍 잔류 관측을 켜서 전달하는지 확인
+def test_carry_wiring(tmp_path, monkeypatch):
+    recorded = []
+
+    # 관측 호출 인자 수집
+    def observations(source, output, models, **kwargs):
+        recorded.append(kwargs)
+        return {"ok": True}
+
+    # 가중치를 읽지 않는 모델 생성 대역
+    def model(path, **options):
+        return path
+
+    # 인식 패키지의 여섯 모듈을 대역 모듈로 교체
+    exports = {
+        "detector": {"RtdetrDetector": model},
+        "assets": {"directory": lambda: tmp_path / "detector"},
+        "weights": {"directory": lambda kind: tmp_path / kind},
+        "operational": {"ObserverModels": lambda *items: items, "observations": observations},
+        "pose": {"VitPoseEstimator": model},
+        "roles": {"YoloRoleDetector": model},
+    }
+    monkeypatch.setitem(sys.modules, "replay_perception", ModuleType("replay_perception"))
+    for name, items in exports.items():
+        module = ModuleType(f"replay_perception.{name}")
+        module.__dict__.update(items)
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    monkeypatch.setenv("WORKER_PERCEPTION_DEVICE", "cpu")
+    cacheReset()
+    try:
+        localScan(tmp_path / "a.mp4", tmp_path / "o1", duration_ms=1000)
+    finally:
+        cacheReset()
+    # 환경 변수 없이 항상 켜진 값 전달 확인
+    assert [item["carry"] for item in recorded] == [True]
+
 # 기본 후보 한정 관측 예산이 120초로 확장되었는지 확인
 def test_default_window_budget(monkeypatch):
     monkeypatch.delenv("WORKER_PERCEPTION_MAX_SECONDS", raising=False)

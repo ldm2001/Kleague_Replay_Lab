@@ -9,6 +9,7 @@ from ..domain.models import (
     Evidence,
     LOCAL_OBSERVER_PIPELINE_VERSION,
     PipelineResult,
+    SCOREBOARD_METHOD,
     Shot,
     VideoMetadata,
 )
@@ -197,6 +198,9 @@ def pipeline(
         "shots": [shot(item) for item in shot_list],
         "candidates": [candidate(item) for item in candidate_list],
         "evidence": [entry(item, root) for item in evidence_list],
+        # 점수판을 관측하지 않은 실행도 빈칸 대신 미실행 사유로 기록
+        "scoreboard": (ports.scoreboard() if ports.scoreboard is not None else None)
+        or {"method": SCOREBOARD_METHOD, "status": "NOT_OBSERVED", "reason": "NOT_SCANNED"},
     }
     # 관측 결과가 있는 경우에만 관측 전용 근거와 제한사항 연결
     if perception is not None:

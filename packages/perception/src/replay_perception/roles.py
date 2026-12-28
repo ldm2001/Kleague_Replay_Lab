@@ -547,7 +547,7 @@ class YoloRoleDetector:
             )
             if accelerated is not None:
                 self._coreml, coreml_version = accelerated
-                self._model = cpu_model
+                self._model: Any = None
             else:
                 self._model = cpu_model.to(device=device, dtype=runtime.torch.float32).eval()
                 self._model.requires_grad_(False)
@@ -634,7 +634,7 @@ class YoloRoleDetector:
                 # 여백 값 필드 기록
                 "padding_value": 114,
                 # 색상 변환 필드 기록
-                "color_conversion": "RGB -> BGR (resize/pad) -> RGB BCHW",
+                "color_conversion": "RGB (resize/pad) -> RGB BCHW",
                 # 정규화 필드 기록
                 "normalization": "float32 / 255",
                 # 배율 위쪽 필드 기록

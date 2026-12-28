@@ -13,6 +13,8 @@ import type {
     RuleCitation,
     SceneEvent,
     SceneObservation,
+    Scoreboard,
+    ScoreCue,
     TrackingSummary,
     VarScopeEvaluation
 } from "@replay/shared-types";
@@ -69,10 +71,22 @@ export type SceneMetricSnapshot = Readonly<{
     hypMaxMs?: number | null;
     // 가설 구간 상체 최대 기울기 각도
     hypMaxTilt?: number | null;
+    // 가설 표본에 묶인 두 선수의 발과 공 최소 거리 픽셀
+    hypMinBallDist?: number | null;
     // 가설 구간의 밀착 팔 뻗음 충족 프레임 수
     hypPushExtFrames?: number | null;
     // 가설 구간에 혼재된 행위 방향 수
     hypDirCount?: number | null;
+    // 잡힌 상대의 감속이 확인된 잡기 표지 프레임 수
+    holdImpededFrames?: number | null;
+    // 잡기 표본 뒤 1초 안에 잡힌 상대가 넘어진 표본 시각 수
+    holdFallFrames?: number | null;
+    // 잡기 표본 뒤 3초 안의 첫 휘슬 시각 밀리초
+    holdWhistleMs?: number | null;
+    // 잡기 표지가 붙은 쌍의 최소 지면 발끝 거리 미터
+    holdPitchDistM?: number | null;
+    // 잡기 표지가 붙은 쌍의 페널티박스 경계 부호 거리 중앙값 미터
+    holdBoxMarginM?: number | null;
     // 피치 보정 신뢰 프레임의 최소 지면 발끝 거리 미터
     minPitchDistM?: number | null;
     // 핵심 근접 쌍의 페널티박스 경계 부호 거리 중앙값 미터
@@ -93,6 +107,16 @@ export type SceneMetricSnapshot = Readonly<{
     contactFallFrames?: number | null;
 }>;
 
+// 이어 붙인 쌍까지 더해 다시 센 접촉 시각과 거리 정의
+export type ContactMetricSnapshot = Pick<
+    SceneMetricSnapshot,
+    | "closeContactFrames"
+    | "contactFallFrames"
+    | "contactMinMs"
+    | "contactMaxMs"
+    | "minPitchDistM"
+>;
+
 // 후보 화면 모델
 export type CandidateView = Readonly<{
     // 완료 조건을 별도로 검사하는 자동 규정 평가 결과
@@ -103,6 +127,8 @@ export type CandidateView = Readonly<{
     sceneEvent?: SceneEvent | null;
     // 규정 사실과 구분하여 보존하는 방송 단서
     broadcastCue?: BroadcastCue | null;
+    // 완료된 득점 뒤에 오르지 않은 점수 표시 관측
+    scoreCue?: ScoreCue;
     // 전체 반칙 판단과 별개인 영상 판독 범주 평가
     varScopeEvaluation?: VarScopeEvaluation | null;
     // 질문별로 분리된 완료 사건 규정 평가 목록
@@ -141,6 +167,8 @@ export type CandidateView = Readonly<{
     whistleCount?: number | null;
     // 후보 구간과 겹치는 비공개 측정 요약
     sceneMetric?: SceneMetricSnapshot | null;
+    // 이어 붙인 쌍까지 더해 다시 센 비공개 접촉 지표
+    contactMetric?: ContactMetricSnapshot | null;
     // 원본에 연결한 증거 자료 또는 접근 기능
     evidence?: readonly EvidenceView[];
     // 사실과 규정을 대조한 판단 결과
@@ -244,6 +272,13 @@ export type AnalysisView = Readonly<{
     reviewAssist?: ReviewAssistView;
     // 공개 직전 검토 후보 선별에만 사용하고 응답에서 제거하는 내부 후보 목록
     reviewPool?: readonly CandidateView[];
+    // 공개 직전 점수 변화 확인에만 사용하고 응답에서 제거하는 내부 점수판 관측
+    scoreSource?: Readonly<{
+        // 자료 검사를 통과한 점수판 관측
+        board: Scoreboard;
+        // 전체 후보에서 모은 득점 표시 구간 목록
+        goals: readonly Readonly<{ startMs: number; endMs: number }>[];
+    }>;
     // 파울 확정과 별개로 관리하는 후보 장면 목록
     candidates: readonly CandidateView[];
 }>;
@@ -296,6 +331,8 @@ export type AnalysisSnapshot = Readonly<{
     status: string;
     // 영상 처리 절차를 구별하는 버전
     pipelineVersion: string | null;
+    // 방송 점수판 관측이며 관측이 없던 분석은 빈 값
+    scoreboard?: Scoreboard | null;
     // 현재 영상 처리 단계
     stage: string;
     // 작업 진행률의 백분율
@@ -356,6 +393,8 @@ export type CandidateSnapshot = Readonly<{
     whistleCount?: number | null;
     // 후보 구간과 겹치는 비공개 측정 요약
     sceneMetric?: SceneMetricSnapshot | null;
+    // 이어 붙인 쌍까지 더해 다시 센 비공개 접촉 지표
+    contactMetric?: ContactMetricSnapshot | null;
     // 판정 사실과 구분하여 보존하는 원시 관측
     observation: SceneObservation | null;
     // 동일 물체의 연속 이동 관측

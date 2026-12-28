@@ -1,5 +1,7 @@
 // 규정 인용 계약 가져옴
 import type { RuleCitation } from "./citation";
+// 점수 표시 관측 계약 가져옴
+import type { ScoreCue } from "./scope";
 
 // 검토 보조 규정 가이드의 주제 식별자 정의
 export type ReviewGuideTopicId =
@@ -17,6 +19,7 @@ export type ReviewSceneKind =
     | "PUSHING_REVIEW"
     | "TACKLE_REVIEW"
     | "HANDBALL_REVIEW"
+    | "GOAL_REVIEW"
     | "MOTION_REVIEW";
 
 // 공식 판례의 판정 유형 구분 정의
@@ -159,6 +162,8 @@ export type ReviewSceneView = Readonly<{
     whistleMs?: number | null;
     // 이 장면에서 실제 측정된 중립 관찰 단서 요약
     cues?: SceneCues;
+    // 득점 표시 뒤 오르지 않은 점수 표시 관측
+    scoreCue?: ScoreCue;
     // 함께 확인할 추천 규정 가이드 주제 목록
     recommendedTopics: readonly ReviewGuideTopicId[];
     // 재생과 미리보기에 사용할 증거 목록

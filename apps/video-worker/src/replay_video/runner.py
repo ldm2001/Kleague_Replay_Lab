@@ -669,7 +669,17 @@ def perceptionArtifact(
         # 관측 요약으로 해석할 수 없는 자료 거부
         raise RuntimeError("perception-invalid")
     # 공개 결과 자료에 직접 섞을 수 없는 원시 관측 필드 정의
-    forbidden = {"observations", "poses", "interactions", "links", "hypotheses", "rawHypotheses"}
+    forbidden = {
+        "observations",
+        "poses",
+        "interactions",
+        "links",
+        "hypotheses",
+        "rawHypotheses",
+        "carryPairs",
+        "carryPoses",
+        "carryStatus",
+    }
     # 원시 관측이나 자세·가설 목록이 전송 요약에 섞였는지 확인
     if set(value) & forbidden:
         # 비공개 원시 자료가 결과 본문에 노출되는 구조 거부
@@ -889,6 +899,9 @@ def report(
     if uploaded_perception is not None:
         # 업로드가 확인된 관측 요약을 최종 제출 자료에 연결
         result["perception"] = uploaded_perception
+    # 스캔을 실행한 분석 보고서의 점수판 관측만 전달
+    if "scoreboard" in value:
+        result["scoreboard"] = value["scoreboard"]
     # 검증과 전송이 끝난 결과 자료 반환
     return result
 

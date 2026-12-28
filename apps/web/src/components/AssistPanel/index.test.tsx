@@ -92,6 +92,24 @@ describe("AssistPanel", () => {
         ).toBeInTheDocument();
     });
 
+    it("goal review badge without a cancellation claim", () => {
+        // 득점 검토 장면 한 건만 있는 검토 보조 묶음 준비
+        const base = assistFixture();
+        const scene = {
+            ...base.reviewScenes[0]!,
+            id: "scene-goal",
+            kind: "GOAL_REVIEW" as const,
+            title: "득점 표시 뒤 점수 변화 없음",
+            scoreCue: { state: "KEPT", basis: "SCORE_BUG", atMs: 30000 } as const
+        };
+        // 검토 보조 패널 렌더링
+        render(<AssistPanel analysisId="analysis-1" assist={{ ...base, reviewScenes: [scene] }} />);
+        // 검토해볼 영상 장면 탭 선택
+        fireEvent.click(screen.getByRole("tab", { name: "검토해볼 영상 장면 (1건)" }));
+        // 관찰 범위를 밝힌 미확정 배지 확인
+        expect(screen.getByText("점수 표시 관찰 · 득점 취소 확정 아님")).toBeInTheDocument();
+    });
+
     it("result page hides precedents", () => {
         // 결과 화면용 검토 보조 패널 렌더링
         render(<AssistPanel analysisId="analysis-1" assist={assistFixture()} />);
@@ -157,5 +175,14 @@ describe("AssistPanel", () => {
         expect(screen.getAllByText("핸드볼 반칙 기준")).toHaveLength(2);
         expect(screen.getAllByText("핸드볼 득점 취소")).toHaveLength(2);
         expect(screen.getAllByText("위험한 플레이")).toHaveLength(2);
+    });
+
+    it("embedded mode hides duplicate review scenes tab", () => {
+        // 장면 검토 화면에 내장된 검토 보조 패널 렌더링
+        render(<AssistPanel analysisId="analysis-1" assist={assistFixture()} embedded />);
+        // 내장 모드에서는 중복 영상 장면 탭을 숨기고 규정 가이드만 표시 확인
+        expect(screen.queryByRole("tab", { name: /검토해볼 영상 장면/ })).not.toBeInTheDocument();
+        expect(document.querySelector("video")).toBeNull();
+        expect(screen.getByRole("region", { name: "IFAB 2025-26 기준 조항" })).toBeInTheDocument();
     });
 });

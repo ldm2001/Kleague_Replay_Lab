@@ -7,6 +7,7 @@ import type {
     PrivateIndex,
     SceneEvent,
     SceneObservation,
+    Scoreboard,
     TrackingSummary
 } from "@replay/shared-types";
 
@@ -250,6 +251,8 @@ export type AnalysisPayload = Readonly<{
     evidence?: readonly AnalysisEvidence[];
     // 사실 채택과 구분한 모델 관측 처리 자료
     perception?: PerceptionRun;
+    // 영상 전체를 읽은 단계만 보내는 점수판 관측
+    scoreboard?: Scoreboard;
 }>;
 
 // 작업자 결과 전송 자료

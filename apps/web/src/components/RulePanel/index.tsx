@@ -373,7 +373,8 @@ export function RulePanel({
                       scope.competition,
                       scope.season,
                       candidate.startMs,
-                      candidate.endMs
+                      candidate.endMs,
+                      candidate.scoreCue
                   )
                 : null;
         // 완료된 대회요강 범위 분석 화면 구성

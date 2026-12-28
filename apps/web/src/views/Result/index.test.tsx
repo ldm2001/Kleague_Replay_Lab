@@ -520,6 +520,85 @@ describe("ResultView", () => {
         expect(screen.queryByText("경합·문제 후보 0건")).not.toBeInTheDocument();
     });
 
+    it.each(["candidate", "scene"] as const)(
+        "goal without a score increase as a $0 counts as a problem scene",
+        async (source) => {
+            // 원본 시험용 영상 원본 결과 준비
+            const video = videoSource(
+                "2242f5fc1b0e61e7b6ef9e184aab7ef4ff3dc13bfc9e03f9a16ab0e015b00857"
+            )!;
+            // 득점 표시 단서와 클립 근거로 완료된 득점 범위 평가 구성
+            const scope = scopeVerdict(
+                {
+                    source: video,
+                    startMs: 0,
+                    endMs: 2000,
+                    broadcastCue: {
+                        kind: "GOAL_GRAPHIC",
+                        method: "broadcast-goal-glyphs-v1",
+                        startMs: 1000,
+                        endMs: 1400,
+                        evidenceTimestampsMs: [1000, 1200, 1400]
+                    },
+                    evidence: [{ evidenceId: "scope-clip", kind: "CLIP", startMs: 0, endMs: 2000 }]
+                },
+                competitionRules(video.competition, video.season)
+            )!;
+            const scoreCue = { state: "KEPT", basis: "SCORE_BUG", atMs: 30000 } as const;
+            // 점수 관찰이 붙은 완료 득점 또는 득점 검토 장면 한 건만 있는 응답 구성
+            const result: AnalysisView = {
+                ...view,
+                resultPolicy: "COMPLETED_ONLY",
+                completedScopeCount: source === "candidate" ? 1 : 0,
+                evaluatedCount: 0,
+                judgmentStatus: "NOT_EVALUATED",
+                candidates:
+                    source === "candidate"
+                        ? [
+                              {
+                                  ...view.candidates[0]!,
+                                  judgment: null,
+                                  varScopeEvaluation: scope,
+                                  scoreCue
+                              }
+                          ]
+                        : [],
+                reviewAssist: {
+                    editionNotice: DUAL_EDITION_NOTICE,
+                    matchedMatchKey: null,
+                    ruleGuides: reviewRuleGuides(),
+                    reviewScenes:
+                        source === "scene"
+                            ? [
+                                  {
+                                      id: "goal-review",
+                                      index: 1,
+                                      kind: "GOAL_REVIEW",
+                                      title: "득점 표시 뒤 점수 변화 없음",
+                                      summary: "득점 표시 뒤 점수 관찰",
+                                      startMs: 0,
+                                      endMs: 2000,
+                                      scoreCue,
+                                      recommendedTopics: ["VAR_INTERVENTION"],
+                                      evidence: [{ evidenceId: "goal-clip", kind: "CLIP" }]
+                                  }
+                              ]
+                            : [],
+                    precedents: officialPrecedents()
+                }
+            };
+            vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+                new Response(JSON.stringify(result))
+            );
+            // 결과 화면 렌더링
+            render(<ResultView analysisId={ANALYSIS} />);
+            // 빈 화면 안내 대신 문제 후보 건수와 점수 관찰 장면 표시 확인
+            expect(await screen.findByText("경합·문제 후보 1건")).toBeInTheDocument();
+            expect(screen.getAllByText("점수 변화 없음").length).toBeGreaterThan(0);
+            expect(screen.queryByText("표시할 경합·문제 장면 0건")).not.toBeInTheDocument();
+        }
+    );
+
     it("unified scene explanation with folded other-situations guide", async () => {
         // 완료 장면과 검토 보조 규정이 함께 있는 응답 구성
         vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(

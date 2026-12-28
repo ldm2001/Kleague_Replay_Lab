@@ -3,7 +3,12 @@ import { sql } from "drizzle-orm";
 // 분석 결과 자료와 자동 평가 증거 연결 계약 가져옴
 import type { AnalysisPayload, AutomaticEvidenceBinding } from "@replay/application";
 // 관측 실행과 자동 평가 묶음 및 비공개 색인 자료 계약 가져옴
-import type { AutomaticReviewBatch, PerceptionRun, PrivateIndex } from "@replay/shared-types";
+import type {
+    AutomaticReviewBatch,
+    PerceptionRun,
+    PrivateIndex,
+    Scoreboard
+} from "@replay/shared-types";
 // 비공개 관측 사건 저장 기능 가져옴
 import { incidentRows } from "../incidents";
 // 트랜잭션 질의 실행 계약 가져옴
@@ -102,20 +107,16 @@ export async function evidence(
         from incident_candidates
         where analysis_id = ${target.analysis_id}
       `);
-    const typedRows = candidateRows as unknown as Array<{ id: string; candidate_index?: number }>;
+    const typedRows = candidateRows as unknown as Array<{ id: string; candidate_index: number }>;
     const candidateByIndex = new Map<number, string>();
-    let fallbackCandidateId: string | null = null;
     for (const row of typedRows) {
         if (typeof row.candidate_index === "number") {
             candidateByIndex.set(row.candidate_index, row.id);
-        } else if (fallbackCandidateId === null && row.id) {
-            fallbackCandidateId = row.id;
         }
     }
     // 모든 증거의 참조 후보 존재 여부를 일괄 삽입 전에 확인
     const candidateId = (candidateIndex: number): string | null =>
-        candidateByIndex.get(candidateIndex) ??
-        (candidateByIndex.size === 0 ? fallbackCandidateId : null);
+        candidateByIndex.get(candidateIndex) ?? null;
     for (const item of items) {
         if (!candidateId(item.candidateIndex)) return null;
     }
@@ -197,6 +198,19 @@ export async function perceptionRow(
               ${perception.artifact.sizeBytes}, ${JSON.stringify(perception.models)}::jsonb,
               ${summary}::jsonb, ${savedAt}, ${target.expires_at}
             )
+          `);
+}
+
+// 영상 전체를 읽은 단계의 점수판 관측을 분석 기록에 저장
+export async function scoreboardRow(
+    { transaction, target }: Write,
+    scoreboard: Scoreboard
+): Promise<void> {
+    // 마감 전에 분석 한 행의 점수판 관측만 갱신
+    await transaction.execute(sql`
+            update analyses
+            set scoreboard = ${JSON.stringify(scoreboard)}::jsonb
+            where id = ${target.analysis_id}
           `);
 }
 

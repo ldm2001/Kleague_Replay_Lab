@@ -330,7 +330,12 @@ describe("JobStore", () => {
                                     query.sql.includes("incident_candidates")
                                 ) {
                                     // 1개 항목 목록 반환
-                                    return [{ id: "55555555-5555-4555-8555-555555555555" }];
+                                    return [
+                                        {
+                                            id: "55555555-5555-4555-8555-555555555555",
+                                            candidate_index: 1
+                                        }
+                                    ];
                                 }
                                 // 0개 항목 목록 반환
                                 return [];
@@ -1073,7 +1078,12 @@ describe("JobStore", () => {
                                     query.sql.includes("incident_candidates")
                                 ) {
                                     // 1개 항목 목록 반환
-                                    return [{ id: "55555555-5555-4555-8555-555555555555" }];
+                                    return [
+                                        {
+                                            id: "55555555-5555-4555-8555-555555555555",
+                                            candidate_index: 1
+                                        }
+                                    ];
                                 }
                                 // 0개 항목 목록 반환
                                 return [];
@@ -1266,7 +1276,12 @@ describe("JobStore", () => {
                                     query.sql.includes("incident_candidates")
                                 ) {
                                     // 1개 항목 목록 반환
-                                    return [{ id: "55555555-5555-4555-8555-555555555555" }];
+                                    return [
+                                        {
+                                            id: "55555555-5555-4555-8555-555555555555",
+                                            candidate_index: 1
+                                        }
+                                    ];
                                 }
                                 // 0개 항목 목록 반환
                                 return [];
@@ -1741,5 +1756,73 @@ describe("JobStore", () => {
                 payload: { kind: "FAILED", failureCode: "WORKER_ERROR", retryable: false }
             })
         ).resolves.toEqual(expected);
+    });
+
+    it("rejects evidence without matching candidate index", async () => {
+        // 후보 순번이 없는 모의 행에 증거를 임의 연결하지 않고 거절하는 저장소 준비
+        const repository = new JobStore({
+            db: {
+                transaction: async (operation: (tx: unknown) => unknown) =>
+                    operation({
+                        execute: async (statement: SQL) => {
+                            const query = new PgDialect().sqlToQuery(statement);
+                            if (query.sql.includes("for update of job")) {
+                                return [
+                                    {
+                                        id: result.jobId,
+                                        status: "PROCESSING",
+                                        job_type: "ANALYZE_VIDEO",
+                                        job_revision: result.jobRevision,
+                                        attempt: 1,
+                                        lease_owner: result.workerId,
+                                        lease_token_hash: Buffer.from(result.leaseTokenHash),
+                                        lease_until: "2030-01-01T00:00:00.000Z",
+                                        analysis_id: "22222222-2222-4222-8222-222222222222",
+                                        expires_at: "2030-01-01T00:00:00.000Z",
+                                        video_status: "VALID",
+                                        video_expires_at: "2030-01-01T00:00:00.000Z"
+                                    }
+                                ];
+                            }
+                            if (livenessQuery(query)) {
+                                return liveness(query, result.jobId, "2030-01-01T00:00:00.000Z");
+                            }
+                            if (
+                                query.sql.includes("select id") &&
+                                query.sql.includes("incident_candidates")
+                            ) {
+                                return [{ id: "55555555-5555-4555-8555-555555555555" }];
+                            }
+                            return [];
+                        }
+                    })
+            }
+        } as never, () => new Date(result.now));
+
+        // 일치하는 후보 순번이 없으면 대체 후보에 연결하지 않고 CONTEXT 거절 확인
+        await expect(
+            repository.result({
+                ...result,
+                payload: {
+                    kind: "ANALYZED",
+                    pipelineVersion: "video-baseline-v1",
+                    limitations: [],
+                    shots: [],
+                    candidates: [],
+                    evidence: [
+                        {
+                            candidateIndex: 1,
+                            kind: "FRAME",
+                            objectKey: "evidence/analysis/job/frame.jpg",
+                            contentSha256: "d".repeat(64),
+                            startMs: 500,
+                            endMs: 500,
+                            width: 1920,
+                            height: 1080
+                        }
+                    ]
+                }
+            })
+        ).resolves.toEqual({ kind: "INVALID_RESULT", reason: "CONTEXT" });
     });
 });

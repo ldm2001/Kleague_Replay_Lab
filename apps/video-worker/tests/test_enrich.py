@@ -1,5 +1,6 @@
 from __future__ import annotations
 import base64
+from dataclasses import replace
 import gzip
 import hashlib
 import json
@@ -232,11 +233,74 @@ def test_enrichment_cache(tmp_path: Path) -> None:
     assert evidence_calls == []
     assert result.candidates[0].tracking == tracking_summary
     report = json.loads(result.report_path.read_text(encoding="utf-8"))
+    # 1단계가 저장한 점수판 관측을 2단계가 다시 싣지 않는지 확인
+    assert "scoreboard" not in report
     assert len(report["evidence"]) == 2
     assert all(item["reused"] is True for item in report["evidence"])
     # 인식 사건과 음향 연결이 재사용 클립 근거를 가리키는지 확인
     assert report["perception"]["incidents"][0]["evidenceIndices"] == [1]
     assert report["perception"]["audio"]["associations"][0]["evidenceIndices"] == [1]
+
+# 2단계 보강이 정밀 관측 표시가 없는 열점 후보의 클립 근거를 요청하는지 확인
+def test_enrichment_hotspot_clip(tmp_path: Path) -> None:
+    # 원본 영상과 1단계 장면·후보 한 건씩을 담은 문맥 준비
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"video-bytes")
+    source_sha = hashlib.sha256(b"video-bytes").hexdigest()
+    context = {
+        "phase1JobId": "22222222-2222-4222-8222-222222222222",
+        "shots": [{"index": 0, "startMs": 0, "endMs": 600_000}],
+        "candidates": [
+            {
+                "index": 0,
+                "category": "OTHER",
+                "startMs": 409_412,
+                "endMs": 415_412,
+                "anchorMs": 412_000,
+                "confidence": 0.39,
+                "cameraSufficiency": "MEDIUM",
+                "reasons": [],
+                "shotIndices": [0],
+            }
+        ],
+        "evidence": [],
+    }
+
+    # 열점 사유만 붙이고 관측 근거 필수 표시는 붙이지 않는 인식 대역
+    def stubAdapter(_source, _root, _metadata, items, _shots):
+        spots = tuple(
+            replace(item, reasons=("PITCH_HOTSPOT", "PITCH_HOTSPOT_FALL")) for item in items
+        )
+        perception = {
+            "schemaVersion": "perception-run-v2",
+            "sourceSha256": source_sha,
+            "processingStatus": "COMPLETE",
+            "incidents": [],
+            "artifact": {"path": "perception.jsonl.gz"},
+            "audio": {"cues": [], "associations": [], "reasons": [], "truncated": False},
+        }
+        return SimpleNamespace(candidates=spots, perception=perception, track_teams=None)
+
+    requested: list[int] = []
+
+    # 증거 요청 후보 번호 기록 대역
+    def stubEvidence(_source, _root, _metadata, items, **_kwargs):
+        requested.extend(item.index for item in items)
+        return ()
+
+    metadata = VideoMetadata(source, 600_000, 1920, 1080, 30.0, 18_000, "h264")
+    enrichment(
+        source,
+        tmp_path / "enrich-out",
+        context,
+        probe_fn=lambda _src: metadata,
+        perception_adapter=stubAdapter,
+        evidence_builder=stubEvidence,
+        private_observations=lambda _root, artifact, *_args, **_kwargs: artifact,
+        source_has_audio=True,
+    )
+    # 요약 절단과 무관하게 열점 후보가 증거 생성 대상에 포함되는지 확인
+    assert requested == [0]
 
 # 재사용 증거와 신규 로컬 증거 혼합 시 순번 유지와 재업로드 생략 확인
 def test_artifacts_reused_order(tmp_path: Path) -> None:

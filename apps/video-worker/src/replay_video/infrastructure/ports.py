@@ -166,6 +166,10 @@ class ScanSession:
             source, duration_ms=metadata.duration_ms, check_cancelled=self.check_cancelled
         )
 
+    # 선행 단일 스캔에서 함께 얻은 점수판 관측 반환
+    def scoreboard(self) -> dict[str, Any] | None:
+        return None if self._latest_scan is None else self._latest_scan.scoreboard
+
     # 메모리 추적 표본 튜플과 완결 상태 및 원본 해시 반환
     def trace(
         self,
@@ -226,6 +230,7 @@ def operating(*, progress=None, check_cancelled=None) -> PipelinePorts:
             trace_provider=session.trace,
         ),
         private_observations=partial(enrichment, check_cancelled=check_cancelled),
+        scoreboard=session.scoreboard,
     )
 
 # 1단계 빠른 시각 단서와 증거 클립만 생성하는 운영 파이프라인 조립
@@ -249,4 +254,5 @@ def fastCues(*, progress=None, check_cancelled=None) -> PipelinePorts:
             workers=evidence_workers,
         ),
         tracking=session.tracking,
+        scoreboard=session.scoreboard,
     )

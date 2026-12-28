@@ -655,6 +655,8 @@ def localScan(
         "audio_input": audio_input,
         "sample_interval_ms": interval_ms,
         "frame_observer": frame_observer,
+        # 넘어지는 선수의 역할 이월과 쌍 잔류 관측 사용
+        "carry": True,
     }
     if track_observer is not None:
         obs_kwargs["track_observer"] = track_observer

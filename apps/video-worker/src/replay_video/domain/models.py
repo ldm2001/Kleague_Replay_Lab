@@ -10,6 +10,8 @@ LOCAL_OBSERVER_PIPELINE_VERSION = "video-local-observers-v1"
 AV_OBSERVER_PIPELINE_VERSION = "video-local-observers-av-v1"
 # 1단계 빠른 시각 단서 실행 계약의 판본 정의
 FAST_CUES_PIPELINE_VERSION = "video-cues-fast-v1"
+# 방송 점수판 관측 방법의 판본 정의
+SCOREBOARD_METHOD = "broadcast-scoreboard-v1"
 
 # 실측 프레임의 정수 시각과 점 구간 일치 확인
 def frameTime(timestamp: object, start: object, end: object) -> bool:

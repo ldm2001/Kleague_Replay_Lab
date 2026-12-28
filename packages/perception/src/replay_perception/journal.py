@@ -2,8 +2,6 @@
 from __future__ import annotations
 # 기록과 설정을 직렬화할 도구 읽음
 import json
-# 파일 핸들과 환경 변수를 다룰 운영체제 도구 읽음
-import os
 # 식별자와 해시 문자열 형식을 검사할 도구 읽음
 import re
 # 필드 중심 자료 객체를 선언할 도구 읽음
@@ -18,6 +16,8 @@ from .observations import ROLE_LABELS, PoseObservation, RoleDetection, RoleHypot
 from .overlay import preview
 # 프레임 목록 관련 함수와 자료형 읽음
 from .frames import RecordedFrame
+# 실행 환경 공용 경로 검사 도구 읽음
+from .runtime import gitWorktree, pathPresence
 
 
 # 최댓값 직렬화 자료 바이트에 8 및 1024의 곱 및 1024의 곱 저장
@@ -88,18 +88,6 @@ def jsonSnapshot(value: dict[str, Any], reason: str) -> dict[str, Any]:
         raise TypeError(reason)
     # 복제한 반환
     return cloned
-
-# 끊어진 심볼릭 링크까지 포함해 출력 경로의 기존 점유를 확인
-def pathPresence(path: Path) -> bool:
-    # 끊어진 링크까지 포함한 경로 점유 여부 반환
-    return os.path.lexists(path)
-
-# 출력 경로의 버전 관리 작업 폴더 내부 여부 확인
-def gitWorktree(path: Path) -> bool:
-    # 상위 경로에 심볼릭 링크를 해석한 경로 저장
-    parent = path.parent.resolve(strict=False)
-    # 상위 경로·상위 경로 목록의 펼친 값의 항목별 변환 결과의 하나 이상 조건 충족 여부 반환
-    return any(pathPresence(ancestor / ".git") for ancestor in (parent, *parent.parents))
 
 # 에피소드에 승인되지 않은 판정 필드가 포함됐는지 검사
 def forbiddenKey(value: object) -> bool:

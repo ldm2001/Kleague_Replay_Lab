@@ -5,6 +5,7 @@ import { pinnedModels, pipelineFilter, scopeVerdict } from "@replay/rule-engine"
 // 공유 자료 계약과 검증 기능 가져옴
 import {
     broadcastCueData,
+    scoreboardData,
     videoSource,
     sceneEventData,
     type AutomaticJudgment,
@@ -316,7 +317,8 @@ const analysisView = (analysis: AnalysisSnapshot, sourceSha256: string | null): 
                 focusMs: item.episodeFocusMs ?? null,
                 whistleMs: item.whistleMs ?? null,
                 whistleCount: item.whistleCount ?? null,
-                sceneMetric: item.sceneMetric ?? null
+                sceneMetric: item.sceneMetric ?? null,
+                contactMetric: item.contactMetric ?? null
             }
         ])
     );
@@ -341,9 +343,23 @@ const analysisView = (analysis: AnalysisSnapshot, sourceSha256: string | null): 
                 ...(typeof cue?.whistleCount === "number" && cue.whistleCount > 0
                     ? { whistleCount: cue.whistleCount }
                     : {}),
-                ...(cue?.sceneMetric ? { sceneMetric: cue.sceneMetric } : {})
+                ...(cue?.sceneMetric ? { sceneMetric: cue.sceneMetric } : {}),
+                ...(cue?.contactMetric ? { contactMetric: cue.contactMetric } : {})
             };
         });
+    // 자료 검사를 통과한 점수판 관측과 증거 유무와 무관한 전체 득점 표시 구간 결합
+    const board = analysis.scoreboard;
+    const scoreSource = scoreboardData(board)
+        ? {
+              board,
+              goals: analysis.candidates.flatMap((item) => {
+                  const cue = item.broadcastCue;
+                  return broadcastCueData(cue, item.startMs, item.endMs)
+                      ? [{ startMs: cue.startMs, endMs: cue.endMs }]
+                      : [];
+              })
+          }
+        : null;
     // 자동 산출물에서는 인식 사건만 판단 집계 대상으로 선택
     const judgmentViews = pipelineOutput ? recognized : views;
     // 화면에 연결한 현재 버전 판정만 완료 건수에 포함
@@ -452,6 +468,8 @@ const analysisView = (analysis: AnalysisSnapshot, sourceSha256: string | null): 
             : {}),
         // 공개 직전 검토 후보 선별에 전달할 내부 후보 목록
         ...(pipelineOutput && reviewPool.length > 0 ? { reviewPool } : {}),
+        // 공개 직전 점수 변화 확인에 전달할 내부 점수판 관측
+        ...(pipelineOutput && scoreSource ? { scoreSource } : {}),
         // 파울 확정과 별개로 관리하는 후보 장면 목록
         candidates: publicCandidates
     };

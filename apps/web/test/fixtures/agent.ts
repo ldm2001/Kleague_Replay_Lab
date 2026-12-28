@@ -249,6 +249,18 @@ function media(
 export const agentClip = (sample: InteractionObservationV1, startMs: number, endMs: number) =>
     media(sample, "CLIP", startMs, endMs);
 
+// 이월 표지와 다른 후보 묶음을 가진 같은 쌍의 표본 생성
+export function agentCarried(sample: InteractionObservationV1): InteractionObservationV1 {
+    // Worker가 기록하는 표지 글자를 그대로 사용하여 두 영역의 계약을 함께 확인
+    const reasons = [...sample.actionType.reasons, "CARRIED_PAIR_NOT_JUDGED"];
+    return {
+        ...sample,
+        candidateId: `candidate-${sha(sample.candidateId)}`,
+        observationId: `observation-${sha(sample.observationId)}`,
+        actionType: { state: "UNKNOWN", value: null, reasons }
+    };
+}
+
 // 표본에 종료 시각 프레임 근거 하나를 더한 사본 생성
 export const agentFrame = (sample: InteractionObservationV1) =>
     media(sample, "FRAME", sample.endMs, sample.endMs);

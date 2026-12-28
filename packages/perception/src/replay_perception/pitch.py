@@ -149,9 +149,8 @@ class PitchEstimate:
 # 추론 시점에만 텐서 연산 실행 환경 지연 읽음
 def runtimeBundle() -> SimpleNamespace:
     import torch
-    import torch.nn.functional as F
 
-    return SimpleNamespace(torch=torch, functional=F)
+    return SimpleNamespace(torch=torch)
 
 # 바이트 해시 검증과 가중치 전용 역직렬화로 순수 상태 사전 읽음
 def stateDict(path: Path, expected_sha256: str, torch_mod: Any) -> dict[str, Any]:

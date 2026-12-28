@@ -12,7 +12,13 @@ import { AssistPanel } from "../AssistPanel";
 import { RulePanel } from "../RulePanel";
 import { clause } from "../RulePanel/model";
 import { range, time } from "../SceneList/model";
-import { reviewStory, sceneShortLabel, type SceneStory } from "./guide";
+import {
+    goalState,
+    reviewStory,
+    sceneShortLabel,
+    SCORE_NAMES,
+    type SceneStory
+} from "./guide";
 
 // 통합 타임라인 상단 분류 필터 구분 정의
 type TimelineCategory = "PROBLEM" | "INCIDENT" | "STOP" | "GOAL";
@@ -104,6 +110,7 @@ const INCIDENT_REVIEW_KINDS: ReadonlySet<ReviewSceneKind> = new Set([
     "PUSHING_REVIEW",
     "TACKLE_REVIEW",
     "HANDBALL_REVIEW",
+    "GOAL_REVIEW",
     "DUEL_CONTACT",
     "WHISTLE_STOP"
 ]);
@@ -149,12 +156,15 @@ const candidateEntry = (
     const scopeCompleted =
         scope?.kind === "COMPETITION_VAR_SCOPE" && scope.status === "COMPLETED";
     const goalScopeCompleted = scopeCompleted && scope.topic === "GOAL_RELATED";
-    const cues = goalCues?.[candidate.id];
-    const goalHasIssue = Boolean(
-        (cues?.actions && cues.actions.length > 0) || typeof cues?.whistleMs === "number"
-    );
-    const cleanGoal =
-        goalScopeCompleted && !automaticCompleted && !incidentCompleted && !goalHasIssue;
+    const goal = goalState(candidate, goalCues?.[candidate.id]);
+    const cleanGoal = goal === "PLAIN";
+    const issueGoal = goal === "ISSUE";
+    // 점수 관찰이 있는 득점은 관찰 상태를 짧은 이름으로 사용
+    const goalLabel = candidate.scoreCue
+        ? SCORE_NAMES[candidate.scoreCue.state]
+        : issueGoal
+          ? "득점 직전 이슈"
+          : "득점 VAR";
     const cornerObserved =
         candidate.sceneEvent?.kind === "CORNER_KICK" && candidate.sceneEvent.status === "OBSERVED";
     const fullLabel = automaticCompleted
@@ -171,9 +181,7 @@ const candidateEntry = (
         : incidentCompleted
           ? "반칙 평가"
           : goalScopeCompleted
-            ? goalHasIssue
-                ? "득점 직전 이슈"
-                : "득점 VAR"
+            ? goalLabel
             : cornerObserved
               ? "코너킥"
               : "후보 장면";
@@ -188,7 +196,7 @@ const candidateEntry = (
     const statusTone =
         automaticCompleted || incidentCompleted || scopeCompleted ? "completed" : "review";
     const bucket: SceneBucket =
-        automaticCompleted || incidentCompleted || (goalScopeCompleted && goalHasIssue)
+        automaticCompleted || incidentCompleted || issueGoal
             ? "INCIDENT"
             : cleanGoal
               ? "GOAL"
@@ -203,7 +211,7 @@ const candidateEntry = (
         endMs: candidate.endMs,
         order,
         bucket,
-        incident: automaticCompleted || incidentCompleted || (goalScopeCompleted && goalHasIssue),
+        incident: automaticCompleted || incidentCompleted || issueGoal,
         cleanGoal,
         shortKind,
         fullLabel,
@@ -361,6 +369,11 @@ const initialKey = (entries: readonly TimelineEntry[], analysis: AnalysisView): 
 // 좌측 타임라인 한 행의 시각 범위와 장면별 실측 차이 표기 생성
 const rowNote = (entry: TimelineEntry): string => {
     const span = `${time(entry.startMs)}~${time(entry.endMs)}`;
+    // 점수 관찰이 있는 장면은 점수를 확인한 화면 시각을 우선 표기
+    const score = entry.source === "review" ? entry.scene.scoreCue : entry.candidate.scoreCue;
+    if (score) {
+        return `${span} · 점수 확인 ${time(score.atMs)}`;
+    }
     if (entry.source === "review") {
         const cues = entry.scene.cues;
         const area =

@@ -1,14 +1,20 @@
 // 정형 규정 기준과 공식 판례 조회 기능 가져옴
 import { DUAL_EDITION_NOTICE, officialPrecedents, reviewRuleGuides } from "@replay/rule-data";
-// 인식 실행 승인 상태 자료형 가져옴
-import type { PerceptionAdmission } from "@replay/rule-engine";
+// 득점별 점수 표시 상태와 본방 근거 계산 기능 가져옴
+import {
+    liveEvidence,
+    scoreStates,
+    type LiveEvidence,
+    type PerceptionAdmission
+} from "@replay/rule-engine";
 // 유효 기한 계산에 필요한 시계 계약 가져옴
 import type { Clock } from "../../ports/clock/clock";
 // 영상과 분석 진행 상태 조회 계약 가져옴
 import type {
     AnalysisResultStore,
     AnalysisView,
-    CandidateView
+    CandidateView,
+    SceneMetricSnapshot
 } from "../../ports/repositories/status";
 // 공유 자료 계약과 검증 기능 가져옴
 import {
@@ -28,6 +34,7 @@ import {
     type ReviewSceneView,
     type RuleCitation,
     type SceneCues,
+    type ScoreCue,
     type VarScopeEvaluation
 } from "@replay/shared-types";
 // 조회 원자료의 내부 화면 모델 구성 기능 가져옴
@@ -41,7 +48,8 @@ type ReviewGate = Readonly<{ scenes: boolean; goals: boolean }>;
 
 // 인식 실행 승인 상태별 미확정 검토 장면과 득점 단서의 공개 여부 정의
 // 엔진의 승인 상태가 늘면 누락 키 컴파일 오류로 공개 여부 결정 요구
-// 미승인 실행은 득점 구간 밖 문제 장면만 공개하고 득점 전개 장면과 득점 단서는 보류
+// 미승인 실행은 득점 구간 밖이거나 판단 시각이 득점 구간보다 앞선 문제 장면만 공개
+// 득점 전개 장면과 득점 단서는 보류하되 점수가 오르지 않은 득점은 문제 장면으로 공개
 const REVIEW_OPEN: Readonly<Record<PerceptionAdmission["status"], ReviewGate>> = {
     NOT_ADMITTED: { scenes: true, goals: false }
 };
@@ -105,6 +113,9 @@ const EPISODE_KINDS: Readonly<Record<string, ReviewSceneKind>> = {
     TACKLE_EPISODE_DETECTED: "TACKLE_REVIEW",
     HANDBALL_EPISODE_DETECTED: "HANDBALL_REVIEW"
 };
+
+// 반칙 이름이 붙는 검토 장면 구분 모음 정의
+const LABEL_KINDS: ReadonlySet<ReviewSceneKind> = new Set(Object.values(EPISODE_KINDS));
 
 // 검토 보조 장면 구분별 중립 표시 기준 정의
 type SceneSpec = Readonly<{
@@ -184,7 +195,30 @@ const SCENE_SPECS: Readonly<Record<ReviewSceneKind, SceneSpec>> = {
         topics: ["FOUL_JUDGMENT", "RESTART_DECISION", "VAR_INTERVENTION"],
         clipRank: 6,
         frameRank: 7
+    },
+    GOAL_REVIEW: {
+        title: "득점 표시 뒤 점수 변화 없음",
+        summary:
+            "GOAL 표시가 나온 뒤 방송 점수 표시가 오르지 않은 구간입니다. 득점 취소 여부와 사유는 확인되지 않았으므로 영상을 보며 직접 확인하세요",
+        topics: ["VAR_INTERVENTION", "FOUL_JUDGMENT", "RESTART_DECISION"],
+        clipRank: -1,
+        frameRank: -1
     }
+};
+
+// 점수가 올랐다가 되돌아간 득점 장면의 이름과 구간 안내 정의
+const REVERT_TEXT: Readonly<Pick<SceneSpec, "title" | "summary">> = {
+    title: "득점 표시 뒤 점수 되돌아감",
+    summary:
+        "GOAL 표시 뒤 방송 점수 표시가 올랐다가 되돌아간 구간입니다. 득점 취소 여부와 사유는 확인되지 않았으므로 영상을 보며 직접 확인하세요"
+};
+
+// 같은 순위 안에서 점수판이 보인 정도에 따른 선별 순서 정의
+const LIVE_RANKS: Readonly<Record<LiveEvidence, number>> = {
+    LIVE: 0,
+    PARTIAL: 1,
+    NONE: 2,
+    NOT_OBSERVED: 0
 };
 
 // 외부 식별자의 고유 식별자 형식 검사 패턴 생성
@@ -560,7 +594,11 @@ const plausibleAction = (reason: string, candidate: CandidateView): boolean => {
     const speed = typeof metric.hypSpeedRatio === "number" ? metric.hypSpeedRatio : 0;
     const duration = typeof metric.hypDurationMs === "number" ? metric.hypDurationMs : 0;
     if (reason === "HOLDING_EPISODE_DETECTED") {
-        return close >= 3 && speed >= 0.7 && duration >= 300;
+        // 나란히 달린 쌍과 구분하도록 막힘이나 직후의 넘어짐이나 직후의 휘슬이 있을 때만 인정
+        const blocked = (metric.holdImpededFrames ?? 0) > 0;
+        const followed =
+            (metric.holdFallFrames ?? 0) >= 2 || typeof metric.holdWhistleMs === "number";
+        return close >= 3 && duration >= 300 && (blocked || (speed >= 0.7 && followed));
     }
     if (reason === "PUSHING_EPISODE_DETECTED") {
         if (typeof metric.hypPushExtFrames === "number" && metric.hypPushExtFrames < 1) {
@@ -569,12 +607,28 @@ const plausibleAction = (reason: string, candidate: CandidateView): boolean => {
         return close >= 2 && speed >= 0.7 && duration >= 150;
     }
     if (reason === "TACKLE_EPISODE_DETECTED") {
+        const lasting = metric.hypCount >= 3 && duration >= 200;
+        // 태클은 공을 향한 도전이므로 같은 두 선수의 발 근처에서 공이 측정된 경우만 인정
+        if (metric.hypMinBallDist !== undefined) {
+            return lasting && metric.hypMinBallDist !== null && metric.hypMinBallDist <= 90;
+        }
         const ballNear = typeof metric.minBallDist === "number" && metric.minBallDist <= 90;
         const tilted = typeof metric.maxTilt === "number" && metric.maxTilt >= 25;
-        return metric.hypCount >= 3 && duration >= 200 && (ballNear || tilted || speed >= 0.75);
+        return lasting && (ballNear || tilted || speed >= 0.75);
     }
     return true;
 };
+
+// 그라운드 히트맵의 낙상 또는 공 경합 사유 보유 여부 확인
+const hotspotMark = (candidate: CandidateView): boolean =>
+    (candidate.reasons ?? []).some((item) =>
+        HOTSPOT_DUEL_REASONS.has(item.trim().toUpperCase())
+    );
+
+// 후보의 휘슬 시각 또는 휘슬 사유 보유 여부 확인
+const whistleMark = (candidate: CandidateView): boolean =>
+    typeof candidate.whistleMs === "number" ||
+    (candidate.reasons ?? []).some((item) => WHISTLE_REASONS.has(item.trim().toUpperCase()));
 
 // 후보의 중립 메타데이터로 검토 보조 장면 구분 판별
 const sceneKind = (candidate: CandidateView): ReviewSceneKind => {
@@ -606,16 +660,13 @@ const sceneKind = (candidate: CandidateView): ReviewSceneKind => {
     }
     // 피치 보정 실측이 원거리(2.2m 초과)로 확인된 비접촉 2D 착시 쌍 여부 판별
     const metric = candidate.sceneMetric;
-    const whistlePresent =
-        typeof candidate.whistleMs === "number" ||
-        reasons.some((reason) => WHISTLE_REASONS.has(reason));
+    const whistlePresent = whistleMark(candidate);
     const pitchFar =
         typeof metric?.minPitchDistM === "number" &&
         Number.isFinite(metric.minPitchDistM) &&
         metric.minPitchDistM > 2.2;
-    const hotspotReason = reasons.some((reason) => HOTSPOT_DUEL_REASONS.has(reason));
     // 그라운드 히트맵 후보는 휘슬 동반 또는 동일 프레임 근접 충격 실측 시에만 근접 경합으로 승격
-    if (hotspotReason) {
+    if (hotspotMark(candidate)) {
         if (whistlePresent) {
             return "DUEL_CONTACT";
         }
@@ -665,6 +716,112 @@ const ACTION_TAGS: Readonly<Record<string, "HOLDING" | "PUSHING" | "TACKLE" | "H
     HANDBALL_EPISODE_DETECTED: "HANDBALL"
 };
 
+// 기존 쌍 관측이 하나도 없는 후보에 쓸 빈 장면 지표 정의
+const BLANK_METRIC: SceneMetricSnapshot = {
+    obsCount: 0,
+    hypCount: 0,
+    minMs: null,
+    maxMs: null,
+    minGap: null,
+    minWrist: null,
+    minElbow: null,
+    maxTilt: null,
+    maxSpeed: null,
+    minBallDist: null,
+    maxBallDeflect: null
+};
+
+// 접촉 지표의 채워진 다섯 값만 기존 장면 지표에 덮은 후보 생성
+const contactView = (candidate: CandidateView): CandidateView => {
+    const contact = candidate.contactMetric;
+    if (!contact) {
+        return candidate;
+    }
+    const base = candidate.sceneMetric ?? BLANK_METRIC;
+    return {
+        ...candidate,
+        sceneMetric: {
+            ...base,
+            closeContactFrames: contact.closeContactFrames ?? base.closeContactFrames ?? null,
+            contactFallFrames: contact.contactFallFrames ?? base.contactFallFrames ?? null,
+            contactMinMs: contact.contactMinMs ?? base.contactMinMs ?? null,
+            contactMaxMs: contact.contactMaxMs ?? base.contactMaxMs ?? null,
+            minPitchDistM: contact.minPitchDistM ?? base.minPitchDistM ?? null
+        }
+    };
+};
+
+// 후보와 시간이 겹치는 완료 득점 선별
+const crossedGoals = (
+    candidate: CandidateView,
+    goals: readonly CandidateView[]
+): readonly CandidateView[] =>
+    goals.filter(
+        (goal) => goal.endMs >= candidate.startMs && goal.startMs <= candidate.endMs
+    );
+
+// 득점 그래픽이 사라진 뒤 같은 득점의 세리머니와 리플레이로 보는 시간 정의
+const GOAL_REPLAY_MS = 15000;
+
+// 휘슬 없이 득점 그래픽 뒤에 시작해 같은 득점의 리플레이로 보는 후보 여부 확인
+const goalReplay = (candidate: CandidateView, goals: readonly CandidateView[]): boolean =>
+    !whistleMark(candidate) &&
+    goals.some(
+        (goal) =>
+            goal.broadcastCue != null &&
+            candidate.startMs >= goal.broadcastCue.startMs &&
+            candidate.startMs <= goal.broadcastCue.endMs + GOAL_REPLAY_MS
+    );
+
+// 득점 구간과의 선후를 가르는 휘슬 또는 첫 근접 시각 선택
+const decisionMs = (candidate: CandidateView): number | null => {
+    if (typeof candidate.whistleMs === "number") {
+        return candidate.whistleMs;
+    }
+    const contact = candidate.contactMetric;
+    // 근접 표본이 없으면 앞섰다고 볼 근거가 없으므로 빈 값 반환
+    return (contact?.closeContactFrames ?? 0) >= 1 ? (contact?.contactMinMs ?? null) : null;
+};
+
+// 판단 시각이 겹친 모든 득점보다 앞서고 겹침이 득점마다 후보 길이의 절반 이하인지 확인
+const goalAhead = (candidate: CandidateView, crossed: readonly CandidateView[]): boolean => {
+    const moment = decisionMs(candidate);
+    const length = candidate.endMs - candidate.startMs;
+    return (
+        moment !== null &&
+        crossed.every((goal) => {
+            const shared =
+                Math.min(goal.endMs, candidate.endMs) - Math.max(goal.startMs, candidate.startMs);
+            return moment < goal.startMs && shared * 2 <= length;
+        })
+    );
+};
+
+// 후보 사유에서 화면에 쓸 만한 동작 이름만 모음
+const sceneActions = (candidate: CandidateView) => [
+    ...new Set(
+        (candidate.reasons ?? [])
+            .map((item) => item.trim().toUpperCase())
+            .filter(
+                (reason) =>
+                    Object.hasOwn(ACTION_TAGS, reason) && plausibleAction(reason, candidate)
+            )
+            .map((reason) => ACTION_TAGS[reason]!)
+    )
+];
+
+// 잡기로만 이름 붙인 장면의 잡기 쌍 지표 읽음
+// 다른 쌍의 휘슬과 넘어짐과 위치가 섞이지 않도록 장면 전체 지표 대신 사용
+const holdMetric = (candidate: CandidateView) => {
+    const actions = sceneActions(candidate);
+    const metric = candidate.sceneMetric;
+    return actions.length === 1 &&
+        actions[0] === "HOLDING" &&
+        metric?.holdWhistleMs !== undefined
+        ? metric
+        : null;
+};
+
 // 후보의 비공개 측정 요약과 휘슬 및 득점 중첩 여부를 중립 관찰 단서로 변환
 const sceneCues = (
     candidate: CandidateView,
@@ -673,29 +830,27 @@ const sceneCues = (
 ): SceneCues | undefined => {
     const metric = candidate.sceneMetric;
     const reasons = (candidate.reasons ?? []).map((item) => item.trim().toUpperCase());
-    const actions = [
-        ...new Set(
-            reasons
-                .filter(
-                    (reason) =>
-                        Object.hasOwn(ACTION_TAGS, reason) && plausibleAction(reason, candidate)
-                )
-                .map((reason) => ACTION_TAGS[reason]!)
-        )
-    ];
-    const whistlePresent = typeof candidate.whistleMs === "number";
+    const actions = sceneActions(candidate);
+    const hold = isGoal ? null : holdMetric(candidate);
+    const whistleMs = hold ? hold.holdWhistleMs : candidate.whistleMs;
+    const whistlePresent = typeof whistleMs === "number";
     const contactTracked = typeof metric?.closeContactFrames === "number";
     const contactActive = contactTracked && (metric?.closeContactFrames ?? 0) > 0;
     // 동시성 실측이 있을 때는 근접 프레임의 실제 큰 기울기가 동반된 경우만 낙상 단서 인정
-    const fallDetected =
-        reasons.includes("PITCH_HOTSPOT_FALL") &&
-        (!contactTracked ||
-            (typeof metric?.contactMaxTilt === "number" && metric.contactMaxTilt >= 32));
+    const fallDetected = hold
+        ? (hold.holdFallFrames ?? 0) >= 2
+        : reasons.includes("PITCH_HOTSPOT_FALL") &&
+          (!contactTracked ||
+              (typeof metric?.contactMaxTilt === "number" && metric.contactMaxTilt >= 32));
     const hotspotDuel =
         reasons.includes("PITCH_HOTSPOT_BALL_DUEL") || reasons.includes("PITCH_HOTSPOT_CLASH");
+    // 휘슬 뒤에 시작한 득점은 멈춘 경기의 직전 전개가 아니므로 제외
     const nearGoal =
         !isGoal &&
-        goals.some((goal) => goal.endMs >= candidate.startMs && goal.startMs <= candidate.endMs);
+        crossedGoals(candidate, goals).some(
+            (goal) =>
+                typeof candidate.whistleMs !== "number" || goal.startMs <= candidate.whistleMs
+        );
     // 실제 관측·휘슬·동작·그라운드 단서가 하나도 없으면 빈 값 반환
     if (
         !metric &&
@@ -726,8 +881,10 @@ const sceneCues = (
                 : undefined;
     const durationMs =
         minMs !== undefined && maxMs !== undefined && maxMs >= minMs ? maxMs - minMs : undefined;
+    // 잡기 전 휘슬이 섞인 횟수를 잡기 직후 휘슬의 횟수로 표시하지 않음
+    const counted = !hold || candidate.whistleMs === hold.holdWhistleMs;
     const whistleCount =
-        typeof candidate.whistleCount === "number" && candidate.whistleCount > 0
+        counted && typeof candidate.whistleCount === "number" && candidate.whistleCount > 0
             ? candidate.whistleCount
             : whistlePresent
               ? 1
@@ -739,15 +896,19 @@ const sceneCues = (
             : typeof metric?.minWrist === "number"
               ? metric.minWrist <= 18
               : undefined;
+    // 표지가 붙은 쌍의 공 거리가 집계된 동작 장면은 다른 선수의 속도와 공 거리를 섞지 않음
+    const ownPair = scopedAction && metric?.hypMinBallDist !== undefined;
     const fastMotion =
-        height !== null && typeof metric?.maxCompSpeed === "number"
-            ? metric.maxCompSpeed / height >= 1.5
-            : typeof metric?.maxSpeed === "number"
-              ? metric.maxSpeed >= 230
-              : undefined;
+        ownPair && typeof metric?.hypSpeedRatio === "number"
+            ? metric.hypSpeedRatio >= 1.5
+            : height !== null && typeof metric?.maxCompSpeed === "number"
+              ? metric.maxCompSpeed / height >= 1.5
+              : typeof metric?.maxSpeed === "number"
+                ? metric.maxSpeed >= 230
+                : undefined;
     const ballLimit = height !== null ? Math.max(90, height * 1.4) : 90;
-    const ballNearby =
-        typeof metric?.minBallDist === "number" ? metric.minBallDist <= ballLimit : undefined;
+    const ballDistance = ownPair ? metric?.hypMinBallDist : metric?.minBallDist;
+    const ballNearby = typeof ballDistance === "number" ? ballDistance <= ballLimit : undefined;
     // 동시 근접 프레임이 추적되면 원거리 단독 기울기 대신 근접 프레임 기울기만 사용
     const peakTilt =
         scopedAction && typeof metric?.hypMaxTilt === "number"
@@ -755,24 +916,26 @@ const sceneCues = (
             : contactTracked
               ? (metric?.contactMaxTilt ?? undefined)
               : metric?.maxTilt;
-    const rawPitchDist =
-        contactActive &&
-        typeof metric?.contactMinPitchDistM === "number" &&
-        Number.isFinite(metric.contactMinPitchDistM)
-            ? metric.contactMinPitchDistM
-            : typeof metric?.minPitchDistM === "number" && Number.isFinite(metric.minPitchDistM)
-              ? metric.minPitchDistM
-              : null;
+    const rawPitchDist = hold
+        ? (hold.holdPitchDistM ?? null)
+        : contactActive &&
+            typeof metric?.contactMinPitchDistM === "number" &&
+            Number.isFinite(metric.contactMinPitchDistM)
+          ? metric.contactMinPitchDistM
+          : typeof metric?.minPitchDistM === "number" && Number.isFinite(metric.minPitchDistM)
+            ? metric.minPitchDistM
+            : null;
     const pitchDistanceM =
         rawPitchDist !== null ? Math.round(rawPitchDist * 10) / 10 : undefined;
-    const margin =
-        contactActive &&
-        typeof metric?.contactBoxMarginM === "number" &&
-        Number.isFinite(metric.contactBoxMarginM)
-            ? metric.contactBoxMarginM
-            : typeof metric?.minBoxMarginM === "number" && Number.isFinite(metric.minBoxMarginM)
-              ? metric.minBoxMarginM
-              : null;
+    const margin = hold
+        ? (hold.holdBoxMarginM ?? null)
+        : contactActive &&
+            typeof metric?.contactBoxMarginM === "number" &&
+            Number.isFinite(metric.contactBoxMarginM)
+          ? metric.contactBoxMarginM
+          : typeof metric?.minBoxMarginM === "number" && Number.isFinite(metric.minBoxMarginM)
+            ? metric.minBoxMarginM
+            : null;
     const penaltyArea: SceneCues["penaltyArea"] =
         margin === null
             ? undefined
@@ -808,7 +971,7 @@ const sceneCues = (
             ? { ballDeflectDeg: Math.round(metric.maxBallDeflect) }
             : {}),
         ...(whistleCount !== undefined ? { whistleCount } : {}),
-        ...(whistlePresent ? { whistleMs: candidate.whistleMs! } : {}),
+        ...(typeof whistleMs === "number" ? { whistleMs } : {}),
         ...(nearGoal ? { nearGoal: true } : {}),
         ...(fallDetected ? { fallDetected: true } : {}),
         ...(hotspotDuel ? { hotspotDuel: true } : {}),
@@ -818,52 +981,180 @@ const sceneCues = (
     };
 };
 
+// 후보별 점수 표시 관측과 본방 근거 순서의 조회 기능 정의
+type ScoreBook = Readonly<{
+    // 득점 표시 뒤 점수가 오르지 않은 후보의 관측 조회
+    cue: (candidate: CandidateView) => ScoreCue | null;
+    // 후보 구간에 점수판이 보인 정도의 선별 순서 조회
+    rank: (candidate: CandidateView) => number;
+}>;
+
+// 내부 점수판 관측으로 후보별 점수 표시와 본방 근거 조회 기능 구성
+const scoreBook = (source: AnalysisView["scoreSource"]): ScoreBook => {
+    const board = source?.board ?? null;
+    const goals = source?.goals ?? [];
+    // 전체 득점 표시의 점수 상태를 한 번만 계산
+    const states = scoreStates(board, goals);
+    return {
+        cue: (candidate) => {
+            const graphic = candidate.broadcastCue;
+            if (!broadcastCueData(graphic, candidate.startMs, candidate.endMs)) return null;
+            // 후보의 득점 표시와 시각이 같은 점수 상태 조회
+            const found = states.find(
+                (item) => item.startMs === graphic.startMs && item.endMs === graphic.endMs
+            );
+            if (!found || found.basis === null || found.atMs === null) return null;
+            const { state, basis, atMs } = found;
+            // 오른 점수와 확인하지 못한 점수의 비공개
+            return state === "KEPT" || state === "REVERTED" ? { state, basis, atMs } : null;
+        },
+        rank: (candidate) => LIVE_RANKS[liveEvidence(board, goals, candidate)]
+    };
+};
+
+// 두 구간을 같은 장면으로 볼 만큼 겹치는지 확인
+const sameScene = (first: CandidateView, second: CandidateView): boolean => {
+    const overlap =
+        Math.min(first.endMs, second.endMs) - Math.max(first.startMs, second.startMs);
+    if (overlap <= 0) return false;
+    const shorter = Math.min(first.endMs - first.startMs, second.endMs - second.startMs);
+    // 짧은 쪽 구간이 통째로 포함되면 길이와 무관하게 같은 장면으로 처리
+    return overlap >= shorter || (shorter >= 4000 && overlap / shorter >= 0.65);
+};
+
+// 후보에 반칙 가설이 붙은 관측 구간 읽음
+const actionSpan = ({ sceneMetric }: CandidateView): readonly [number, number] | null =>
+    typeof sceneMetric?.hypMinMs === "number" && typeof sceneMetric.hypMaxMs === "number"
+        ? [sceneMetric.hypMinMs, sceneMetric.hypMaxMs]
+        : null;
+
+// 반칙 이름이 붙은 두 후보가 같은 동작을 담았는지 가설이 붙은 구간으로 확인
+const sameAction = (first: CandidateView, second: CandidateView): boolean => {
+    const one = actionSpan(first);
+    const two = actionSpan(second);
+    // 가설 구간이 없는 구판 자료는 장면 구간의 겹침으로 비교
+    if (one === null || two === null) return sameScene(first, second);
+    const overlap = Math.min(one[1], two[1]) - Math.max(one[0], two[0]);
+    const shorter = Math.min(one[1] - one[0], two[1] - two[0]);
+    return overlap >= 0 && overlap >= shorter * 0.65;
+};
+
+// 검토 장면 선별에 쓰는 후보와 구분 및 표시 묶음 정의
+// 표시 묶음은 0 기존 장면과 1 새로 추가된 장면과 2 움직임 후보
+type SceneEntry = Readonly<{ candidate: CandidateView; kind: ReviewSceneKind; group: number }>;
+
+// 겹친 장면의 휘슬을 대표 장면에서도 볼 수 있는지 확인
+const whistleShown = ({ candidate }: SceneEntry, whistleMs: number): boolean => {
+    const hold = holdMetric(candidate);
+    // 잡기 장면은 구간 안의 휘슬이라도 잡기 직후의 휘슬만 표시
+    if (hold) return hold.holdWhistleMs === whistleMs;
+    return (
+        candidate.whistleMs === whistleMs ||
+        (candidate.startMs <= whistleMs && whistleMs < candidate.endMs)
+    );
+};
+
+// 먼저 고른 장면과 같은 장면을 다시 보여 주는지 확인
+const repeated = (lead: SceneEntry, entry: SceneEntry): boolean => {
+    // 점수가 오르지 않은 득점과 화면에 내지 않는 움직임 후보는 비교에서 제외
+    if (entry.kind === "GOAL_REVIEW" || entry.kind === "MOTION_REVIEW") return false;
+    // 반칙 이름이 붙은 장면은 같은 동작을 담은 이름 붙은 장면이 있을 때만 제외
+    if (LABEL_KINDS.has(entry.kind)) {
+        return LABEL_KINDS.has(lead.kind) && sameAction(lead.candidate, entry.candidate);
+    }
+    // 득점 장면에는 이름 없는 경합만 합치고 휘슬과 코너킥 장면은 따로 유지
+    if (lead.kind === "GOAL_REVIEW") {
+        return entry.kind === "DUEL_CONTACT" && sameScene(lead.candidate, entry.candidate);
+    }
+    // 대표 장면에 보이지 않는 휘슬을 담은 장면은 많이 겹쳐도 다른 순간으로 유지
+    const { whistleMs } = entry.candidate;
+    if (typeof whistleMs === "number" && !whistleShown(lead, whistleMs)) return false;
+    return sameScene(lead.candidate, entry.candidate);
+};
+
 // 완료 평가에 들지 않은 후보 중 증거가 연결된 검토 보조 장면 선별
 const reviewScenes = (
     all: readonly CandidateView[],
     completedIds: ReadonlySet<string>,
     goals: readonly CandidateView[],
-    goalPlay: boolean
+    goalPlay: boolean,
+    score: ScoreBook
 ): readonly ReviewSceneView[] => {
+    // 점수가 오르지 않은 완료 득점과 겹침 및 리플레이 제외에 쓰는 나머지 득점 구분
+    const kept = goals.filter((goal) => goal.scoreCue !== undefined);
+    const counted = goals.filter((goal) => goal.scoreCue === undefined);
     // 제외되지 않고 재생 또는 미리보기 증거를 가진 미완료 후보 선별
-    // 득점 전개 보류 시 완료된 득점 구간과 시간이 겹치는 후보 제외
     const eligible = all.filter(
         (candidate) =>
             !completedIds.has(candidate.id) &&
             candidate.filter?.status !== "EXCLUDED" &&
-            (candidate.evidence?.length ?? 0) > 0 &&
-            (goalPlay ||
-                !goals.some(
-                    (goal) => goal.endMs >= candidate.startMs && goal.startMs <= candidate.endMs
-                ))
+            (candidate.evidence?.length ?? 0) > 0
     );
-    // 후보별 중립 관찰 구분 부여
-    const tagged = eligible.map((candidate) => ({
-        candidate,
-        kind: sceneKind(candidate)
-    }));
+    // 후보별 중립 관찰 구분과 표시 묶음 부여
+    const tagged = eligible.flatMap((candidate): readonly SceneEntry[] => {
+        // 점수가 오르지 않은 득점은 제외 규칙과 일화 사유보다 먼저 득점 장면으로 구분
+        if (score.cue(candidate) !== null) {
+            return [{ candidate, kind: "GOAL_REVIEW", group: 0 }];
+        }
+        // 득점 전개 보류 시 득점 구간과 겹친 후보는 판단 시각이 앞선 경우만 유지
+        const crossed = goalPlay ? [] : crossedGoals(candidate, counted);
+        if (crossed.length > 0 && !goalAhead(candidate, crossed)) {
+            return [];
+        }
+        // 득점 구간이 끝난 뒤 이어지는 같은 득점의 리플레이 제외
+        if (!goalPlay && goalReplay(candidate, counted)) {
+            return [];
+        }
+        const kind = sceneKind(candidate);
+        const joined = contactView(candidate);
+        // 움직임으로 구분된 열점 후보만 접촉 지표로 근접 경합 여부 재확인
+        const raised =
+            kind === "MOTION_REVIEW" &&
+            hotspotMark(candidate) &&
+            sceneKind(joined) === "DUEL_CONTACT";
+        // 새로 보이는 장면만 접촉 지표를 읽고 기존 장면은 내용 유지
+        const added = raised || crossed.length > 0;
+        const shown = raised ? "DUEL_CONTACT" : kind;
+        return [
+            {
+                candidate: added ? joined : candidate,
+                kind: shown,
+                group: shown === "MOTION_REVIEW" ? 2 : added ? 1 : 0
+            }
+        ];
+    });
     // 경합·휘슬·코너 관찰과 클립 보유 장면을 우선하는 순위 계산
-    const priority = (
-        entry: Readonly<{ candidate: CandidateView; kind: ReviewSceneKind }>
-    ): number => {
+    const priority = (entry: SceneEntry): number => {
         const clipPresent = entry.candidate.evidence?.some((item) => item.kind === "CLIP") ?? false;
         const spec = SCENE_SPECS[entry.kind];
         return clipPresent ? spec.clipRank : spec.frameRank;
     };
-    // 동일 근접 경합 유형이 절반 이상 겹칠 때 관측 신호가 강한 대표 장면만 유지
+    // 겹친 장면의 대표를 고를 때 쓰는 휘슬과 관측 수와 낙상 후보의 신호 합산
     const signalStrength = (candidate: CandidateView): number =>
         (typeof candidate.whistleMs === "number" ? 1000 : 0) +
         (candidate.sceneMetric?.obsCount ?? 0) +
         ((candidate.reasons ?? []).some((item) => item.toUpperCase() === "PITCH_HOTSPOT_FALL")
             ? 25
             : 0);
-    const deduped: Array<Readonly<{ candidate: CandidateView; kind: ReviewSceneKind }>> = [];
+    // 묶음과 순위가 같은 장면은 신호가 강하고 시각이 앞선 차례로 비교
+    const tie = (first: SceneEntry, second: SceneEntry): number =>
+        signalStrength(second.candidate) - signalStrength(first.candidate) ||
+        first.candidate.startMs - second.candidate.startMs ||
+        first.candidate.index - second.candidate.index;
+    // 이름 없는 경합보다 반칙 이름이 붙은 장면을 대표로 고르는 차례
+    const unnamed = (entry: SceneEntry): number => (LABEL_KINDS.has(entry.kind) ? 0 : 1);
+    // 점수가 오르지 않은 완료 득점은 따로 표시되므로 비교 대상에만 추가
+    const fixed = kept.map(
+        (goal): SceneEntry => ({ candidate: goal, kind: "GOAL_REVIEW", group: 0 })
+    );
+    const deduped: SceneEntry[] = [];
+    // 새 장면이 기존 장면을 밀어내지 않도록 이름 다음으로 표시 묶음을 비교
     for (const entry of [...tagged].sort(
         (first, second) =>
+            unnamed(first) - unnamed(second) ||
+            first.group - second.group ||
             priority(first) - priority(second) ||
-            signalStrength(second.candidate) - signalStrength(first.candidate) ||
-            first.candidate.startMs - second.candidate.startMs ||
-            first.candidate.index - second.candidate.index
+            tie(first, second)
     )) {
         // 득점 그래픽 직후 득점 구간 끝과 겹치는 리플레이 코너킥 관찰 후보 제외
         if (
@@ -878,25 +1169,26 @@ const reviewScenes = (
         ) {
             continue;
         }
-        if (entry.kind === "DUEL_CONTACT") {
-            const duplicate = deduped.some((kept) => {
-                if (kept.kind !== "DUEL_CONTACT") return false;
-                const overlap =
-                    Math.min(kept.candidate.endMs, entry.candidate.endMs) -
-                    Math.max(kept.candidate.startMs, entry.candidate.startMs);
-                if (overlap <= 0) return false;
-                const shorter = Math.min(
-                    kept.candidate.endMs - kept.candidate.startMs,
-                    entry.candidate.endMs - entry.candidate.startMs
-                );
-                return shorter >= 4000 && overlap / shorter >= 0.65;
-            });
-            if (duplicate) continue;
+        if (fixed.some((lead) => repeated(lead, entry))) continue;
+        // 같은 장면은 대표 한 장만 남기고 지운 장면의 앞선 묶음을 대표에 넘김
+        const twin = deduped.findIndex((lead) => repeated(lead, entry));
+        const lead = deduped[twin];
+        if (lead) {
+            deduped[twin] = { ...lead, group: Math.min(lead.group, entry.group) };
+            continue;
         }
         deduped.push(entry);
     }
+    // 묶음과 순위를 지킨 채 점수판이 보이지 않은 장면의 선별 순서만 낮춤
+    const ranked = [...deduped].sort(
+        (first, second) =>
+            first.group - second.group ||
+            priority(first) - priority(second) ||
+            score.rank(first.candidate) - score.rank(second.candidate) ||
+            tie(first, second)
+    );
     // 우선순위 선별 뒤 사용자가 시간순으로 탐색할 수 있도록 원본 시각순 정렬
-    const chosen = deduped
+    const chosen = ranked
         .slice(0, MAX_REVIEW_SCENES)
         .sort(
             (first, second) =>
@@ -905,8 +1197,13 @@ const reviewScenes = (
         );
     // 내부 점수와 미검증 사실 없이 중립 관찰 안내와 핵심 시각 및 증거 참조만 반환
     return chosen.map(({ candidate, kind }): ReviewSceneView => {
-        const spec = SCENE_SPECS[kind];
-        const cues = sceneCues(candidate, goals, false);
+        // 득점 장면에만 점수 표시 관측과 상태에 맞는 이름 및 안내 연결
+        const mark = kind === "GOAL_REVIEW" ? score.cue(candidate) : null;
+        const spec = {
+            ...SCENE_SPECS[kind],
+            ...(mark?.state === "REVERTED" ? REVERT_TEXT : {})
+        };
+        const cues = sceneCues(candidate, goals, kind === "GOAL_REVIEW");
         // 유효한 동작 가설 시작 시각과 휘슬 직전 시각과 동시 근접 시각과 대표 시각 순으로 핵심 순간 선택
         const actionFocus =
             (cues?.actions?.length ?? 0) > 0 && typeof candidate.episodeFocusMs === "number"
@@ -938,8 +1235,9 @@ const reviewScenes = (
             startMs: candidate.startMs,
             endMs: candidate.endMs,
             ...(focusMs !== undefined ? { focusMs } : {}),
-            ...(typeof candidate.whistleMs === "number" ? { whistleMs: candidate.whistleMs } : {}),
+            ...(typeof cues?.whistleMs === "number" ? { whistleMs: cues.whistleMs } : {}),
             ...(cues ? { cues } : {}),
+            ...(mark ? { scoreCue: mark } : {}),
             recommendedTopics: spec.topics,
             evidence: (candidate.evidence ?? []).map((item) => ({
                 evidenceId: item.evidenceId,
@@ -953,7 +1251,8 @@ const reviewScenes = (
 const reviewAssist = (
     all: readonly CandidateView[],
     completed: readonly CandidateView[],
-    gate: ReviewGate
+    gate: ReviewGate,
+    score: ScoreBook
 ): ReviewAssistView => {
     // 완료 평가에 포함된 후보 식별자 집합 생성
     const completedIds = new Set(completed.map((item) => item.id));
@@ -989,7 +1288,7 @@ const reviewAssist = (
         ruleGuides: reviewRuleGuides(),
         // 미확정 검토 장면과 득점 단서는 각 공개 조건이 열린 경우에만 포함
         reviewScenes: gate.scenes
-            ? reviewScenes(all, completedIds, goalCandidates, gate.goals)
+            ? reviewScenes(all, completedIds, goalCandidates, gate.goals, score)
             : [],
         ...(gate.goals && goalCues ? { goalCues } : {}),
         precedents
@@ -1014,14 +1313,17 @@ export const publicAnalysis = (
         // 자동 공개 정책 이전 이력을 변경 없이 반환
         return result;
     }
-    // 공개 응답에서 내부 진단과 평가 집계 및 내부 검토 후보 풀 제거
+    // 공개 응답에서 내부 진단과 평가 집계 및 내부 검토 후보 풀과 점수판 관측 제거
     const {
         diagnostics: _diagnostics,
         filterSummary: _filterSummary,
         automaticReviewSummary: _review,
         reviewPool,
+        scoreSource,
         ...publicResult
     } = result;
+    // 완료된 득점과 검토 장면이 함께 쓰는 점수 표시 조회 기능 준비
+    const score = scoreBook(scoreSource);
     // 완료 평가를 가진 후보만 원본 시각순으로 정렬하여 공개 자료 생성
     const candidates = result.candidates
         .filter(
@@ -1044,15 +1346,19 @@ export const publicAnalysis = (
                 automaticJudgment: _automatic,
                 varScopeEvaluation: _scope,
                 broadcastCue: _cue,
+                scoreCue: _scoreCue,
                 incidentEvaluations: _incidents,
                 episodeFocusMs: _episodeFocusMs,
                 whistleMs: _whistleMs,
                 whistleCount: _whistleCount,
                 sceneMetric: _sceneMetric,
+                contactMetric: _contactMetric,
                 ...visible
             } = candidate;
             // 완료된 범주 평가에 연결된 방송 단서만 선택
             const cue = completedScope(candidate) ? candidate.broadcastCue : null;
+            // 완료된 득점 가운데 점수가 오르지 않은 득점의 관측만 선택
+            const mark = cue ? score.cue(candidate) : null;
             // 완료된 질문별 사건 규정 평가만 비공개 진단 없이 선별
             const incidents = completedIncidents(candidate);
             // 비공개 관측과 기존 판단을 제거하고 완료된 질문 결과만 반환
@@ -1098,6 +1404,12 @@ export const publicAnalysis = (
                               evidenceTimestampsMs: [...cue.evidenceTimestampsMs]
                           }
                       }
+                    : {}),
+                ...(mark
+                    ? {
+                          // 득점 표시 뒤 오르지 않은 점수 표시 관측
+                          scoreCue: mark
+                      }
                     : {})
             };
         });
@@ -1123,7 +1435,12 @@ export const publicAnalysis = (
         completedScopeCount: candidates.filter((candidate) => candidate.varScopeEvaluation != null)
             .length,
         // 확정 판정과 분리된 IFAB 병기 체크 기준과 검토 보조 장면 및 공식 판례
-        reviewAssist: reviewAssist(reviewPool ?? result.candidates, candidates, gate),
+        reviewAssist: reviewAssist(
+            reviewPool ?? result.candidates,
+            candidates,
+            gate,
+            score
+        ),
         // 파울 확정과 별개로 관리하는 후보 장면 목록
         candidates
     };

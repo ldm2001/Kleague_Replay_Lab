@@ -5,7 +5,8 @@ import {
     perceptionData,
     trackingData,
     sceneEventData,
-    broadcastCueData
+    broadcastCueData,
+    scoreboardData
 } from "@replay/shared-types";
 // 전송 자료별 입력 계약 가져옴
 import type {
@@ -114,7 +115,7 @@ const evidence = (value: unknown): value is AnalysisEvidence =>
 
 // 분석 전송 자료 확인
 const analysis = (value: Record<string, unknown>): boolean => {
-    // 처리 버전과 한계 및 화면 구간과 후보와 증거 원소의 형식 확인
+    // 처리 버전과 한계 및 화면 구간과 후보와 증거와 점수판 관측의 형식 확인
     if (
         !text(value.pipelineVersion) ||
         value.pipelineVersion.length === 0 ||
@@ -123,7 +124,8 @@ const analysis = (value: Record<string, unknown>): boolean => {
         !list(value.shots, shot) ||
         !list(value.candidates, candidate) ||
         (value.evidence !== undefined &&
-            (!list(value.evidence, evidence) || value.evidence.length > 128))
+            (!list(value.evidence, evidence) || value.evidence.length > 128)) ||
+        (value.scoreboard !== undefined && !scoreboardData(value.scoreboard))
     ) {
         // 기본 처리 자료 계약 위반 시 추가 관측 검사 없이 거부 반환
         return false;

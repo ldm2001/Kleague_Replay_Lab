@@ -9,9 +9,13 @@ from types import SimpleNamespace
 # 예외 기대와 반복 사례 검증 도구 읽음
 import pytest
 # 공용 운영 관측 시험 도우미 읽음
-from fixtures.pipeline import bundle, records, video
+from fixtures.pipeline import Detector, Poses, Roles, bundle, records, video
 # 시험에 필요한 인식 구현과 자료 계약 읽음
-from replay_perception import operational
+from replay_perception import carry, operational
+# 시험에 필요한 인식 구현과 자료 계약 읽음
+from replay_perception.models import Detection
+# 시험에 필요한 인식 구현과 자료 계약 읽음
+from replay_perception.observations import RoleDetection
 
 # 동일 원본 시각의 세 관측기와 비공개 산출물 연결 확인
 def test_full_pipeline(tmp_path):
@@ -614,3 +618,223 @@ def test_sample_interval(tmp_path):
             )
         assert not output.exists()
         assert models.detector.calls == 0
+
+# 붙어 선 두 사람과 표본별로 역할이 확인된 사람의 모델 묶음 생성
+def duo(seen, pose=None):
+    # 붙어 선 두 사람의 화면 상자 지정
+    boxes = ((60, 60, 120, 260), (115, 60, 175, 260))
+
+    # 두 사람을 항상 검출하는 시험 객체 정의
+    class Pair(Detector):
+
+        # 모의 예측 반환
+        def predict(self, rgb):
+            # 호출 이력 갱신
+            self.calls += 1
+            # 두 사람의 검출 반환
+            return tuple(
+                Detection(index, "person", box, .99) for index, box in enumerate(boxes)
+            )
+
+    # 정해진 사람에게만 선수 역할을 주는 시험 객체 정의
+    class Cast(Roles):
+
+        # 모의 예측 반환
+        def predict(self, rgb):
+            # 현재 표본에서 역할을 확인할 사람 읽음
+            people = seen[self.calls]
+            # 호출 이력 갱신
+            self.calls += 1
+            # 정해진 사람의 선수 역할 반환
+            return tuple(
+                RoleDetection(index, "player", boxes[person], .99)
+                for index, person in enumerate(people)
+            )
+    # 두 사람 검출과 표본별 역할의 모델 묶음 반환
+    return operational.ObserverModels(Pair(), Cast(), pose or Poses())
+
+# 이월 관측을 켠 처리 결과와 프레임 기록 반환
+def carried(tmp_path, models, **options):
+    # 원본 입력 준비
+    source = tmp_path / "source.mkv"
+    # 추적 번호가 없는 첫 표본을 포함한 여섯 표본의 합성 영상 실행
+    video(source, "0.6")
+    # 이월 관측을 켠 결과 생성
+    result = operational.observations(
+        source, tmp_path / "output", models, duration_ms=600, carry=True, **options
+    )
+    # 처리 결과와 프레임 기록 반환
+    return result, [row for row in records(result) if row["kind"] == "FRAME"]
+
+# 이월 관측을 켜도 기존 기록과 요약은 같고 새 키만 더해지는지 확인
+def test_carry_keys(tmp_path):
+    # 셋째와 넷째 표본에서 한 사람의 역할이 끊기는 순서 지정
+    seen = ((0, 1), (0, 1), (0,), (0,), (0, 1), (0, 1))
+    # 이월 관측을 켠 모델 묶음과 결과 생성
+    wide = duo(seen)
+    result, frames = carried(tmp_path, wide)
+    # 같은 입력에서 이월 관측을 끈 결과 생성
+    plain = duo(seen)
+    base = operational.observations(
+        tmp_path / "source.mkv", tmp_path / "plain", plain, duration_ms=600
+    )
+    # 새 기록 키 이름 지정
+    names = {"carryPairs", "carryPoses", "carryStatus"}
+    # 끈 실행에 새 키가 없는지 확인
+    assert all(names.isdisjoint(row) for row in records(base))
+    # 새 키를 뺀 모든 기록이 끈 실행과 같은지 확인
+    assert [
+        {key: value for key, value in row.items() if key not in names} for row in records(result)
+    ] == records(base)
+    # 산출물 파일 정보를 뺀 처리 결과가 끈 실행과 같은지 확인
+    assert {key: value for key, value in result.items() if key != "artifact"} == {
+        key: value for key, value in base.items() if key != "artifact"
+    }
+    # 역할이 끊긴 표본에만 이월 쌍이 있는지 확인
+    assert [len(row["carryPairs"]) for row in frames] == [0, 0, 1, 1, 0, 0]
+    # 기존 자세가 없는 사람만 추가 자세에 담기는지 확인
+    assert [[pose["detectionId"] for pose in row["carryPoses"]] for row in frames] == [
+        [],
+        [],
+        [1],
+        [1],
+        [],
+        [],
+    ]
+    # 이월 쌍이 있는 표본에서만 자세를 한 번 더 호출하는지 확인
+    assert (plain.pose.calls, wide.pose.calls) == (6, 8)
+    # 모든 표본의 정상 상태 기록 확인
+    assert all(
+        row["carryStatus"] == {"state": "COMPLETED", "omittedPairCount": 0, "reason": None}
+        for row in frames
+    )
+
+# 상한으로 건너뛴 쌍의 제한 상태와 수 기록 확인
+def test_carry_limit(tmp_path, monkeypatch):
+    # 이월 쌍을 담을 자리가 없는 상한 주입
+    monkeypatch.setattr(carry, "MAX_PAIRS", 0)
+    # 셋째 표본부터 한 사람의 역할이 끊긴 결과 생성
+    result, frames = carried(tmp_path, duo(((0, 1),) * 2 + ((0,),) * 4))
+    # 처리 완료 상태 확인
+    assert result["processingStatus"] == "COMPLETE"
+    # 건너뛴 쌍과 자세의 빈 목록 확인
+    assert all(row["carryPairs"] == row["carryPoses"] == [] for row in frames)
+    # 역할이 끊긴 표본의 제한 상태와 건너뛴 수 확인
+    assert [row["carryStatus"] for row in frames[2:]] == [
+        {"state": "LIMITED", "omittedPairCount": 1, "reason": None}
+    ] * 4
+
+# 추가 자세 오류가 그 표본의 새 기록만 비우고 다음 표본부터 다시 시작하는지 확인
+@pytest.mark.parametrize("fault", ("POSE_INFERENCE_FAILED", "POSE_OUTPUT_MISMATCH"))
+def test_carry_fault(tmp_path, fault):
+    # 이월 선수의 첫 추가 호출만 실패하는 시험 객체 정의
+    class Faulty(Poses):
+        # 실패 재현 여부의 미완료 설정
+        failed = False
+
+        # 모의 예측 반환
+        def predict(self, rgb, detections):
+            # 첫 추가 호출이 아니면 정상 자세 반환
+            if self.failed or [item.detection_id for item in detections] != [1]:
+                return super().predict(rgb, detections)
+            # 실패 재현 여부의 완료 설정
+            self.failed = True
+            # 추론 실패의 예외 상황 재현
+            if fault == "POSE_INFERENCE_FAILED":
+                raise RuntimeError(fault)
+            # 입력 사람과 맞지 않는 빈 자세 반환
+            return ()
+    # 셋째와 넷째와 여섯째 표본에서 역할이 끊긴 결과 생성
+    seen = ((0, 1), (0, 1), (0,), (0,), (0, 1), (0,))
+    result, frames = carried(tmp_path, duo(seen, Faulty()))
+    # 오류 뒤에도 전체 처리가 끝나는지 확인
+    assert result["processingStatus"] == "COMPLETE"
+    # 오류가 난 표본의 빈 목록과 실패 사유 확인
+    assert frames[2]["carryPairs"] == frames[2]["carryPoses"] == []
+    assert frames[2]["carryStatus"] == {
+        "state": "FAILED",
+        "omittedPairCount": 0,
+        "reason": fault,
+    }
+    # 기억을 지운 다음 표본은 이월 없이 정상 상태이고 역할 확인 뒤 다시 이월하는지 확인
+    assert [row["carryStatus"]["state"] for row in frames[3:]] == ["COMPLETED"] * 3
+    assert [len(row["carryPairs"]) for row in frames[3:]] == [0, 0, 1]
+
+# 이월 계산 자체의 오류가 기존 기록을 바꾸지 않는지 확인
+def test_carry_crash(tmp_path, monkeypatch):
+    # 항상 실패하는 이월 추적기 정의
+    class Broken(carry.CarryTracker):
+
+        # 이월 계산의 예외 상황 재현
+        def pairs(self, *args):
+            raise KeyError("track")
+    # 이월 추적기의 시험 대역 주입
+    monkeypatch.setattr(operational, "CarryTracker", Broken)
+    # 모든 표본에서 이월 계산이 실패하는 결과 생성
+    result, frames = carried(tmp_path, duo(((0, 1),) * 6))
+    # 오류 뒤에도 전체 표본과 기존 근접 기록이 남는지 확인
+    assert result["coverage"]["processedSamples"] == 6
+    assert [len(row["interactions"]) for row in frames] == [0, 1, 1, 1, 1, 1]
+    # 모든 표본의 실패 상태와 오류 종류 확인
+    assert [row["carryStatus"] for row in frames] == [
+        {"state": "FAILED", "omittedPairCount": 0, "reason": "KeyError"}
+    ] * 6
+
+# 이월 단계 앞뒤의 취소와 실행 기한 초과가 오류 격리에 묻히지 않는지 확인
+@pytest.mark.parametrize(
+    ("place", "reason"),
+    (
+        ("links", "WORKER_LEASE_LOST"),
+        ("pose", "WORKER_LEASE_LOST"),
+        ("links", "OBSERVATION_RUNTIME_LIMIT"),
+        ("pose", "OBSERVATION_RUNTIME_LIMIT"),
+    ),
+)
+def test_carry_stop(tmp_path, monkeypatch, place, reason):
+    # 한 번만 알릴 중단 신호의 빈 누적 공간 생성
+    signals = []
+
+    # 이월 단계 직전에 중단 신호를 남기는 시험 객체 정의
+    class Linker(operational.IncidentLinker):
+
+        # 모의 연결 결과 반환
+        def links(self, *args):
+            # 이월 단계 직전 중단의 신호 추가
+            if place == "links":
+                signals.append(True)
+            return super().links(*args)
+
+    # 추가 자세 호출에서 중단 신호를 남기는 시험 객체 정의
+    class Signal(Poses):
+
+        # 모의 예측 반환
+        def predict(self, rgb, detections):
+            # 추가 자세 호출 중 중단의 신호 추가
+            if place == "pose" and [item.detection_id for item in detections] == [1]:
+                signals.append(True)
+            return super().predict(rgb, detections)
+
+    # 남은 신호를 한 번만 꺼내 중단 여부 확인
+    def stop():
+        return bool(signals and signals.pop())
+
+    # 취소 신호의 예외 상황 재현
+    def cancellation():
+        if reason == "WORKER_LEASE_LOST" and stop():
+            raise RuntimeError(reason)
+
+    # 기한 초과 신호가 있을 때만 상한을 넘긴 시각 반환
+    def clock():
+        return 1801. if reason == "OBSERVATION_RUNTIME_LIMIT" and stop() else 0.
+    # 시간 연결기와 시계의 시험 대역 주입
+    monkeypatch.setattr(operational, "IncidentLinker", Linker)
+    monkeypatch.setattr(operational, "time", SimpleNamespace(perf_counter=clock))
+    # 셋째 표본부터 역할이 끊기는 결과 생성
+    models = duo(((0, 1),) * 2 + ((0,),) * 4, Signal())
+    result, frames = carried(tmp_path, models, check_cancelled=cancellation)
+    # 처리 완료 상태 값이 일부만 처리한 상태인지 확인
+    assert result["processingStatus"] == "PARTIAL"
+    # 중단 이유가 요약에 남는지 확인
+    assert reason in result["summary"]["reasons"]
+    # 중단된 표본을 이월 실패로 기록하지 않았는지 확인
+    assert all(row["carryStatus"]["state"] != "FAILED" for row in frames)

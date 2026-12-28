@@ -159,6 +159,7 @@ const SCENE_BADGES: Readonly<Record<ReviewSceneKind, string>> = {
     PUSHING_REVIEW: "밀기 검토 후보 · 반칙 확정 아님",
     TACKLE_REVIEW: "태클 검토 후보 · 반칙 확정 아님",
     HANDBALL_REVIEW: "핸드볼 검토 후보 · 반칙 확정 아님",
+    GOAL_REVIEW: "점수 표시 관찰 · 득점 취소 확정 아님",
     MOTION_REVIEW: "화면 변화 구간 · 미확정"
 };
 
@@ -192,7 +193,7 @@ export function AssistPanel({
     embedded = false
 }: AssistPanelProps) {
     // 재생 가능한 검토 보조 장면 존재 여부 확인
-    const hasScenes = Boolean(analysisId) && assist.reviewScenes.length > 0;
+    const hasScenes = !embedded && Boolean(analysisId) && assist.reviewScenes.length > 0;
     // 결과 화면에서는 판례를 숨기고 독립 아카이브에서만 판례 탭 허용
     const precedentsVisible = standalone;
     // 표시할 탭이 두 개 이상일 때만 상단 탭 전환 바 노출

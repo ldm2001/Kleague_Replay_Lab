@@ -1,7 +1,6 @@
 from __future__ import annotations
 import hashlib
 from pathlib import Path
-from ..domain.audio import association
 from .audio import FRAME_DURATION_MS, audioCues
 
 # 원본 변경 비교용 파일 해시 계산

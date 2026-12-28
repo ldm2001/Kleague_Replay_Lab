@@ -1,5 +1,9 @@
-// 보정과 상호작용 관측 자료형 가져오기
-import type { AgentCalibration, InteractionObservationV1 } from "@replay/shared-types";
+// 막힘 사유와 보정과 상호작용 관측 자료형 가져오기
+import {
+    IMPEDED_REASON,
+    type AgentCalibration,
+    type InteractionObservationV1
+} from "@replay/shared-types";
 // 배포 보정 자료 가져오기
 import { agentCalibration } from "./calibration";
 // 기술 실행 함수와 실행 결과 자료형 가져오기
@@ -286,13 +290,15 @@ export function annotatedObservations(
             // 원본 관측 반환
             return obs;
         }
+        // 잡힌 상대의 감속이 확인된 구간인지 확인
+        const blocked = match.run.memory.movementImpeded?.state === "CONFIRMED";
         // 잡기 동작과 방향 가설을 보강한 관측 사본 반환
         return {
             ...obs,
             actionType: {
                 state: "HYPOTHESIS",
                 value: "HOLDING_MOTION",
-                reasons: [ACTION_REASON],
+                reasons: blocked ? [ACTION_REASON, IMPEDED_REASON] : [ACTION_REASON],
                 method: { ...method },
                 observationIds: [obs.observationId]
             },

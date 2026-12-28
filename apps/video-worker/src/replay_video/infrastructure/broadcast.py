@@ -202,8 +202,8 @@ def componentWord(components: list[tuple[int, int, int, int, int]], labels: np.n
     # 첫 연결 성분과 첫 글자부터 단어 전체 대응 시작
     return sequence(0, 0)
 
-# 화면에서 지속성 검사의 대상이 될 득점 표시 표시 상자를 검색
-def goalBox(frame: np.ndarray) -> tuple[int, int, int, int] | None:
+# 득점 표시와 점수판이 함께 쓰는 고정 영역의 정규화 그림 반환
+def scoreCrop(frame: np.ndarray) -> np.ndarray | None:
     # 색상 채널과 최소 해상도가 방송 표시 탐색 조건에 맞는지 확인
     if frame.ndim != 3 or frame.shape[2] != 3 or frame.shape[0] < 180:
         # 지원하는 방송 표시를 확인할 근거가 없어 관측 보류
@@ -220,7 +220,15 @@ def goalBox(frame: np.ndarray) -> tuple[int, int, int, int] | None:
         round(width * 28 / 960) : round(width * 264 / 960),
     ]
     # 고정 점수판 영역을 템플릿 기준 크기로 정규화
-    image = cv2.resize(crop, (236, 50), interpolation=cv2.INTER_AREA)
+    return cv2.resize(crop, (236, 50), interpolation=cv2.INTER_AREA)
+
+# 화면에서 지속성 검사의 대상이 될 득점 표시 표시 상자를 검색
+def goalBox(frame: np.ndarray) -> tuple[int, int, int, int] | None:
+    # 지원하는 화면의 고정 영역 그림 읽음
+    image = scoreCrop(frame)
+    # 지원하지 않는 화면의 관측 보류
+    if image is None:
+        return None
     # 방송 그래픽의 색 띠와 흰 글자를 분리할 색상 공간 생성
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     # 색조·채도·밝기 채널 분리

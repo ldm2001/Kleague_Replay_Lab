@@ -264,6 +264,16 @@ def clip(source: Path, destination: Path, start_ms: int, end_ms: int) -> ClipAud
     # 증거 클립에 원본 음향이 포함된 상태 반환
     return ClipAudioResult("PRESERVED")
 
+# 클립 근거 보장 대상 후보 여부 반환
+# 열점 후보는 요약에 남은 정밀 관측 표시와 무관하게 포함하고 화면 표시 판단은 웹이 담당
+def clipTarget(item: Candidate) -> bool:
+    return (
+        item.scene_event is not None
+        or item.broadcast_cue is not None
+        or "LOCAL_OBSERVER_EVIDENCE_REQUIRED" in item.reasons
+        or "PITCH_HOTSPOT" in item.reasons
+    )
+
 # 후보 증거 묶음 생성
 def evidence(
     source: Path | str,
@@ -290,14 +300,8 @@ def evidence(
     # 클립 폴더 생성
     clip_root.mkdir(parents=True, exist_ok=True)
 
-    # 관측 사건 전후 클립 보장과 일반 후보의 잔여 용량 제한
-    clips = {
-        item.index
-        for item in candidate_list
-        if item.scene_event is not None
-        or item.broadcast_cue is not None
-        or "LOCAL_OBSERVER_EVIDENCE_REQUIRED" in item.reasons
-    }
+    # 관측 사건과 열점 후보의 클립 보장과 일반 후보의 잔여 용량 제한
+    clips = {item.index for item in candidate_list if clipTarget(item)}
     # 관측 근거 필수 클립을 확보한 뒤 일반 후보에 남은 개수 계산
     remaining = max(0, max_clips - len(clips))
     # 남은 용량 안에서 후보 점수가 높은 일반 후보를 클립 대상으로 추가

@@ -2,8 +2,6 @@
 from __future__ import annotations
 # 기록과 설정을 직렬화할 도구 읽음
 import json
-# 파일 핸들과 환경 변수를 다룰 운영체제 도구 읽음
-import os
 # 필드 중심 자료 객체를 선언할 도구 읽음
 from dataclasses import dataclass
 # 거리와 유한 수치 검사를 위한 수학 도구 읽음
@@ -20,6 +18,8 @@ from .media import VideoSample
 from .models import Detection, LABELS
 # 미리보기 관련 함수와 자료형 읽음
 from .preview import preview
+# 실행 환경 공용 경로 검사 도구 읽음
+from .runtime import gitWorktree, pathPresence
 
 
 # 이 실증에서 평가하지 않은 축구 판단 목록을 다음 항목으로 구성
@@ -38,18 +38,6 @@ def jsonSnapshot(value: dict[str, Any]) -> dict[str, Any]:
         raise TypeError("REPORT_METADATA_INVALID")
     # 직렬화 문자열을 해석한 자료 반환
     return json.loads(jsonText(value))
-
-# 끊어진 심볼릭 링크까지 포함해 출력 경로의 기존 점유를 확인
-def pathPresence(path: Path) -> bool:
-    # 끊어진 링크까지 포함한 경로 점유 여부 반환
-    return os.path.lexists(path)
-
-# 출력 경로의 버전 관리 작업 폴더 내부 여부 확인
-def gitWorktree(path: Path) -> bool:
-    # 상위 경로에 심볼릭 링크를 해석한 경로 저장
-    parent = path.parent.resolve(strict=False)
-    # 상위 경로·상위 경로 목록의 펼친 값의 항목별 변환 결과의 하나 이상 조건 충족 여부 반환
-    return any(pathPresence(ancestor / ".git") for ancestor in (parent, *parent.parents))
 
 
 # 미리보기 후보의 필드와 동작을 묶을 자료형 선언

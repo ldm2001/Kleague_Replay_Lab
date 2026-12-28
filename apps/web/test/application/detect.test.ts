@@ -1,6 +1,10 @@
 // 자동 잡기 후보 감지와 카메라 보정 이동 방해와 배치 연계 시험
 import { describe, expect, it, vi } from "vitest";
-import { interactionData, type InteractionObservationV1 } from "@replay/shared-types";
+import {
+    IMPEDED_REASON,
+    interactionData,
+    type InteractionObservationV1
+} from "@replay/shared-types";
 import type { AnalysisPayload } from "../../src/application/ports/repositories/job";
 import { agentCalibration } from "../../src/application/use-cases/agent/calibration";
 import { CAMERA } from "../../src/application/use-cases/agent/controller";
@@ -144,7 +148,7 @@ describe("holding automatic candidate detector", () => {
             expect(obs.actionType).toEqual({
                 state: "HYPOTHESIS",
                 value: "HOLDING_MOTION",
-                reasons: ["HOLDING_EPISODE_DETECTED"],
+                reasons: ["HOLDING_EPISODE_DETECTED", IMPEDED_REASON],
                 method: agentPreset.method,
                 observationIds: [obs.observationId]
             });
@@ -292,6 +296,28 @@ describe("holding automatic candidate detector", () => {
             measure: 0.75
         });
         expect(dropEpisode!.run.trace.some((s) => s.reasons.includes(CAMERA))).toBe(false);
+    });
+
+    it("records the blocked opponent only after a confirmed slowdown", () => {
+        // 상대의 보정 속도 목록을 받아 잡기 표지의 사유 목록을 중복 없이 읽음
+        const reasons = (speed: readonly number[]) => [
+            ...new Set(
+                annotatedObservations(
+                    trajectory({
+                        direction: "A_TO_B",
+                        rawSpeed: speed,
+                        compensatedSpeed: speed
+                    }),
+                    agentPreset
+                )
+                    .filter((obs) => obs.actionType.value === "HOLDING_MOTION")
+                    .map((obs) => obs.actionType.reasons.join())
+            )
+        ];
+        // 실제 감속만 막힘 사유를 더하고 일정한 속도와 느린 기준 속도는 표지만 남기는지 확인
+        expect(reasons(SPEED_DROP)).toEqual([`HOLDING_EPISODE_DETECTED,${IMPEDED_REASON}`]);
+        expect(reasons(TIMES.map(() => 800))).toEqual(["HOLDING_EPISODE_DETECTED"]);
+        expect(reasons(TIMES.map(() => 50))).toEqual(["HOLDING_EPISODE_DETECTED"]);
     });
 
     it("incidentBatch end-to-end converts holding episode without operating admission", async () => {

@@ -36,3 +36,5 @@ class PipelinePorts:
     private_observations: (
         Callable[[Path, dict, str, tuple[Shot, ...], tuple[Evidence, ...]], dict] | None
     ) = None
+    # 앞선 단일 스캔에서 함께 얻은 점수판 관측을 읽을 호출 계약
+    scoreboard: Callable[[], dict | None] | None = None

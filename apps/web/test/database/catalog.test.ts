@@ -33,7 +33,8 @@ describe("migration discovery", () => {
             "0021_private_incidents",
             "0022_job_requeue",
             "0023_enrich_perception_enum",
-            "0024_enrich_perception_target"
+            "0024_enrich_perception_target",
+            "0025_scoreboard"
         ]);
         // 목록 중 선택 항목 체크섬의 지정 패턴 일치 확인
         expect(list[0]?.checksum).toMatch(/^[a-f0-9]{64}$/);

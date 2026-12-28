@@ -551,6 +551,40 @@ def test_enrichment_archive_evidence(tmp_path):
     assert summary["truncated"] is False
     assert summary["typedIncidentCount"] == 0
 
+# 원시 프레임을 확장한 뒤 원시 파일 해시를 뺀 핸드볼 행만 읽음
+def handballRows(root, frames):
+    root.mkdir()
+    header = {"kind": "HEADER", "sourceSha256": SOURCE_SHA}
+    artifact = rawArchive(root, "perception.jsonl.gz", [header, *frames])
+    published = enrichment(root, artifact, SOURCE_SHA, (Shot(0, 0, 1000),), ())
+    hashes = ("upstream", "upstreamArtifactSha256")
+    return [
+        {key: value for key, value in row.items() if key not in hashes}
+        for row in archiveRows(root / published["path"])
+        if row["kind"].startswith("BALL_ARM_OBSERVATION")
+    ]
+
+# 이월 쌍·자세·상태 키가 더해져도 핸드볼 관측이 그대로인지 확인
+def test_carried_keys_unread(tmp_path):
+    # 공 옆에 있지만 기존 자세가 없는 둘째 선수를 가진 두 프레임 구성
+    actors = [actorEntry(0, "p1", 200), actorEntry(1, "p2", 320, pose_present=False)]
+    frames = [sampleFrame(ms, actors=actors, balls=[ballItem(10, 300, 140)]) for ms in (0, 100)]
+    _, spare = actorEntry(1, "p2", 320)
+    # 둘째 선수의 자세를 이월 자세로만 더한 프레임 구성
+    extra = {
+        "carryPairs": [{"participants": [{"trackId": "p1"}, {"trackId": "p2"}]}],
+        "carryPoses": [spare],
+        "carryStatus": {"state": "COMPLETED", "omittedPairCount": 0, "reason": None},
+    }
+    carried = [{**frame, **extra} for frame in frames]
+    # 같은 자세를 기존 자세로 넣은 대조 프레임 구성
+    posed = [{**frame, "poses": [*frame["poses"], spare]} for frame in frames]
+    plain = handballRows(tmp_path / "plain", frames)
+    # 대조 결과는 달라지고 이월 키만 더한 결과는 완전히 같음 확인
+    assert [row["kind"] for row in plain].count("BALL_ARM_OBSERVATION") == 4
+    assert handballRows(tmp_path / "posed", posed) != plain
+    assert handballRows(tmp_path / "carried", carried) == plain
+
 # 핸드볼 인프라 확장의 예산 절단과 중복 확장 차단 확인
 def test_enrichment_budget_duplicate(tmp_path, monkeypatch):
     # 원시 관측 파일 생성

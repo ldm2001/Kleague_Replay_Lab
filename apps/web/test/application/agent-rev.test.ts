@@ -29,6 +29,7 @@ import {
 import { incidentEvaluation } from "../../src/application/use-cases/incidents/admission";
 import type { IncidentArchive } from "../../src/application/use-cases/incidents/archive";
 import {
+    agentCarried,
     agentCase,
     agentClip,
     agentFrame,
@@ -331,6 +332,16 @@ describe("agentDraft", () => {
         expect(incidentRecordData(d.record)).toBe(true);
         // 판례 구간 클립 근거 하나의 경로 대응 확인
         expect([...d.media.values()]).toEqual(["clip/1000-2000"]);
+    });
+
+    it("carried rows left out of the bound view", () => {
+        // 같은 쌍과 같은 시각의 이월 행을 뒤에 더한 보관의 초안 생성
+        const samples = clip();
+        const d = draft([...samples, ...samples.map(agentCarried)]);
+        // 이월 행이 없는 보관과 같은 초안 확인
+        expect(d).toEqual(draft(samples));
+        // 시점 모호 사유 없음 확인
+        expect(d.reasons).toEqual([]);
     });
 
     it("unmatched sample bind reason", () => {

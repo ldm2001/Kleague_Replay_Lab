@@ -690,6 +690,7 @@ describe("StatusStore", () => {
             ["analysis_id", "analysisId", "22222222-2222-4222-8222-222222222222"],
             ["analysis_status", "status", "analysis-status"],
             ["pipeline_version", "pipelineVersion", "pipeline-version"],
+            ["scoreboard", "scoreboard", { scoreboard: true }],
             ["stage", "stage", "stage"],
             ["progress_percent", "progressPercent", 37],
             ["failure_code", "failureCode", "failure-code"],

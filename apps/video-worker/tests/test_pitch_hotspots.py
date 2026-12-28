@@ -1,10 +1,13 @@
 from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
+from unittest.mock import Mock
 import cv2
 import numpy as np
+import pytest
 from replay_video.domain.models import Candidate, Shot, VideoMetadata
 from replay_video.infrastructure.candidates import candidates
+from replay_video.infrastructure.evidence import evidence
 from replay_video.infrastructure.hotspots import (
     EnergySample,
     PitchHotspot,
@@ -395,3 +398,48 @@ def test_fall_hotspot_clip() -> None:
     result = hotspotCandidates((), (spot,), meta.duration_ms)
     assert len(result) == 1
     assert EVIDENCE_REASON in result[0].reasons
+
+# 정밀 관측 표시가 없는 열점 후보의 클립 근거 보장 확인
+def test_hotspot_clip_target(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    source = tmp_path / "source.mp4"
+    meta = sampleMeta(600_000)
+    # 기본 클립 예산을 모두 차지하는 관측 근거 필수 후보 아홉 개 준비
+    marked = tuple(
+        Candidate(
+            index,
+            "OTHER",
+            index * 10_000,
+            index * 10_000 + 4_000,
+            index * 10_000 + 2_000,
+            0.9,
+            "MEDIUM",
+            (EVIDENCE_REASON,),
+            (),
+        )
+        for index in range(9)
+    )
+    # 요약 절단으로 정밀 관측 표시를 받지 못한 뒤쪽 낙상 열점 후보 준비
+    spot = Candidate(
+        9,
+        "OTHER",
+        409_412,
+        415_412,
+        412_000,
+        0.39,
+        "MEDIUM",
+        ("PITCH_HOTSPOT", "PITCH_HOTSPOT_FALL"),
+        (),
+    )
+    # 열점 사유가 없는 일반 변화 후보 준비
+    plain = Candidate(10, "OTHER", 500_000, 504_000, 502_000, 0.95, "MEDIUM", (), ())
+    # 실제 프레임 추출과 클립 인코딩 대신 호출 기록 대역 연결
+    monkeypatch.setattr(
+        "replay_video.infrastructure.evidence.frame",
+        Mock(side_effect=lambda _source, _target, timestamp: timestamp),
+    )
+    monkeypatch.setattr("replay_video.infrastructure.evidence.clip", Mock())
+    result = evidence(source, tmp_path / "result", meta, (*marked, spot, plain))
+    clips = {item.candidate_index for item in result if item.kind == "CLIP"}
+    # 열점 후보는 예산 소진과 무관하게 클립을 받고 일반 후보는 잔여 예산만 사용
+    assert spot.index in clips
+    assert plain.index not in clips

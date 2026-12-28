@@ -1,10 +1,12 @@
 // 검토 보조 장면 구분과 관찰 단서 형식 읽음
+import type { CandidateView } from "@replay/application";
 import type {
     BroadcastCue,
     ReviewGuideTopicId,
     ReviewSceneKind,
     ReviewSceneView,
-    SceneCues
+    SceneCues,
+    ScoreCue
 } from "@replay/shared-types";
 import { time } from "../SceneList/model";
 
@@ -245,6 +247,60 @@ const whistleNarrative = (cues: SceneCues | undefined, whistleMs?: number | null
     return "";
 };
 
+// 점수 관찰 상태별 목록과 카드의 짧은 이름 표 정의
+export const SCORE_NAMES: Readonly<Record<ScoreCue["state"], string>> = {
+    KEPT: "점수 변화 없음",
+    REVERTED: "점수 되돌아감"
+};
+
+// 점수를 확인한 화면 표시별 이름 표 정의
+const SCORE_BOARDS: Readonly<Record<ScoreCue["basis"], string>> = {
+    SCORE_BUG: "점수판",
+    RESULT_GRAPHIC: "경기 결과 표시"
+};
+
+// 점수 관찰의 제목과 확인 시각 칩과 근거 문장 생성
+const scoreText = (
+    cue: ScoreCue,
+    goalAt: string | null
+): Readonly<{ headline: string; chip: CueChip; why: string }> => {
+    const lead = goalAt ? `${goalAt} GOAL 표시 뒤` : "GOAL 표시 뒤";
+    const board = SCORE_BOARDS[cue.basis];
+    const seenAt = time(cue.atMs);
+    const kept = cue.state === "KEPT";
+    const fact = kept
+        ? `${seenAt}에 보인 ${board}의 점수가 GOAL 표시 전과 같습니다`
+        : `올랐던 ${board}의 점수가 ${seenAt}에 GOAL 표시 전으로 되돌아갔습니다`;
+    return {
+        headline: kept
+            ? `${lead} 점수 표시가 오르지 않은 장면`
+            : `${lead} 점수 표시가 올랐다가 되돌아간 장면`,
+        chip: { label: `${SCORE_NAMES[cue.state]} (${seenAt})`, tone: "warn" },
+        why: `${fact}. 득점 취소 여부와 사유는 확인되지 않았습니다. 주심 신호와 경기 재개 방식을 영상에서 확인하세요`
+    };
+};
+
+// 득점 범위만 완료된 후보를 단순 득점과 문제 단서가 있는 득점으로 구분
+export const goalState = (
+    candidate: CandidateView,
+    cues: SceneCues | undefined
+): "PLAIN" | "ISSUE" | null => {
+    const scope = candidate.varScopeEvaluation;
+    const goalScope =
+        scope?.kind === "COMPETITION_VAR_SCOPE" &&
+        scope.status === "COMPLETED" &&
+        scope.topic === "GOAL_RELATED";
+    const evaluated =
+        candidate.automaticJudgment?.status === "COMPLETED" ||
+        (candidate.incidentEvaluations?.some((item) => item.conclusions.length > 0) ?? false);
+    if (!goalScope || evaluated) return null;
+    const issue =
+        candidate.scoreCue !== undefined ||
+        (cues?.actions?.length ?? 0) > 0 ||
+        typeof cues?.whistleMs === "number";
+    return issue ? "ISSUE" : "PLAIN";
+};
+
 // 장면 유형별 좌측 목록용 짧은 표시 이름 반환
 export const kindShortLabel = (kind: ReviewSceneKind): string => {
     switch (kind) {
@@ -262,6 +318,8 @@ export const kindShortLabel = (kind: ReviewSceneKind): string => {
             return "근접 경합";
         case "CORNER_PATTERN":
             return "코너킥 관찰";
+        case "GOAL_REVIEW":
+            return "득점 검토";
         default:
             return "화면 변화";
     }
@@ -290,6 +348,9 @@ export const sceneShortLabel = (scene: ReviewSceneView): string => {
                 : "낙상·충돌";
         }
         if (cues?.hotspotDuel) return "공 경합";
+    }
+    if (scene.kind === "GOAL_REVIEW" && scene.scoreCue) {
+        return SCORE_NAMES[scene.scoreCue.state];
     }
     return kindShortLabel(scene.kind);
 };
@@ -1374,6 +1435,80 @@ export const reviewStory = (scene: ReviewSceneView): SceneStory => {
                 boundary,
                 topics: ["CORNER_RESTART", "FOUL_JUDGMENT", "RESTART_DECISION"]
             };
+        case "GOAL_REVIEW": {
+            // 점수 관찰이 있으면 관찰 문장을 쓰고 없으면 서버 제목과 요약 유지
+            const text = scene.scoreCue ? scoreText(scene.scoreCue, null) : null;
+            const scoreAtMs = clampMs(
+                scene.scoreCue?.atMs ?? scene.endMs,
+                scene.startMs,
+                scene.endMs
+            );
+            return {
+                shortKind: sceneShortLabel(scene),
+                badge: "점수 표시 관찰 · 득점 취소 확정 아님",
+                headline: text?.headline ?? scene.title,
+                chips: (text ? [text.chip, ...chips] : chips).slice(0, 4),
+                why: text?.why ?? scene.summary,
+                ruleTitle: "VAR 프로토콜 1항 · 득점 / 득점 취소",
+                ruleBody:
+                    "득점 여부는 VAR 대상 4가지(득점·득점 취소, 페널티킥 여부, 다이렉트 레드카드, 선수 오인)에 포함됩니다. 공격 전개 중 반칙이나 오프사이드가 확인되면 득점이 취소됩니다",
+                steps: [
+                    {
+                        order: 1,
+                        title: "득점 전 공격 전개",
+                        atMs: actionStartMs,
+                        pill: "공격 전개 확인",
+                        body: "GOAL 표시 전 공격 과정에 반칙이나 오프사이드가 없는지 확인하세요"
+                    },
+                    {
+                        order: 2,
+                        title: "GOAL 표시",
+                        atMs: focusMs,
+                        pill: "GOAL 표시",
+                        body: "중계 화면에 GOAL 표시가 보인 시점입니다"
+                    },
+                    {
+                        order: 3,
+                        title: "주심 신호 · 재개",
+                        atMs: whistleAtMs,
+                        pill: "재개 방식 확인",
+                        body: audioLine || "주심 신호와 킥오프 또는 프리킥 재개를 확인하세요"
+                    },
+                    {
+                        order: 4,
+                        title: "점수 표시 확인",
+                        atMs: scoreAtMs,
+                        pill: text?.chip.label ?? "점수 표시 확인",
+                        body: text?.why ?? scene.summary
+                    }
+                ],
+                summaryTitle: text?.headline ?? scene.title,
+                summarySub: "득점 취소 여부와 사유 미확인 · 주심 신호와 재개 방식 확인",
+                outcomes: [
+                    {
+                        verdict: "이후 점수 반영 → 득점 인정",
+                        pill: "정상 득점",
+                        when: "뒤이은 화면에서 점수가 오르고 킥오프로 재개되면 득점이 인정된 장면입니다",
+                        tone: "safe"
+                    },
+                    {
+                        verdict: "VAR 검토 대상",
+                        pill: "VAR 검토 범위",
+                        when: "주심의 취소 신호나 VAR 안내가 보이면 공격 전개 중 반칙과 오프사이드를 확인하세요",
+                        tone: "info"
+                    },
+                    {
+                        verdict: "오프사이드 · 핸드볼 · 아웃 → 득점 취소",
+                        pill: "득점 취소 · VAR",
+                        when: "오프사이드·볼 아웃·공격자 팔 접촉 직후 득점 시 취소",
+                        tone: "danger"
+                    }
+                ],
+                boundary:
+                    "방송 화면의 점수 표시 관찰이며 득점 취소나 그 사유의 판정이 아닙니다",
+                topics: ["VAR_INTERVENTION", "FOUL_JUDGMENT", "RESTART_DECISION"]
+            };
+        }
         default:
             return {
                 shortKind,
@@ -1437,7 +1572,7 @@ export const reviewStory = (scene: ReviewSceneView): SceneStory => {
 };
 
 // 득점 관련 VAR 범위 장면의 실제 관찰 단서별 고유 설명과 클릭 근거 4단계 생성
-export const goalStory = (
+const goalScene = (
     cue: BroadcastCue | null | undefined,
     cues: SceneCues | undefined,
     competition: string,
@@ -1748,4 +1883,23 @@ export const goalStory = (
             }
         ]
     };
+};
+
+// 득점 장면 설명 생성과 점수 관찰이 있을 때의 제목과 근거 교체
+export const goalStory = (
+    cue: BroadcastCue | null | undefined,
+    cues: SceneCues | undefined,
+    competition: string,
+    season: string,
+    clipStartMs?: number,
+    clipEndMs?: number,
+    scoreCue?: ScoreCue
+): GoalStory => {
+    const story = goalScene(cue, cues, competition, season, clipStartMs, clipEndMs);
+    if (!scoreCue) return story;
+    const text = scoreText(scoreCue, cue ? time(cue.startMs) : null);
+    // 점수 칩을 GOAL 시각 칩 바로 뒤에 배치
+    const lead = cue ? 1 : 0;
+    const chips = [...story.chips.slice(0, lead), text.chip, ...story.chips.slice(lead)];
+    return { ...story, headline: text.headline, chips: chips.slice(0, 4), why: text.why };
 };

@@ -764,6 +764,56 @@ describe("RulePanel", () => {
         expect(screen.queryByText("영상 근거 제공 불가")).not.toBeInTheDocument();
     });
 
+    it.each([
+        {
+            state: "KEPT",
+            basis: "RESULT_GRAPHIC",
+            headline: "00:01 GOAL 표시 뒤 점수 표시가 오르지 않은 장면",
+            chip: "점수 변화 없음 (00:30)",
+            why: "00:30에 보인 경기 결과 표시의 점수가 GOAL 표시 전과 같습니다"
+        },
+        {
+            state: "KEPT",
+            basis: "SCORE_BUG",
+            headline: "00:01 GOAL 표시 뒤 점수 표시가 오르지 않은 장면",
+            chip: "점수 변화 없음 (00:30)",
+            why: "00:30에 보인 점수판의 점수가 GOAL 표시 전과 같습니다"
+        },
+        {
+            state: "REVERTED",
+            basis: "SCORE_BUG",
+            headline: "00:01 GOAL 표시 뒤 점수 표시가 올랐다가 되돌아간 장면",
+            chip: "점수 되돌아감 (00:30)",
+            why: "올랐던 점수판의 점수가 00:30에 GOAL 표시 전으로 되돌아갔습니다"
+        }
+    ] as const)("goal panel tells the $state score on $basis", (item) => {
+        // 점수 관찰이 붙은 완료 득점 범위 후보의 규정 패널 렌더링
+        render(
+            <RulePanel
+                analysis={analysis()}
+                candidate={{
+                    ...candidate(0),
+                    varScopeEvaluation: completedScope(),
+                    broadcastCue: {
+                        kind: "GOAL_GRAPHIC",
+                        method: "broadcast-goal-glyphs-v1",
+                        startMs: 1000,
+                        endMs: 1400,
+                        evidenceTimestampsMs: [1000, 1200, 1400]
+                    },
+                    scoreCue: { state: item.state, basis: item.basis, atMs: 30000 }
+                }}
+            />
+        );
+        // 관찰 제목과 확인 시각과 근거 문장 표시 확인
+        const panel = screen.getByRole("region", { name: "완료된 VAR 범위 분석" });
+        expect(within(panel).getByRole("heading", { name: item.headline })).toBeInTheDocument();
+        expect(panel).toHaveTextContent(item.chip);
+        expect(panel).toHaveTextContent(item.why);
+        // 취소 여부와 사유를 확인된 사실로 쓰지 않는 문장 표시 확인
+        expect(panel).toHaveTextContent("득점 취소 여부와 사유는 확인되지 않았습니다");
+    });
+
     it("completed candidate incident evaluations render incident cards", () => {
         // 잡기와 핸드볼 완료 사건 평가 준비
         const rules = ruleSet("ifab-2026-27")!;

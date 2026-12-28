@@ -423,6 +423,16 @@ const frameData = (v: unknown, endMs: number): boolean => {
     return rounded === BigInt(endMs);
 };
 
+// 넘어지는 동안 이어 붙인 쌍의 판별 제외 표지이며 Worker가 기록
+export const CARRIED_REASON = "CARRIED_PAIR_NOT_JUDGED";
+
+// 잡힌 상대의 감속이 확인된 잡기 구간의 막힘 사유이며 웹 감지기가 기록
+export const IMPEDED_REASON = "HOLDING_MOVEMENT_IMPEDED";
+
+// 이어 붙인 쌍에서 나온 측정 행인지 확인
+export const carriedRow = (row: Pick<InteractionObservationV1, "actionType">): boolean =>
+    row.actionType.reasons.includes(CARRIED_REASON);
+
 // 관측 구조만 검사하며 증거 검증·사실 승인은 별도로 처리
 export function interactionData(value: unknown): value is InteractionObservationV1 {
     // 자료 처리 오류를 별도 실패 결과로 구분하기 위한 실행 구간

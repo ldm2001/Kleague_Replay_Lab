@@ -1,9 +1,11 @@
 """원시 기록·공개 전송 변경 없는 비공개 산출물 확장"""
+from functools import partial
 import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 from ..domain.interactions import (
     InteractionObservations,
@@ -32,6 +34,10 @@ BUDGET_ROWS = 8_000
 BUDGET_BYTES = 24 * 1024 * 1024
 # 서버 비공개 색인의 관측 한 행 상한과 같은 관측 행 바이트 상한 정의
 MAX_OBSERVATION_BYTES = 65_536
+# 역할 이월로만 이어진 쌍의 행을 판별 대상과 구분할 표지 정의
+CARRIED_REASON = "CARRIED_PAIR_NOT_JUDGED"
+# 요약에 그대로 남길 수 있는 오류 부호 형식 정의
+FAULT_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,100}")
 
 # 입력의 해시 식별값을 계산
 def digest(path):
@@ -55,6 +61,98 @@ def boundPath(root, path):
 def serial(value):
     # 구분 공백 없는 JSON 한 줄의 바이트 반환
     return (json.dumps(value, allow_nan=False, separators=(",", ":")) + "\n").encode()
+
+# 측정 오류를 요약에 남길 짧은 사유로 변환
+def faultCode(error):
+    # 부호 형식이 아닌 오류 문구는 예외 종류 이름으로 대체
+    text = str(error)
+    return text if FAULT_CODE.fullmatch(text) else type(error).__name__
+
+# 원시 행 출처와 시각이 맞는 미디어 근거를 연결한 관측 한 건의 바이트 생성
+def linkedRow(observation, upstream, media, ms, mapped):
+    # 원시 파일 해시와 행 번호 및 행 해시로 출처 연결
+    observation["upstream"] = upstream
+    # 시간 변화 측정을 포함한 가장 이른 근거 시각 계산
+    earliest = min(m["startMs"] for m in observation["measurements"].values())
+    # 현재 시각에 해당하는 프레임 또는 시간을 포함하는 클립 연결
+    observation["evidence"] = [
+        {
+            **item,
+            # 변위 계산에 필요한 직전 표본까지 클립이 포함하는지 기록
+            "coversMeasurementWindow": item["kind"] == "CLIP"
+            and item["startMs"] <= earliest
+            and item["endMs"] >= ms,
+        }
+        for item in media
+        if (item["kind"] == "FRAME" and item["timestampMs"] == ms)
+        or (item["kind"] == "CLIP" and item["startMs"] <= ms <= item["endMs"])
+    ]
+    # 대응하는 미디어가 없으면 근거 누락 사유 보존
+    observation["evidenceReasons"] = (
+        [] if observation["evidence"] else ["MEDIA_EVIDENCE_NOT_LINKED"]
+    )
+    # 유일한 샷으로 연결되지 못한 시각인지 확인
+    if not mapped:
+        # 샷 연결 불가를 관측 부재와 구분해 기록
+        observation["evidenceReasons"].append("SHOT_MAPPING_UNAVAILABLE")
+    # 출처와 근거를 연결한 관측 한 건 직렬화
+    return serial(observation)
+
+# 기존 측정과 분리한 이월 쌍 측정과 기록 전 행 보관
+class CarriedRows:
+    # 기존 측정기와 설정이 같은 둘째 측정기와 빈 보관 목록 준비
+    def __init__(self, engine):
+        self.engine = engine
+        # 직렬화를 마친 이월 행과 바이트 누계 초기화
+        self.rows, self.size = [], 0
+        # 생략한 이월 행 수와 실패 사유 초기화
+        self.omitted, self.reason = 0, None
+        # 이월 정보가 있는 표본을 읽은 적이 없는 상태로 시작
+        self.present = False
+
+    # 표본 하나의 이월 쌍 측정과 오류 격리
+    def sample(self, row, segment, link):
+        # 이월 정보가 없는 이전 원시 파일의 결과를 바꾸지 않도록 종료
+        if "carryStatus" not in row:
+            return
+        self.present = True
+        # 한 번 실패한 측정은 다시 시작하지 않음
+        if self.reason is not None:
+            return
+        try:
+            # 기존 쌍과 이월 쌍을 함께 읽어 끊기지 않은 이력으로 측정
+            merged = {
+                **row,
+                "interactions": [*row["interactions"], *row["carryPairs"]],
+                "poses": [*row["poses"], *row["carryPoses"]],
+            }
+            # 같은 표본에서 기존 측정기가 담당하는 쌍 읽음
+            known = {tuple(sorted(item["actorTrackIds"])) for item in row["interactions"]}
+            for observation in self.engine.update(merged, segment):
+                pair = tuple(
+                    observation[side]["trackId"] for side in ("participantA", "participantB")
+                )
+                # 기존 행이 담당하는 쌍의 중복 기록 방지
+                if pair in known:
+                    continue
+                # 판별에서 제외할 이월 쌍 표지 추가
+                observation["actionType"]["reasons"].append(CARRIED_REASON)
+                data = link(observation)
+                # 한 행 상한 또는 보관 상한을 넘는 이월 행 생략
+                if (
+                    len(data) > MAX_OBSERVATION_BYTES
+                    or len(self.rows) >= BUDGET_ROWS
+                    or self.size + len(data) > BUDGET_BYTES
+                ):
+                    self.omitted += 1
+                    continue
+                self.rows.append(data)
+                self.size += len(data)
+        except Exception as error:
+            # 기존 행의 기록은 계속하도록 이월 행만 버리고 사유 보존
+            self.omitted += len(self.rows)
+            self.rows, self.size = [], 0
+            self.reason = faultCode(error)
 
 # 원시 관측의 카메라 보정 및 피치 호모그래피 블록 포함 여부 단일 순회 확인
 def scanModes(path, check_cancelled=None):
@@ -83,11 +181,6 @@ def scanModes(path, check_cancelled=None):
                 if has_camera and has_pitch:
                     return True, True
     return has_camera, has_pitch
-
-# 원시 관측의 프레임 행에 카메라 보정 블록이 포함되는지 확인
-def cameraMode(path, check_cancelled=None):
-    has_camera, _ = scanModes(path, check_cancelled)
-    return has_camera
 
 # 원시 산출물 검증과 상호작용 측정 확장 파일 게시
 def enrichment(
@@ -185,14 +278,18 @@ def enrichment(
     rich_mode = bool(rich) and compensated
     # 확장 판본에 피치 호모그래피 블록이 함께 있을 때 판본 4 활성화
     pitch_mode = rich_mode and has_pitch
-    # 원본 해시로 격리된 중립 화면 측정기 생성
-    engine = InteractionObservations(
-        source_sha256,
-        compensated=compensated,
-        rich=rich_mode,
-        pitch=pitch_mode,
-        track_teams=track_teams,
+    # 원본 해시로 격리된 중립 화면 측정기와 같은 설정의 이월 쌍 측정기 생성
+    engine, second = (
+        InteractionObservations(
+            source_sha256,
+            compensated=compensated,
+            rich=rich_mode,
+            pitch=pitch_mode,
+            track_teams=track_teams,
+        )
+        for _ in range(2)
     )
+    carried = CarriedRows(second)
     # 완성 전 결과가 노출되지 않도록 같은 디렉터리에 임시 파일 생성
     fd, temporary = tempfile.mkstemp(prefix=".interaction-", dir=path.parent)
     # 임시 파일 이름을 경로 객체로 변환
@@ -300,6 +397,7 @@ def enrichment(
                     if row.get("kind") in ("FRAME_FAILURE", "RUN_FAILURE"):
                         # 실패 구간을 가로질러 변위를 계산하지 않도록 이력 초기화
                         engine.reset()
+                        carried.engine.reset()
                     # 화면 표본이 아닌 메타데이터와 실패 기록인지 확인
                     if row.get("kind") != "FRAME":
                         # 원시 기록은 보존하되 화면 측정 생성만 건너뜀
@@ -320,6 +418,19 @@ def enrichment(
                         if len(matching) == 1
                         else f"unmapped-{row['continuityId']}"
                     )
+                    # 기존 행과 이월 행이 함께 쓰는 원시 행 출처와 근거 연결 준비
+                    link = partial(
+                        linkedRow,
+                        # 원시 파일 해시와 행 번호 및 행 해시 묶음
+                        upstream={
+                            "artifactSha256": artifact["contentSha256"],
+                            "lineNumber": line_number,
+                            "rowSha256": hashlib.sha256(line).hexdigest(),
+                        },
+                        media=media,
+                        ms=ms,
+                        mapped=len(matching) == 1,
+                    )
                     # 현재 표본의 참여자 쌍별 중립 측정 생성
                     for observation in engine.update(row, segment):
                         # 관측 기록 예산이 이미 소진됐는지 확인
@@ -328,37 +439,8 @@ def enrichment(
                             omitted += 1
                             # 다음 관측으로 이동
                             continue
-                        # 원시 파일 해시와 행 번호 및 행 해시로 출처 연결
-                        observation["upstream"] = {
-                            "artifactSha256": artifact["contentSha256"],
-                            "lineNumber": line_number,
-                            "rowSha256": hashlib.sha256(line).hexdigest(),
-                        }
-                        # 시간 변화 측정을 포함한 가장 이른 근거 시각 계산
-                        earliest = min(m["startMs"] for m in observation["measurements"].values())
-                        # 현재 시각에 해당하는 프레임 또는 시간을 포함하는 클립 연결
-                        observation["evidence"] = [
-                            {
-                                **item,
-                                # 변위 계산에 필요한 직전 표본까지 클립이 포함하는지 기록
-                                "coversMeasurementWindow": item["kind"] == "CLIP"
-                                and item["startMs"] <= earliest
-                                and item["endMs"] >= ms,
-                            }
-                            for item in media
-                            if (item["kind"] == "FRAME" and item["timestampMs"] == ms)
-                            or (item["kind"] == "CLIP" and item["startMs"] <= ms <= item["endMs"])
-                        ]
-                        # 대응하는 미디어가 없으면 근거 누락 사유 보존
-                        observation["evidenceReasons"] = (
-                            [] if observation["evidence"] else ["MEDIA_EVIDENCE_NOT_LINKED"]
-                        )
-                        # 유일한 샷으로 연결되지 못한 시각인지 확인
-                        if len(matching) != 1:
-                            # 샷 연결 불가를 관측 부재와 구분해 기록
-                            observation["evidenceReasons"].append("SHOT_MAPPING_UNAVAILABLE")
                         # 출처와 근거를 연결한 관측 한 건 직렬화
-                        data = serial(observation)
+                        data = link(observation)
                         # 서버 색인의 관측 한 행 상한을 넘는지 확인
                         if len(data) > MAX_OBSERVATION_BYTES:
                             # 거대 관측 행은 기록하지 않고 생략 수만 누적
@@ -389,6 +471,8 @@ def enrichment(
                                 missing[reason] = missing.get(reason, 0) + 1
                         # 원시 행 출처와 미디어 근거를 연결한 중립 관측 기록
                         entry(data)
+                    # 기존 행을 모두 측정한 뒤 이월 쌍의 행을 따로 보관
+                    carried.sample(row, segment, link)
                 # 헤더조차 없는 빈 입력 파일인지 확인
                 if not line_number:
                     # 비어 있는 원시 관측 파일 거부
@@ -403,24 +487,46 @@ def enrichment(
                 if digest(boundPath(root, item["path"])) != item["contentSha256"]:
                     # 변경된 미디어를 참조하는 측정 결과 게시 중단
                     raise ValueError("OBSERVATION_MEDIA_CHANGED")
+            # 기존 행이 예산을 넘었으면 이월 행에 줄 자리가 없는 것으로 처리
+            slots = 0 if full else BUDGET_ROWS - count
+            # 요약 행의 여유를 남긴 전체 출력 상한과 기존 행이 쓰고 남은 예산 계산
+            room = min(
+                BUDGET_BYTES - kept,
+                MAX_RAW_BYTES - MAX_ROW_BYTES - output_bytes,
+                MAX_COMPRESSED_BYTES - MAX_ROW_BYTES - output.tell(),
+            )
+            # 기존 행 뒤에 기록한 이월 행 수 초기화
+            extra = 0
+            for data in carried.rows:
+                # 남은 자리나 용량을 처음 넘는 이월 행부터 모두 생략
+                if extra >= slots or len(data) > room:
+                    break
+                entry(data)
+                extra += 1
+                room -= len(data)
+            # 기존 행만 센 집계와 두 종류를 합한 행 수 구성
+            summary = {
+                "kind": "INTERACTION_OBSERVATION_SUMMARY",
+                "sourceSha256": source_sha256,
+                "frameCount": frames,
+                "candidateCount": len(candidate_ids),
+                "observationCount": count + extra,
+                # 예산 초과나 거대 행으로 기록하지 않은 관측의 존재와 수 표시
+                "truncated": omitted > 0,
+                "omittedObservationCount": omitted,
+                "measuredValueCount": measured,
+                "missingMeasurementReasons": missing,
+                # 행동 유형을 분류한 사건이 없음을 측정 수와 별도로 기록
+                "typedIncidentCount": 0,
+                "reason": "ACTION_TYPE_AND_DIRECTION_METHODS_UNAVAILABLE",
+            }
+            # 이월 정보가 있는 원시 파일에만 이월 행의 별도 집계 추가
+            if carried.present:
+                summary["carriedObservationCount"] = extra
+                summary["carriedOmittedCount"] = carried.omitted + len(carried.rows) - extra
+                summary["carriedReason"] = carried.reason
             # 확장 방법 출처 또는 최종 처리 집계를 별도 기록으로 추가
-            entry(serial(
-                {
-                    "kind": "INTERACTION_OBSERVATION_SUMMARY",
-                    "sourceSha256": source_sha256,
-                    "frameCount": frames,
-                    "candidateCount": len(candidate_ids),
-                    "observationCount": count,
-                    # 예산 초과나 거대 행으로 기록하지 않은 관측의 존재와 수 표시
-                    "truncated": omitted > 0,
-                    "omittedObservationCount": omitted,
-                    "measuredValueCount": measured,
-                    "missingMeasurementReasons": missing,
-                    # 행동 유형을 분류한 사건이 없음을 측정 수와 별도로 기록
-                    "typedIncidentCount": 0,
-                    "reason": "ACTION_TYPE_AND_DIRECTION_METHODS_UNAVAILABLE",
-                }
-            ))
+            entry(serial(summary))
         # 압축 마무리 후 실제 최종 파일 크기 재확인
         if temporary.stat().st_size > MAX_COMPRESSED_BYTES:
             # 행 또는 전체 산출물 크기 상한 초과로 기록 중단

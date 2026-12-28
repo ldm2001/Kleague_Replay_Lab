@@ -12,11 +12,13 @@ import time
 from typing import Any, Callable
 from .continuity import AppearanceContinuity
 from .artifact import DiagnosticArtifact
+from .carry import CarryTracker
 from .incidents import IncidentLinker, InteractionTracker
 from .pitch import PitchEstimate, propagatePitch
 from .ports import Detector, PitchModel, PoseModel, RoleModel
 from .media import VideoReader, timeWindows
-from .observations import PoseObservation
+from .models import Detection
+from .observations import PoseObservation, RoleHypothesis
 from .objects import OfficialObserver
 from .frames import RecordedFrame
 from .matching import assignments
@@ -411,6 +413,72 @@ def sampleQueue(source: VideoReader, *, buffer_size: int = 8):
                 break
         worker.join(timeout=2.0)
 
+# 선택한 사람의 관절 좌표를 추정하고 입력 사람과의 일치 확인
+def personPoses(
+    model: PoseModel, rgb: Any, people: tuple[Detection, ...]
+) -> tuple[PoseObservation, ...]:
+    # 대응된 사람이 있을 때만 원본 영역의 관절 좌표 추정
+    poses = model.predict(rgb, people) if people else ()
+    # 자세 결과가 예상 자료형·검출 순서·입력 사각형과 일치하는지 확인
+    if (
+        not isinstance(poses, tuple)
+        or any(not isinstance(pose, PoseObservation) for pose in poses)
+        or tuple(pose.detection_id for pose in poses)
+        != tuple(item.detection_id for item in people)
+        or any(pose.source_box != person.box for pose, person in zip(poses, people))
+    ):
+        # 자세 자료의 순서·검출 번호·입력 영역 불일치 거부
+        raise ValueError("POSE_OUTPUT_MISMATCH")
+    # 입력 사람과 순서가 같은 자세 관측 반환
+    return poses
+
+# 끊긴 선수 쌍과 그 선수의 자세를 오류가 번지지 않는 별도 기록으로 생성
+def carryRecord(
+    tracker: CarryTracker,
+    model: PoseModel,
+    frame: RecordedFrame,
+    roles: tuple[RoleHypothesis, ...],
+    interactions: tuple[dict[str, Any], ...],
+    poses: tuple[PoseObservation, ...],
+) -> dict[str, Any]:
+    # 이월 계산과 추가 자세의 오류를 현재 표본 안으로 제한
+    try:
+        # 기존 근접 기록에 없는 이월 쌍과 건너뛴 쌍 수 계산
+        pairs, omitted = tracker.pairs(frame, roles, interactions)
+        # 이월 쌍에 있으나 기존 자세가 없는 사람 선택
+        actors = {track for pair in pairs for track in pair["actorTrackIds"]}
+        posed = {item.detection_id for item in poses}
+        people = tuple(
+            item
+            for item in frame.detections
+            if item.track_id in actors and item.detection_id not in posed
+        )
+        # 선택한 사람의 자세를 기존 호출과 섞지 않고 추가 추정
+        extra = [item.record() for item in personPoses(model, frame.sample.rgb, people)]
+    except Exception as error:
+        # 오류가 난 이월 기억을 지우고 다음 표본부터 다시 시작
+        tracker.reset()
+        # 빈 목록과 실패 사유 반환
+        return {
+            "carryPairs": [],
+            "carryPoses": [],
+            "carryStatus": {
+                "state": "FAILED",
+                "omittedPairCount": 0,
+                "reason": failureReason(error),
+            },
+        }
+    # 이월 쌍과 추가 자세와 상한 상태 반환
+    return {
+        "carryPairs": list(pairs),
+        "carryPoses": extra,
+        "carryStatus": {
+            "state": "LIMITED" if omitted else "COMPLETED",
+            "omittedPairCount": omitted,
+            "reason": None,
+        },
+    }
+
 # 동일 원본 시간축의 검출·역할·자세·음향 관측을 비공개 산출물에 기록
 def observations(
     source: Path | str,
@@ -427,6 +495,7 @@ def observations(
     sample_interval_ms: int = SAMPLE_INTERVAL_MS,
     frame_observer: Callable[[Any, int, int], dict[str, Any] | None] | None = None,
     track_observer: Callable[[Any, Any, int, int], None] | None = None,
+    carry: bool = False,
 ) -> dict[str, Any]:
     # 원본 영상의 실제 절대 경로 확인
     source_path = Path(source).expanduser().resolve()
@@ -492,6 +561,8 @@ def observations(
     continuity, official_observer = AppearanceContinuity(), OfficialObserver()
     # 화면 근접 구간 추적기와 관측 사건 시간 연결기 생성
     interaction_tracker, linker = InteractionTracker(), IncidentLinker()
+    # 요청한 실행에서만 끊긴 쌍을 이어 기록할 추적기 생성
+    carry_tracker = CarryTracker() if carry else None
     # 심판 신호·근접·시간 연결 요약의 독립 상한 저장소 생성
     officials_retained, interactions_retained, links_retained = (
         _SummaryStore(),
@@ -743,18 +814,8 @@ def observations(
                         raise ValueError("OBSERVATION_PERSON_LIMIT")
                     # 자세 관측 실행 전 처리 기한과 취소 확인
                     checkpoint("POSE")
-                    # 대응된 사람이 있을 때만 원본 영역의 관절 좌표 추정
-                    poses = models.pose.predict(sample.rgb, people) if people else ()
-                    # 자세 결과가 예상 자료형·검출 순서·입력 사각형과 일치하는지 확인
-                    if (
-                        not isinstance(poses, tuple)
-                        or any(not isinstance(pose, PoseObservation) for pose in poses)
-                        or tuple(pose.detection_id for pose in poses)
-                        != tuple(item.detection_id for item in people)
-                        or any(pose.source_box != person.box for pose, person in zip(poses, people))
-                    ):
-                        # 자세 자료의 순서·검출 번호·입력 영역 불일치 거부
-                        raise ValueError("POSE_OUTPUT_MISMATCH")
+                    # 대응된 사람의 원본 영역 관절 좌표 추정과 입력 일치 확인
+                    poses = personPoses(models.pose, sample.rgb, people)
                     # 유효한 자세 원시 좌표와 모델 점수 보존
                     frame_record["poses"] = [item.record() for item in poses]
                     # 관측 사건 연결 전 처리 기한과 취소 확인
@@ -771,6 +832,18 @@ def observations(
                         interactions=list(interactions),
                         links=list(links),
                     )
+                    # 이월 관측을 켠 실행에서만 끊긴 쌍을 별도 키로 기록
+                    if carry_tracker is not None:
+                        # 이월 관측 실행 전 처리 기한과 취소 확인
+                        checkpoint("CARRY")
+                        # 기존 관측을 바꾸지 않는 이월 쌍과 추가 자세 결합
+                        frame_record.update(
+                            carryRecord(
+                                carry_tracker, models.pose, frame, roles, interactions, poses
+                            )
+                        )
+                        # 원시 기록 저장 전 기존 단계 이름과 취소 확인 복귀
+                        checkpoint("OBSERVATION_LINKS")
                     # 취소 요청과 전체 실행 기한 재확인
                     deadline()
                     # 완성한 프레임 원시 관측을 비공개 파일에 기록

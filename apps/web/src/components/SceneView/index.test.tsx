@@ -1027,6 +1027,106 @@ describe("SceneView", () => {
         expect(screen.queryByRole("button", { name: "노파울 진행" })).not.toBeInTheDocument();
     });
 
+    it.each([
+        { state: "KEPT", basis: "RESULT_GRAPHIC", name: "점수 변화 없음" },
+        { state: "REVERTED", basis: "SCORE_BUG", name: "점수 되돌아감" }
+    ] as const)("goal with a $state score stays in the problem list", ({ state, basis, name }) => {
+        // 단순 득점 1건과 점수 관찰이 붙은 득점 1건 준비
+        const base = analysis(1);
+        const goal = { ...base.candidates[0]!, varScopeEvaluation: completedScope };
+        // 완료된 결과만 공개하는 정책의 장면 화면 렌더링
+        render(
+            <SceneView
+                analysis={{
+                    ...base,
+                    resultPolicy: "COMPLETED_ONLY",
+                    candidates: [
+                        {
+                            ...goal,
+                            id: "goal-plain",
+                            startMs: 250000,
+                            endMs: 266000,
+                            anchorMs: 255000
+                        },
+                        {
+                            ...goal,
+                            id: "goal-score",
+                            startMs: 679000,
+                            endMs: 702400,
+                            anchorMs: 690000,
+                            scoreCue: { state, basis, atMs: 730730 }
+                        }
+                    ]
+                }}
+                assist={{
+                    editionNotice: DUAL_EDITION_NOTICE,
+                    matchedMatchKey: null,
+                    ruleGuides: reviewRuleGuides(),
+                    reviewScenes: [],
+                    precedents: officialPrecedents()
+                }}
+            />
+        );
+        // 단순 득점은 빼고 점수 관찰 이름과 확인 시각이 있는 한 행만 표시 확인
+        const rows = screen.getAllByRole("button", { name: /^득점 관련 장면/ });
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toHaveTextContent(name);
+        expect(rows[0]).toHaveTextContent("점수 확인 12:10");
+    });
+
+    it("goal review scene opens first with the score observation", () => {
+        // 시각이 앞선 코너킥 관찰과 뒤이은 득점 검토 장면 준비
+        const base = analysis(1);
+        render(
+            <SceneView
+                analysis={{ ...base, resultPolicy: "COMPLETED_ONLY", candidates: [] }}
+                assist={{
+                    editionNotice: DUAL_EDITION_NOTICE,
+                    matchedMatchKey: null,
+                    ruleGuides: reviewRuleGuides(),
+                    reviewScenes: [
+                        {
+                            id: "corner",
+                            index: 1,
+                            kind: "CORNER_PATTERN",
+                            title: "코너킥 관찰 장면",
+                            summary: "코너킥 출발 패턴 관찰",
+                            startMs: 100000,
+                            endMs: 109000,
+                            recommendedTopics: ["CORNER_RESTART"],
+                            evidence: [{ evidenceId: "corner-clip", kind: "CLIP" }]
+                        },
+                        {
+                            id: "goal-review",
+                            index: 2,
+                            kind: "GOAL_REVIEW",
+                            title: "득점 표시 뒤 점수 변화 없음",
+                            summary: "득점 표시 뒤 점수 관찰",
+                            startMs: 679000,
+                            endMs: 702400,
+                            focusMs: 702035,
+                            scoreCue: { state: "KEPT", basis: "SCORE_BUG", atMs: 730730 },
+                            recommendedTopics: ["VAR_INTERVENTION", "RESTART_DECISION"],
+                            evidence: [{ evidenceId: "goal-clip", kind: "CLIP" }]
+                        }
+                    ],
+                    precedents: officialPrecedents()
+                }}
+            />
+        );
+        // 첫 선택 카드가 득점 검토 장면이며 관찰 범위와 확인 시각만 단정 확인
+        const card = screen.getByRole("region", { name: "미확정 검토 후보" });
+        expect(card).toHaveTextContent("점수 표시 관찰 · 득점 취소 확정 아님");
+        expect(card).toHaveTextContent("GOAL 표시 뒤 점수 표시가 오르지 않은 장면");
+        expect(card).toHaveTextContent("점수 변화 없음 (12:10)");
+        expect(card).toHaveTextContent("12:10에 보인 점수판의 점수가 GOAL 표시 전과 같습니다");
+        expect(card).toHaveTextContent("득점 취소나 그 사유의 판정이 아닙니다");
+        // 목록 행의 짧은 이름과 확인 시각 표시 확인
+        const row = screen.getByRole("button", { name: /^득점 표시 뒤 점수 변화 없음/ });
+        expect(row).toHaveTextContent("점수 변화 없음");
+        expect(row).toHaveTextContent("점수 확인 12:10");
+    });
+
     it("excludes clean goals from default problem list and generates distinct IFAB explanations per duel scene", () => {
         // 단순 정상 득점 1건과 서로 다른 측정 특성의 경합 3건과 휘슬 중단 1건 준비
         const base = analysis(1);

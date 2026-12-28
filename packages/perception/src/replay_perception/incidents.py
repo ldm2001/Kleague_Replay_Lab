@@ -20,6 +20,8 @@ from math import hypot, isfinite
 from typing import Any
 # 영상 읽기 관련 함수와 자료형 읽음
 from .media import timestamp
+# 검출 자료 계약 읽음
+from .models import Detection
 # 관측 목록 관련 함수와 자료형 읽음
 from .observations import RoleHypothesis
 # 프레임 목록 관련 함수와 자료형 읽음
@@ -30,6 +32,16 @@ from .frames import RecordedFrame
 MAX_GAP_MS = 250
 # 최댓값 연결 지연 밀리초를 3000 값으로 설정
 MAX_LINK_DELAY_MS = 3000
+# 쌍으로 비교할 사람 높이 평균의 하한 화소를 64 값으로 설정
+MIN_SCALE_PX = 64
+# 사람 높이 대비 상자 간격의 상한 비율을 0.12 값으로 설정
+GAP_RATIO = .12
+# 사람 높이 대비 상자 아래쪽 차이의 상한 비율을 0.4 값으로 설정
+DEPTH_RATIO = .4
+# 한 표본에서 쌍을 찾을 사람 수 상한을 64 값으로 설정
+MAX_PEOPLE = 64
+# 한 표본에 기록할 쌍 수 상한을 128 값으로 설정
+MAX_PAIRS = 128
 
 
 # 판정 단계의 필드와 동작을 묶을 자료형 선언
@@ -95,6 +107,144 @@ def identifier(kind: str, value: object) -> str:
     ).hexdigest()
     # 현재 값을 포함한 문자열 반환
     return f"{kind}-{digest}"
+
+
+# 두 사람 상자의 화면 거리 측정값을 묶을 자료형 선언
+@dataclass(frozen=True, slots=True)
+class Proximity:
+    # 두 상자 높이의 평균을 보관할 자료형 선언
+    scale: float
+    # 두 상자 사이의 화면 간격을 보관할 자료형 선언
+    gap: float
+    # 두 상자 아래쪽의 세로 좌표 차이를 보관할 자료형 선언
+    depth: float
+    # 두 상자 아래쪽의 중간 좌표를 보관할 자료형 선언
+    foot: tuple[float, float]
+
+    # 비교할 만한 크기로 맞닿은 상자인지 확인
+    @property
+    def near(self) -> bool:
+        # 사람 높이 하한과 상자 간격 상한의 충족 여부 반환
+        return self.scale >= MIN_SCALE_PX and self.gap <= GAP_RATIO * self.scale
+
+    # 상자 아래쪽이 비슷한 높이인지 확인
+    @property
+    def level(self) -> bool:
+        # 상자 아래쪽 차이 상한의 충족 여부 반환
+        return self.depth <= DEPTH_RATIO * self.scale
+
+
+# 두 사람 상자의 크기와 간격과 아래쪽 차이 측정
+def proximity(first: Detection, second: Detection) -> Proximity:
+    # 여러 값을 순서대로 모은 자료에 첫 번째의 원본 화면의 시작점과 끝점 상자 좌표 저장
+    ax1, ay1, ax2, ay2 = first.box
+    # 여러 값을 순서대로 모은 자료에 두 번째의 원본 화면의 시작점과 끝점 상자 좌표 저장
+    bx1, by1, bx2, by2 = second.box
+    # 두 상자가 가로로 겹치면 영으로 두고 떨어진 가로 간격만 계산
+    horizontal_gap = max(ax1 - bx2, bx1 - ax2, 0)
+    # 두 상자가 세로로 겹치면 영으로 두고 떨어진 세로 간격만 계산
+    vertical_gap = max(ay1 - by2, by1 - ay2, 0)
+    # 필드별로 묶은 측정값 반환
+    return Proximity(
+        # 두 사람의 화면상 상자 높이를 평균해 근접 거리 비교 기준 생성
+        scale=((ay2 - ay1) + (by2 - by1)) / 2,
+        # 관측 공백에 직각 성분으로 구한 거리 저장
+        gap=hypot(horizontal_gap, vertical_gap),
+        # 지면의 실제 깊이가 아닌 두 상자 아래쪽 세로 좌표 차이 계산
+        depth=abs(ay2 - by2),
+        # 두 상자 아래쪽 중심의 중간 좌표 계산
+        foot=((ax1 + ax2 + bx1 + bx2) / 4, (ay2 + by2) / 2),
+    )
+
+
+# 접촉이나 판정과 구분한 선수 쌍의 화면 근접 기록 생성
+def pairRecord(
+    frame: RecordedFrame,
+    pair: tuple[str, str],
+    measure: Proximity,
+    start: int,
+    count: int,
+    *,
+    kind: str = "interaction",
+    method: str = "tracked-player-image-proximity-v1",
+    reasons: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    # 동일성 정보를 다음 항목으로 구성
+    identity = [
+        frame.sample.stream_index,
+        frame.sample.origin_pts,
+        str(frame.sample.origin_time_base),
+        frame.continuity_id,
+        pair,
+        start,
+    ]
+    # 필드별로 묶은 기록 반환
+    return {
+        # 식별자 필드 기록
+        "id": identifier(kind, identity),
+        # 종류 필드 기록
+        "kind": "IMAGE_PROXIMITY",
+        # 연속 구간 식별자 필드 기록
+        "continuityId": frame.continuity_id,
+        # 행위자 추적 식별자 목록 필드 기록
+        "actorTrackIds": list(pair),
+        # 시작 밀리초 필드 기록
+        "startMs": start,
+        # 종료 밀리초 필드 기록
+        "endMs": frame.sample.timestamp_ms,
+        # 지지 관측 프레임 수량 필드 기록
+        "supportFrameCount": count,
+        # 발 점 필드 기록
+        "footPoint": list(measure.foot),
+        # 사람 높이 화소 단위 필드 기록
+        "personHeightPx": measure.scale,
+        # 상자 관측 공백 화소 단위 필드 기록
+        "boxGapPx": measure.gap,
+        # 발 깊이 차이 화소 단위 필드 기록
+        "footDepthDifferencePx": measure.depth,
+        # 접촉 필드 기록
+        "contact": ContactObservation().state,
+        # 관측 결과를 규정 판단에 사용할 승인된 사실로 승격하지 않도록 상태 기록
+        "admission": "NOT_ADMITTED",
+        # 방법 필드 기록
+        "method": method,
+        # 마지막 프레임 필드 기록
+        "lastFrame": frame.sample.record(),
+        # 사유 목록 필드 기록
+        "reasons": [
+            "BOX_PROXIMITY_NOT_CONTACT",
+            "TRACK_FRAGMENT_NOT_VERIFIED_IDENTITY",
+            *reasons,
+        ],
+    }
+
+
+# 겹친 식별자를 거부하고 검출별 역할 가설 색인 생성
+def roleIndex(
+    frame: RecordedFrame, roles: tuple[RoleHypothesis, ...]
+) -> dict[int, RoleHypothesis]:
+    # 역할 기준 식별자에 역할 목록의 항목별 변환 결과 저장
+    role_by_id = {item.detection_id: item for item in roles}
+    # 역할 식별자 중복을 감지해 잘못된 입력의 후속 사용 차단
+    if len(role_by_id) != len(roles):
+        # 역할 식별자 중복 오류 알림
+        raise ValueError("ROLE_ID_DUPLICATE")
+    # 역할 식별자 목록에 역할 목록에서 조건에 맞는 항목을 모은 값 저장
+    role_ids = [item.role_detection_id for item in roles if item.status == "MATCHED"]
+    # 역할 연결 모호한을 감지해 잘못된 입력의 후속 사용 차단
+    if len(role_ids) != len(set(role_ids)):
+        # 역할 연결 모호한 오류 알림
+        raise ValueError("ROLE_ASSOCIATION_AMBIGUOUS")
+    # 식별자 목록에 프레임의 검출 목록의 항목별 변환 결과 저장
+    ids = [item.detection_id for item in frame.detections]
+    # 추적 목록에 프레임의 검출 목록에서 조건에 맞는 항목을 모은 값 저장
+    tracks = [item.track_id for item in frame.detections if item.track_id is not None]
+    # 상호작용 식별자 중복을 감지해 잘못된 입력의 후속 사용 차단
+    if len(ids) != len(set(ids)) or len(tracks) != len(set(tracks)):
+        # 상호작용 식별자 중복 오류 알림
+        raise ValueError("INTERACTION_ID_DUPLICATE")
+    # 역할 기준 식별자 반환
+    return role_by_id
 
 
 # 시간축의 필드와 동작을 묶을 자료형 선언
@@ -170,26 +320,8 @@ class InteractionTracker:
         boundary = timeline.transition(frame)
         # 활성에 조건에 따라 선택한 빈 사전 저장
         active = {} if boundary else self._active
-        # 역할 기준 식별자에 역할 목록의 항목별 변환 결과 저장
-        role_by_id = {item.detection_id: item for item in roles}
-        # 역할 식별자 중복을 감지해 잘못된 입력의 후속 사용 차단
-        if len(role_by_id) != len(roles):
-            # 역할 식별자 중복 오류 알림
-            raise ValueError("ROLE_ID_DUPLICATE")
-        # 역할 식별자 목록에 역할 목록에서 조건에 맞는 항목을 모은 값 저장
-        role_ids = [item.role_detection_id for item in roles if item.status == "MATCHED"]
-        # 역할 연결 모호한을 감지해 잘못된 입력의 후속 사용 차단
-        if len(role_ids) != len(set(role_ids)):
-            # 역할 연결 모호한 오류 알림
-            raise ValueError("ROLE_ASSOCIATION_AMBIGUOUS")
-        # 식별자 목록에 프레임의 검출 목록의 항목별 변환 결과 저장
-        ids = [item.detection_id for item in frame.detections]
-        # 추적 목록에 프레임의 검출 목록에서 조건에 맞는 항목을 모은 값 저장
-        tracks = [item.track_id for item in frame.detections if item.track_id is not None]
-        # 상호작용 식별자 중복을 감지해 잘못된 입력의 후속 사용 차단
-        if len(ids) != len(set(ids)) or len(tracks) != len(set(tracks)):
-            # 상호작용 식별자 중복 오류 알림
-            raise ValueError("INTERACTION_ID_DUPLICATE")
+        # 겹친 식별자를 거부한 뒤 검출별 역할 가설 색인 생성
+        role_by_id = roleIndex(frame, roles)
         # 선수 목록을 모를 빈 자료 생성
         players = []
         # 프레임의 검출 목록에서 항목을 하나씩 읽음
@@ -207,33 +339,17 @@ class InteractionTracker:
                 # 선수 목록에 항목 추가
                 players.append(item)
         # 상호작용 사람 한도를 감지해 잘못된 입력의 후속 사용 차단
-        if len(players) > 64:
+        if len(players) > MAX_PEOPLE:
             # 상호작용 사람 한도 오류 알림
             raise ValueError("INTERACTION_PERSON_LIMIT")
         # 현재를 모를 빈 자료 생성
         current = {}
         # 서로 다른 항목의 조합 처리 결과에서 첫 번째·두 번째를 하나씩 읽음
         for first, second in combinations(players, 2):
-            # 여러 값을 순서대로 모은 자료에 첫 번째의 원본 화면의 시작점과 끝점 상자 좌표 저장
-            ax1, ay1, ax2, ay2 = first.box
-            # 여러 값을 순서대로 모은 자료에 두 번째의 원본 화면의 시작점과 끝점 상자 좌표 저장
-            bx1, by1, bx2, by2 = second.box
-            # 두 사람의 화면상 상자 높이를 평균해 근접 거리 비교 기준 생성
-            scale = ((ay2 - ay1) + (by2 - by1)) / 2
-            # 배율 및 64의 미만 조건 확인
-            if scale < 64:
-                # 현재 항목의 남은 처리를 생략하고 다음 항목 확인
-                continue
-            # 두 상자가 가로로 겹치면 영으로 두고 떨어진 가로 간격만 계산
-            horizontal_gap = max(ax1 - bx2, bx1 - ax2, 0)
-            # 두 상자가 세로로 겹치면 영으로 두고 떨어진 세로 간격만 계산
-            vertical_gap = max(ay1 - by2, by1 - ay2, 0)
-            # 관측 공백에 직각 성분으로 구한 거리 저장
-            gap = hypot(horizontal_gap, vertical_gap)
-            # 지면의 실제 깊이가 아닌 두 상자 아래쪽 세로 좌표 차이 계산
-            foot_depth = abs(ay2 - by2)
+            # 두 사람의 상자 크기와 간격과 아래쪽 차이 측정
+            measure = proximity(first, second)
             # 화면상 거리와 상자 아래쪽 차이가 신체 크기 대비 큰 후보 제외
-            if gap > .12 * scale or foot_depth > .4 * scale:
+            if not measure.near or not measure.level:
                 # 현재 항목의 남은 처리를 생략하고 다음 항목 확인
                 continue
             # 짝에 기준 순으로 정렬한 목록의 순서를 고정한 튜플 변환 결과 저장
@@ -244,52 +360,12 @@ class InteractionTracker:
             ms = frame.sample.timestamp_ms
             # 시작에 조건에 따라 선택한 이전의 시작 밀리초 저장
             start = previous["startMs"] if previous is not None else ms
-            # 동일성 정보를 다음 항목으로 구성
-            identity = [
-                frame.sample.stream_index,
-                frame.sample.origin_pts,
-                str(frame.sample.origin_time_base),
-                frame.continuity_id,
-                pair,
-                start,
-            ]
-            # 현재의 선택 항목을 다음 항목으로 구성
-            current[pair] = {
-                # 식별자 필드 기록
-                "id": identifier("interaction", identity),
-                # 종류 필드 기록
-                "kind": "IMAGE_PROXIMITY",
-                # 연속 구간 식별자 필드 기록
-                "continuityId": frame.continuity_id,
-                # 행위자 추적 식별자 목록 필드 기록
-                "actorTrackIds": list(pair),
-                # 시작 밀리초 필드 기록
-                "startMs": start,
-                # 종료 밀리초 필드 기록
-                "endMs": ms,
-                # 지지 관측 프레임 수량 필드 기록
-                "supportFrameCount": previous["supportFrameCount"] + 1 if previous else 1,
-                # 발 점 필드 기록
-                "footPoint": [(ax1 + ax2 + bx1 + bx2) / 4, (ay2 + by2) / 2],
-                # 사람 높이 화소 단위 필드 기록
-                "personHeightPx": scale,
-                # 상자 관측 공백 화소 단위 필드 기록
-                "boxGapPx": gap,
-                # 발 깊이 차이 화소 단위 필드 기록
-                "footDepthDifferencePx": foot_depth,
-                # 접촉 필드 기록
-                "contact": ContactObservation().state,
-                # 관측 결과를 규정 판단에 사용할 승인된 사실로 승격하지 않도록 상태 기록
-                "admission": "NOT_ADMITTED",
-                # 방법 필드 기록
-                "method": "tracked-player-image-proximity-v1",
-                # 마지막 프레임 필드 기록
-                "lastFrame": frame.sample.record(),
-                # 사유 목록 필드 기록
-                "reasons": ["BOX_PROXIMITY_NOT_CONTACT", "TRACK_FRAGMENT_NOT_VERIFIED_IDENTITY"],
-            }
+            # 지지 관측 프레임 수에 이전 기록의 누적 수 반영
+            count = previous["supportFrameCount"] + 1 if previous else 1
+            # 현재의 선택 항목에 쌍 기록 저장
+            current[pair] = pairRecord(frame, pair, measure, start, count)
         # 상호작용 짝 한도를 감지해 잘못된 입력의 후속 사용 차단
-        if len(current) > 128:
+        if len(current) > MAX_PAIRS:
             # 상호작용 짝 한도 오류 알림
             raise ValueError("INTERACTION_PAIR_LIMIT")
         # 활성에 현재 저장

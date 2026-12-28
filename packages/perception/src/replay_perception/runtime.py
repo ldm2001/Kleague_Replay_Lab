@@ -1,5 +1,7 @@
 # 아직 선언하지 않은 자료형도 표기에 사용할 수 있도록 해석 시점 연기
 from __future__ import annotations
+# 심볼릭 링크를 포함한 경로 점유 확인 도구 읽음
+import os
 # 재현을 위한 실행 플랫폼 조회 도구 읽음
 import platform
 # 실패 사유 식별자 형식을 검사할 도구 읽음
@@ -66,3 +68,15 @@ def failureReason(error: Exception) -> str:
     text = str(error)
     # 조건에 따라 선택한 문자열 반환
     return text if re.fullmatch(r"[A-Z][A-Z0-9_]{0,100}", text) else type(error).__name__
+
+# 끊어진 심볼릭 링크까지 포함해 출력 경로의 기존 점유 확인
+def pathPresence(path: Path) -> bool:
+    # 끊어진 링크까지 포함한 경로 점유 여부 반환
+    return os.path.lexists(path)
+
+# 출력 경로의 버전 관리 작업 폴더 내부 여부 확인
+def gitWorktree(path: Path) -> bool:
+    # 상위 경로에 심볼릭 링크를 해석한 경로 저장
+    parent = path.parent.resolve(strict=False)
+    # 상위 경로 목록 중 버전 관리 폴더 포함 여부 반환
+    return any(pathPresence(ancestor / ".git") for ancestor in (parent, *parent.parents))

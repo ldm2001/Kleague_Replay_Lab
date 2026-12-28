@@ -19,8 +19,17 @@ import type {
 } from "@replay/application";
 // 데이터베이스 연결과 저장 구조 가져옴
 import type { DatabaseClient } from "@replay/database";
-// 자동 평가 묶음과 인식 실행의 공유 자료 계약 가져옴
-import type { AutomaticReviewBatch, PerceptionRun } from "@replay/shared-types";
+// 자동 평가 묶음과 인식 실행과 점수판 관측의 공유 자료 계약 가져옴
+import type { AutomaticReviewBatch, PerceptionRun, Scoreboard } from "@replay/shared-types";
+// 장면 지표와 접촉 지표가 함께 쓰는 측정 조건 가져옴
+import {
+    CONTACT_METRIC,
+    directScope,
+    fallFrames,
+    HOLD_METRIC,
+    measuredRows,
+    whistleRows
+} from "./metric";
 // 조회 시점과 보존 규칙이 정한 행 가시성 조건 가져옴
 import {
     activeSession,
@@ -49,6 +58,8 @@ type MediaRow = Readonly<{
     analysis_status: string | null;
     // 영상 처리 절차를 구별하는 버전
     pipeline_version: string | null;
+    // 방송 점수판의 구간과 점수 변화 관측
+    scoreboard: Scoreboard | null;
     // 현재 영상 처리 단계
     stage: string;
     // 작업 진행률의 백분율
@@ -113,6 +124,8 @@ type CandidateRow = Readonly<{
     whistle_count?: number | null;
     // 후보 구간과 겹치는 비공개 측정 요약
     scene_metric?: CandidateSnapshot["sceneMetric"] | null;
+    // 이어 붙인 쌍까지 더해 다시 센 비공개 접촉 지표
+    contact_metric?: CandidateSnapshot["contactMetric"] | null;
     // 평가에 사용한 사실 판본 식별자
     fact_revision_id: string | null;
     // 사실 기록의 출처
@@ -230,6 +243,8 @@ const candidateSnapshot = (row: CandidateRow): CandidateSnapshot => ({
     ...(row.scene_metric && typeof row.scene_metric.obsCount === "number" && row.scene_metric.obsCount > 0
         ? { sceneMetric: row.scene_metric }
         : {}),
+    // 이어 붙인 쌍까지 더해 다시 센 비공개 접촉 지표
+    ...(row.contact_metric ? { contactMetric: row.contact_metric } : {}),
     // 판정 사실과 구분하여 보존하는 원시 관측
     observation: row.observation,
     // 동일 물체의 연속 이동 관측
@@ -350,6 +365,8 @@ export class StatusStore implements StatusPort, ResultPort, EvidencePort, Latest
                else analysis.status
              end as analysis_status,
              analysis.pipeline_version,
+             -- 점수판 열을 추가하기 전 저장소에서도 조회가 이어지도록 행 전체에서 선택
+             to_jsonb(analysis) -> 'scoreboard' as scoreboard,
              coalesce(job.stage::text, 'QUEUED') as stage,
              coalesce(job.progress_percent, 0) as progress_percent,
              analysis.failure_code,
@@ -401,16 +418,19 @@ export class StatusStore implements StatusPort, ResultPort, EvidencePort, Latest
         if (!row.analysis_id || !row.analysis_status) return { ...media, analysis: null };
         // 아직 1단계 결과가 기록되지 않은 진행 상태에서는 빈 후보·증거·자동평가 질의 생략
         const inProgressWithoutResults =
-            row.pipeline_version == null &&
-            (row.analysis_status === "QUEUED" ||
-                row.analysis_status === "SEGMENTING" ||
-                row.analysis_status === "DETECTING" ||
-                row.analysis_status === "EXTRACTING_FACTS" ||
-                row.analysis_status === "BUILDING_EVIDENCE" ||
-                row.analysis_status === "EVALUATING");
+            row.analysis_status === "QUEUED" ||
+            row.analysis_status === "SEGMENTING" ||
+            row.analysis_status === "DETECTING" ||
+            row.analysis_status === "EXTRACTING_FACTS" ||
+            row.analysis_status === "BUILDING_EVIDENCE" ||
+            row.analysis_status === "APPLYING_RULES";
 
         // 후보와 최신 판정 조회
         const candidates = inProgressWithoutResults ? [] : await read(sql`
+      with whistle as materialized (${whistleRows(row.analysis_id, command.now)}
+      ),
+      measured as materialized (${measuredRows(row.analysis_id, command.now)}
+      )
       select candidate.id, candidate.review_scenario::text as category, candidate.candidate_index, candidate.start_ms, candidate.end_ms, candidate.anchor_ms,
              candidate.detection_confidence as signal_score, candidate.camera_sufficiency::text as camera_sufficiency,
              candidate.reasons, fact.id as fact_revision_id, fact.source::text as fact_source,
@@ -600,6 +620,10 @@ export class StatusStore implements StatusPort, ResultPort, EvidencePort, Latest
                   (obs.observation->'measurements'->'aTorsoTiltAngle'->>'value')::double precision,
                   (obs.observation->'measurements'->'bTorsoTiltAngle'->>'value')::double precision
                 )) filter (where obs.observation->'actionType'->>'state' = 'HYPOTHESIS'),
+                'hypMinBallDist', min(least(
+                  (obs.observation->'measurements'->'aFootToBallDistance'->>'value')::double precision,
+                  (obs.observation->'measurements'->'bFootToBallDistance'->>'value')::double precision
+                )) filter (where obs.observation->'actionType'->>'state' = 'HYPOTHESIS'),
                 'hypPushExtFrames', count(*) filter (
                   where obs.observation->'actionType'->>'state' = 'HYPOTHESIS'
                     and obs.observation->'measurements'->'aBoxHeight'->>'state' = 'MEASURED'
@@ -634,14 +658,7 @@ export class StatusStore implements StatusPort, ResultPort, EvidencePort, Latest
                 'hypDirCount', count(distinct obs.observation->'direction'->>'value') filter (
                   where obs.observation->'actionType'->>'state' = 'HYPOTHESIS'
                 )::int,
-                'minPitchDistM', min(
-                  case
-                    when obs.observation->'measurements'->'pitchFootDistanceM'->>'state' = 'MEASURED'
-                     and obs.observation->'measurements'->'pitchReprojErrorPx'->>'state' = 'MEASURED'
-                     and (obs.observation->'measurements'->'pitchReprojErrorPx'->>'value')::double precision <= 10.0
-                    then (obs.observation->'measurements'->'pitchFootDistanceM'->>'value')::double precision
-                  end
-                ),
+                'minPitchDistM', min(obs.distance),
                 'minBoxMarginM', coalesce(
                   percentile_cont(0.5) within group (order by
                     case
@@ -663,243 +680,43 @@ export class StatusStore implements StatusPort, ResultPort, EvidencePort, Latest
                     end
                   )
                 ),
-                'closeContactFrames', count(*) filter (
-                  where (
-                    (
-                      obs.observation->'measurements'->'pitchFootDistanceM'->>'state' = 'MEASURED'
-                      and obs.observation->'measurements'->'pitchReprojErrorPx'->>'state' = 'MEASURED'
-                      and (obs.observation->'measurements'->'pitchReprojErrorPx'->>'value')::double precision <= 10.0
-                      and (obs.observation->'measurements'->'pitchFootDistanceM'->>'value')::double precision <= 1.2
-                    )
-                    or (
-                      coalesce(obs.observation->'measurements'->'pitchFootDistanceM'->>'state', '') <> 'MEASURED'
-                      and (obs.observation->'measurements'->'boxGap'->>'value')::double precision <= 2.0
-                    )
-                  )
-                  and (
-                    obs.observation->'actionType'->>'state' = 'HYPOTHESIS'
-                    or greatest(
-                      coalesce((obs.observation->'measurements'->'aTorsoTiltAngle'->>'value')::double precision, 0),
-                      coalesce((obs.observation->'measurements'->'bTorsoTiltAngle'->>'value')::double precision, 0)
-                    ) >= 32.0
-                    or (
-                      (obs.observation->'measurements'->'boxGap'->>'value')::double precision <= 2.0
-                      and greatest(
-                        coalesce((obs.observation->'measurements'->'aTorsoTiltAngle'->>'value')::double precision, 0),
-                        coalesce((obs.observation->'measurements'->'bTorsoTiltAngle'->>'value')::double precision, 0)
-                      ) >= 20.0
-                      and obs.observation->'measurements'->'aBoxHeight'->>'state' = 'MEASURED'
-                      and obs.observation->'measurements'->'bBoxHeight'->>'state' = 'MEASURED'
-                      and least(
-                        coalesce((obs.observation->'measurements'->'aLeftWristToBTorso'->>'value')::double precision, 999999),
-                        coalesce((obs.observation->'measurements'->'aRightWristToBTorso'->>'value')::double precision, 999999),
-                        coalesce((obs.observation->'measurements'->'bLeftWristToATorso'->>'value')::double precision, 999999),
-                        coalesce((obs.observation->'measurements'->'bRightWristToATorso'->>'value')::double precision, 999999)
-                      ) / nullif(((obs.observation->'measurements'->'aBoxHeight'->>'value')::double precision
-                          + (obs.observation->'measurements'->'bBoxHeight'->>'value')::double precision) / 2.0, 0) <= 0.16
-                    )
-                  )
-                )::int,
-                'contactMinPitchDistM', min(
-                  case
-                    when obs.observation->'measurements'->'pitchFootDistanceM'->>'state' = 'MEASURED'
-                     and obs.observation->'measurements'->'pitchReprojErrorPx'->>'state' = 'MEASURED'
-                     and (obs.observation->'measurements'->'pitchReprojErrorPx'->>'value')::double precision <= 10.0
-                     and (obs.observation->'measurements'->'pitchFootDistanceM'->>'value')::double precision <= 1.2
-                     and (
-                       obs.observation->'actionType'->>'state' = 'HYPOTHESIS'
-                       or greatest(
-                         coalesce((obs.observation->'measurements'->'aTorsoTiltAngle'->>'value')::double precision, 0),
-                         coalesce((obs.observation->'measurements'->'bTorsoTiltAngle'->>'value')::double precision, 0)
-                       ) >= 32.0
-                       or (
-                         (obs.observation->'measurements'->'boxGap'->>'value')::double precision <= 2.0
-                         and greatest(
-                           coalesce((obs.observation->'measurements'->'aTorsoTiltAngle'->>'value')::double precision, 0),
-                           coalesce((obs.observation->'measurements'->'bTorsoTiltAngle'->>'value')::double precision, 0)
-                         ) >= 20.0
-                         and obs.observation->'measurements'->'aBoxHeight'->>'state' = 'MEASURED'
-                         and obs.observation->'measurements'->'bBoxHeight'->>'state' = 'MEASURED'
-                         and least(
-                           coalesce((obs.observation->'measurements'->'aLeftWristToBTorso'->>'value')::double precision, 999999),
-                           coalesce((obs.observation->'measurements'->'aRightWristToBTorso'->>'value')::double precision, 999999),
-                           coalesce((obs.observation->'measurements'->'bLeftWristToATorso'->>'value')::double precision, 999999),
-                           coalesce((obs.observation->'measurements'->'bRightWristToATorso'->>'value')::double precision, 999999)
-                         ) / nullif(((obs.observation->'measurements'->'aBoxHeight'->>'value')::double precision
-                             + (obs.observation->'measurements'->'bBoxHeight'->>'value')::double precision) / 2.0, 0) <= 0.16
-                       )
-                     )
-                    then (obs.observation->'measurements'->'pitchFootDistanceM'->>'value')::double precision
-                  end
-                ),
-                'contactMaxTilt', max(
-                  case
-                    when (
-                      (
-                        obs.observation->'measurements'->'pitchFootDistanceM'->>'state' = 'MEASURED'
-                        and obs.observation->'measurements'->'pitchReprojErrorPx'->>'state' = 'MEASURED'
-                        and (obs.observation->'measurements'->'pitchReprojErrorPx'->>'value')::double precision <= 10.0
-                        and (obs.observation->'measurements'->'pitchFootDistanceM'->>'value')::double precision <= 1.2
-                      )
-                      or (
-                        coalesce(obs.observation->'measurements'->'pitchFootDistanceM'->>'state', '') <> 'MEASURED'
-                        and (obs.observation->'measurements'->'boxGap'->>'value')::double precision <= 2.0
-                      )
-                    )
-                    then greatest(
-                      coalesce((obs.observation->'measurements'->'aTorsoTiltAngle'->>'value')::double precision, 0),
-                      coalesce((obs.observation->'measurements'->'bTorsoTiltAngle'->>'value')::double precision, 0)
-                    )
-                  end
-                ),
+                'closeContactFrames', count(*) filter (where obs.near and obs.impact)::int,
+                'contactMinPitchDistM', min(obs.distance) filter (where obs.distance <= 1.2 and obs.impact),
+                'contactMaxTilt', max(obs.tilt) filter (where obs.near),
                 'contactMinMs', min(
                   coalesce(
                     (obs.observation->'frame'->>'timestampMs')::int,
                     (obs.observation->>'startMs')::int
                   )
-                ) filter (
-                  where (
-                    (
-                      obs.observation->'measurements'->'pitchFootDistanceM'->>'state' = 'MEASURED'
-                      and obs.observation->'measurements'->'pitchReprojErrorPx'->>'state' = 'MEASURED'
-                      and (obs.observation->'measurements'->'pitchReprojErrorPx'->>'value')::double precision <= 10.0
-                      and (obs.observation->'measurements'->'pitchFootDistanceM'->>'value')::double precision <= 1.2
-                    )
-                    or (
-                      coalesce(obs.observation->'measurements'->'pitchFootDistanceM'->>'state', '') <> 'MEASURED'
-                      and (obs.observation->'measurements'->'boxGap'->>'value')::double precision <= 2.0
-                    )
-                  )
-                  and (
-                    obs.observation->'actionType'->>'state' = 'HYPOTHESIS'
-                    or greatest(
-                      coalesce((obs.observation->'measurements'->'aTorsoTiltAngle'->>'value')::double precision, 0),
-                      coalesce((obs.observation->'measurements'->'bTorsoTiltAngle'->>'value')::double precision, 0)
-                    ) >= 32.0
-                    or (
-                      (obs.observation->'measurements'->'boxGap'->>'value')::double precision <= 2.0
-                      and greatest(
-                        coalesce((obs.observation->'measurements'->'aTorsoTiltAngle'->>'value')::double precision, 0),
-                        coalesce((obs.observation->'measurements'->'bTorsoTiltAngle'->>'value')::double precision, 0)
-                      ) >= 20.0
-                      and obs.observation->'measurements'->'aBoxHeight'->>'state' = 'MEASURED'
-                      and obs.observation->'measurements'->'bBoxHeight'->>'state' = 'MEASURED'
-                      and least(
-                        coalesce((obs.observation->'measurements'->'aLeftWristToBTorso'->>'value')::double precision, 999999),
-                        coalesce((obs.observation->'measurements'->'aRightWristToBTorso'->>'value')::double precision, 999999),
-                        coalesce((obs.observation->'measurements'->'bLeftWristToATorso'->>'value')::double precision, 999999),
-                        coalesce((obs.observation->'measurements'->'bRightWristToATorso'->>'value')::double precision, 999999)
-                      ) / nullif(((obs.observation->'measurements'->'aBoxHeight'->>'value')::double precision
-                          + (obs.observation->'measurements'->'bBoxHeight'->>'value')::double precision) / 2.0, 0) <= 0.16
-                    )
-                  )
-                ),
+                ) filter (where obs.near and obs.impact),
                 'contactMaxMs', max(
                   coalesce(
                     (obs.observation->'frame'->>'timestampMs')::int,
                     (obs.observation->>'endMs')::int
                   )
-                ) filter (
-                  where (
-                    (
-                      obs.observation->'measurements'->'pitchFootDistanceM'->>'state' = 'MEASURED'
-                      and obs.observation->'measurements'->'pitchReprojErrorPx'->>'state' = 'MEASURED'
-                      and (obs.observation->'measurements'->'pitchReprojErrorPx'->>'value')::double precision <= 10.0
-                      and (obs.observation->'measurements'->'pitchFootDistanceM'->>'value')::double precision <= 1.2
-                    )
-                    or (
-                      coalesce(obs.observation->'measurements'->'pitchFootDistanceM'->>'state', '') <> 'MEASURED'
-                      and (obs.observation->'measurements'->'boxGap'->>'value')::double precision <= 2.0
-                    )
-                  )
-                  and (
-                    obs.observation->'actionType'->>'state' = 'HYPOTHESIS'
-                    or greatest(
-                      coalesce((obs.observation->'measurements'->'aTorsoTiltAngle'->>'value')::double precision, 0),
-                      coalesce((obs.observation->'measurements'->'bTorsoTiltAngle'->>'value')::double precision, 0)
-                    ) >= 32.0
-                    or (
-                      (obs.observation->'measurements'->'boxGap'->>'value')::double precision <= 2.0
-                      and greatest(
-                        coalesce((obs.observation->'measurements'->'aTorsoTiltAngle'->>'value')::double precision, 0),
-                        coalesce((obs.observation->'measurements'->'bTorsoTiltAngle'->>'value')::double precision, 0)
-                      ) >= 20.0
-                      and obs.observation->'measurements'->'aBoxHeight'->>'state' = 'MEASURED'
-                      and obs.observation->'measurements'->'bBoxHeight'->>'state' = 'MEASURED'
-                      and least(
-                        coalesce((obs.observation->'measurements'->'aLeftWristToBTorso'->>'value')::double precision, 999999),
-                        coalesce((obs.observation->'measurements'->'aRightWristToBTorso'->>'value')::double precision, 999999),
-                        coalesce((obs.observation->'measurements'->'bLeftWristToATorso'->>'value')::double precision, 999999),
-                        coalesce((obs.observation->'measurements'->'bRightWristToATorso'->>'value')::double precision, 999999)
-                      ) / nullif(((obs.observation->'measurements'->'aBoxHeight'->>'value')::double precision
-                          + (obs.observation->'measurements'->'bBoxHeight'->>'value')::double precision) / 2.0, 0) <= 0.16
-                    )
-                  )
-                ),
+                ) filter (where obs.near and obs.impact),
                 'contactBoxMarginM', percentile_cont(0.5) within group (order by
                   case
                     when obs.observation->'measurements'->'penaltyBoxMarginM'->>'state' = 'MEASURED'
-                     and obs.observation->'measurements'->'pitchFootDistanceM'->>'state' = 'MEASURED'
-                     and obs.observation->'measurements'->'pitchReprojErrorPx'->>'state' = 'MEASURED'
-                     and (obs.observation->'measurements'->'pitchReprojErrorPx'->>'value')::double precision <= 10.0
-                     and (obs.observation->'measurements'->'pitchFootDistanceM'->>'value')::double precision <= 1.2
-                     and (
-                       obs.observation->'actionType'->>'state' = 'HYPOTHESIS'
-                       or greatest(
-                         coalesce((obs.observation->'measurements'->'aTorsoTiltAngle'->>'value')::double precision, 0),
-                         coalesce((obs.observation->'measurements'->'bTorsoTiltAngle'->>'value')::double precision, 0)
-                       ) >= 32.0
-                       or (
-                         (obs.observation->'measurements'->'boxGap'->>'value')::double precision <= 2.0
-                         and greatest(
-                           coalesce((obs.observation->'measurements'->'aTorsoTiltAngle'->>'value')::double precision, 0),
-                           coalesce((obs.observation->'measurements'->'bTorsoTiltAngle'->>'value')::double precision, 0)
-                         ) >= 20.0
-                         and obs.observation->'measurements'->'aBoxHeight'->>'state' = 'MEASURED'
-                         and obs.observation->'measurements'->'bBoxHeight'->>'state' = 'MEASURED'
-                         and least(
-                           coalesce((obs.observation->'measurements'->'aLeftWristToBTorso'->>'value')::double precision, 999999),
-                           coalesce((obs.observation->'measurements'->'aRightWristToBTorso'->>'value')::double precision, 999999),
-                           coalesce((obs.observation->'measurements'->'bLeftWristToATorso'->>'value')::double precision, 999999),
-                           coalesce((obs.observation->'measurements'->'bRightWristToATorso'->>'value')::double precision, 999999)
-                         ) / nullif(((obs.observation->'measurements'->'aBoxHeight'->>'value')::double precision
-                             + (obs.observation->'measurements'->'bBoxHeight'->>'value')::double precision) / 2.0, 0) <= 0.16
-                       )
-                     )
+                     and obs.distance <= 1.2
+                     and obs.impact
                     then (obs.observation->'measurements'->'penaltyBoxMarginM'->>'value')::double precision
                   end
                 ),
-                'contactFallFrames', count(*) filter (
-                  where obs.observation->'measurements'->'pitchFootDistanceM'->>'state' = 'MEASURED'
-                    and obs.observation->'measurements'->'pitchReprojErrorPx'->>'state' = 'MEASURED'
-                    and (obs.observation->'measurements'->'pitchReprojErrorPx'->>'value')::double precision <= 10.0
-                    and (obs.observation->'measurements'->'pitchFootDistanceM'->>'value')::double precision <= 1.2
-                    and exists (
-                      select 1
-                      from analysis_incident_observations as fall
-                      where fall.analysis_id = obs.analysis_id
-                        and fall.expires_at > ${command.now}
-                        and (fall.observation->>'endMs')::int >= cue_scope.obs_start_ms
-                        and (fall.observation->>'startMs')::int <= cue_scope.obs_end_ms
-                        and (fall.observation->>'endMs')::int >= (obs.observation->>'endMs')::int
-                        and (fall.observation->>'endMs')::int <= (obs.observation->>'endMs')::int + 1000
-                        and fall.observation->'measurements'->'pitchFootDistanceM'->>'state' = 'MEASURED'
-                        and fall.observation->'measurements'->'pitchReprojErrorPx'->>'state' = 'MEASURED'
-                        and (fall.observation->'measurements'->'pitchReprojErrorPx'->>'value')::double precision <= 10.0
-                        and (fall.observation->'measurements'->'pitchFootDistanceM'->>'value')::double precision <= 2.5
-                        and greatest(
-                          coalesce((fall.observation->'measurements'->'aTorsoTiltAngle'->>'value')::double precision, 0),
-                          coalesce((fall.observation->'measurements'->'bTorsoTiltAngle'->>'value')::double precision, 0)
-                        ) >= 20.0
-                    )
-                )
+                'contactFallFrames', ${fallFrames(directScope)},
+                ${HOLD_METRIC}
               )
-              from analysis_incident_observations as obs
-              where obs.analysis_id = candidate.analysis_id
-                and (obs.observation->>'endMs')::int >= cue_scope.obs_start_ms
-                and (obs.observation->>'startMs')::int <= cue_scope.obs_end_ms
-                and obs.expires_at > ${command.now}
-              having count(*) > 0) as scene_metric
+              from (
+                select source.observation || '{}'::jsonb as observation, measured.end_ms,
+                       measured.near, measured.impact, measured.distance, measured.tilt,
+                       measured.hold, measured.impeded
+                from measured
+                join analysis_incident_observations as source on source.id = measured.id
+                where ${directScope(sql.raw("measured"))}
+                offset 0
+              ) as obs
+              having count(*) > 0) as scene_metric,
+             ${CONTACT_METRIC} as contact_metric
       from incident_candidates as candidate
       left join fact_revisions as fact on fact.id = candidate.current_fact_revision_id
       left join lateral (
@@ -1026,6 +843,8 @@ export class StatusStore implements StatusPort, ResultPort, EvidencePort, Latest
                 status: row.analysis_status,
                 // 영상 처리 절차를 구별하는 버전
                 pipelineVersion: row.pipeline_version,
+                // 방송 점수판의 구간과 점수 변화 관측
+                scoreboard: row.scoreboard,
                 // 현재 영상 처리 단계
                 stage: row.stage,
                 // 작업 진행률의 백분율

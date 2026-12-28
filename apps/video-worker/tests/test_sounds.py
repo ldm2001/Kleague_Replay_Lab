@@ -2,9 +2,10 @@ from dataclasses import replace
 import hashlib
 import subprocess
 import pytest
+from replay_video.domain.audio import association
 from replay_video.domain.models import Candidate, Evidence
 from replay_video.infrastructure.audio import AudioCue, AudioScan, AudioScanStatus, audioCues
-from replay_video.infrastructure.sounds import association, observations
+from replay_video.infrastructure.sounds import observations
 from test_audio import ffmpegTool
 
 # 탐색 모형

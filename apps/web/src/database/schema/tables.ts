@@ -63,6 +63,7 @@ import type {
     PerceptionModelProvenance,
     SceneEvent,
     SceneObservation,
+    Scoreboard,
     TrackingSummary
 } from "@replay/shared-types";
 
@@ -229,7 +230,7 @@ export const uploadIntents = pgTable(
         completedAt: timestamp("completed_at", { withTimezone: true, mode: "string" })
     },
     (table) => [
-        uniqueIndex("upload_intents_session_status_expiry_idx").on(
+        index("upload_intents_session_status_expiry_idx").on(
             table.anonymousSessionId,
             table.status,
             table.expiresAt
@@ -276,6 +277,8 @@ export const analyses = pgTable(
             .$type<string[]>()
             .notNull()
             .default(sql`'[]'::jsonb`),
+        // 방송 점수판의 구간과 점수 변화 관측
+        scoreboard: jsonb().$type<Scoreboard>(),
         // 기록이 처음 생성된 시각
         createdAt: stamp(),
         // 해당 처리가 끝난 시각
@@ -819,7 +822,7 @@ export const decisionResults = pgTable(
             table.ruleEngineVersion
         ),
         uniqueIndex("decision_results_id_analysis_unique").on(table.id, table.analysisId),
-        uniqueIndex("decision_results_signature_cache").on(
+        index("decision_results_signature_cache_idx").on(
             table.factSignature,
             table.appliedRuleVersionId,
             table.ruleEngineVersion

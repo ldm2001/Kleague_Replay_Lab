@@ -34,6 +34,7 @@ import {
     perceptionRow,
     fastCompletion,
     privateIndex,
+    scoreboardRow,
     shots,
     type Write
 } from "./records";
@@ -478,6 +479,8 @@ export async function analysis(
             if (target.job_type === "ENRICH_PERCEPTION") {
                 // 2단계 보강 작업은 승인 모델 관측 결과만 접수 허용
                 if (!observation) return { kind: "INVALID_RESULT", reason: "CONTEXT" };
+                // 영상 전체를 읽은 첫 단계만 소유하는 점수판 관측의 덮어쓰기 차단
+                if (payload.scoreboard) return { kind: "INVALID_RESULT", reason: "CONTEXT" };
                 const phase1Rows = await transaction.execute(sql`
                     select id
                     from processing_jobs
@@ -576,6 +579,8 @@ export async function analysis(
             if (command.privateIndex) {
                 await privateIndex(write, command.privateIndex, observation?.perception);
             }
+            // 영상 전체를 읽은 단계가 보낸 점수판 관측을 결과와 함께 보존
+            if (payload.scoreboard) await scoreboardRow(write, payload.scoreboard);
             // 1단계 빠른 큐 결과는 CANDIDATES_READY 공개와 2단계 보강 큐 등록으로 마감
             if (
                 target.job_type === "ANALYZE_VIDEO" &&
