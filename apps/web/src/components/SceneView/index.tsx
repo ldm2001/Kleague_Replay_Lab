@@ -13,6 +13,7 @@ import { RulePanel } from "../RulePanel";
 import { clause } from "../RulePanel/model";
 import { range, time } from "../SceneList/model";
 import {
+    audioAvailable,
     goalState,
     reviewStory,
     sceneShortLabel,
@@ -781,7 +782,11 @@ export function SceneView({
             if (
                 event.target instanceof HTMLInputElement ||
                 event.target instanceof HTMLSelectElement ||
-                event.target instanceof HTMLTextAreaElement
+                event.target instanceof HTMLTextAreaElement ||
+                event.target instanceof HTMLVideoElement ||
+                event.target instanceof HTMLAudioElement ||
+                (event.target instanceof Element &&
+                    event.target.closest("video, audio, .playback-bar") !== null)
             ) {
                 return;
             }
@@ -904,7 +909,9 @@ export function SceneView({
     const reviewPoster = reviewFrame
         ? source(analysis.analysisId, reviewFrame.evidenceId)
         : undefined;
-    const activeReviewStory = reviewScene ? reviewStory(reviewScene) : null;
+    const activeReviewStory = reviewScene
+        ? reviewStory(reviewScene, audioAvailable(analysis.limitations))
+        : null;
     const goalCues = candidate ? assist?.goalCues?.[candidate.id] : undefined;
 
     // 현재 재생기 출처에 맞춘 미디어와 표시 문구 선택

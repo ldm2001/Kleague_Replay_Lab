@@ -97,6 +97,9 @@ describe("holding question-specific conclusions", () => {
             status: "COMPLETED",
             value: { type: "DIRECT_FREE_KICK", beneficiaryTeamId: "team-2" }
         });
+        // 재개 인용 목록에 중복된 규정 식별자가 없음 확인
+        const restartRuleIds = result.conclusions.restart.citations.map((item) => item.ruleId);
+        expect(new Set(restartRuleIds).size).toBe(restartRuleIds.length);
         // 지원하지 않음 내용을 포함한 기대 결과 일치 확인
         expect(result.conclusions.disciplinary).toMatchObject({
             status: "UNSUPPORTED",

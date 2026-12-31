@@ -10,10 +10,14 @@ from importlib.metadata import version
 import os
 # 파일 경로를 운영체제에 맞춰 다룰 도구 읽음
 from pathlib import Path
+# 스레드별 전문가 우회 상태와 풀 생성 잠금 도구 읽음
+from threading import Lock, local
 # 경량 출력 전달 객체 생성 도구 읽음
 from types import SimpleNamespace
 # 입출력 자료형과 호출 규약 읽음
 from typing import Any
+# 스레드 풀 누수 방지용 약한 참조 종료기 도구 읽음
+import weakref
 # 영상과 모델 결과를 배열로 다룰 수치 도구 읽음
 import numpy as np
 # 모델 목록 관련 함수와 자료형 읽음
@@ -30,6 +34,8 @@ _INPUT_SIZE = (192, 256)
 _BATCH_SIZE = 8
 # 고정 학습 자료에 맞는 전문가 분기 번호를 0 값으로 설정
 _EXPERT_INDEX = 0
+# 아핀 변환 스레드 풀의 지연 생성과 종료를 직렬화할 잠금 생성
+_POOL_LOCK = Lock()
 # 학습 입력과 동일하게 유지할 전처리 설정을 다음 항목으로 구성
 _PREPROCESSING = {
     # 크기 필드 기록
@@ -153,10 +159,7 @@ def runtimeBundle():
 
             # 복수 사람 상자는 GIL을 해제하는 SciPy 아핀 변환을 스레드 풀로 병렬 실행
             if len(tasks) > 1:
-                pool = getattr(self, "_warp_pool", None)
-                if pool is None:
-                    pool = ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4))
-                    self._warp_pool = pool
+                pool = self._warpPool()
                 transformed = list(pool.map(crop, tasks))
             else:
                 transformed = [crop(item) for item in tasks]
@@ -169,6 +172,28 @@ def runtimeBundle():
                 std = torch.tensor(image_std, dtype=torch.float32).view(1, 3, 1, 1)
                 tensor.sub_(mean).div_(std)
             return BatchFeature(data={"pixel_values": tensor})
+
+        # 아핀 변환 스레드 풀을 잠금 안에서 지연 생성하고 종료기 등록
+        def _warpPool(self) -> ThreadPoolExecutor:
+            with _POOL_LOCK:
+                pool = getattr(self, "_warp_pool", None)
+                if pool is None:
+                    pool = ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4))
+                    self._warp_pool = pool
+                    self._warp_finalizer = weakref.finalize(self, pool.shutdown, wait=False)
+                return pool
+
+        # 아핀 변환 스레드 풀의 즉시 종료와 상태 정리
+        def close(self) -> None:
+            with _POOL_LOCK:
+                pool = getattr(self, "_warp_pool", None)
+                finalizer = getattr(self, "_warp_finalizer", None)
+                self._warp_pool = None
+                self._warp_finalizer = None
+            if finalizer is not None:
+                finalizer.detach()
+            if pool is not None:
+                pool.shutdown(wait=True)
 
         # 4차원 일괄 가우시안 필터를 사용하는 비트 동일 DARK 후처리
         def keypoints_from_heatmaps(self, heatmaps, center, scale, kernel=11):
@@ -320,8 +345,8 @@ class VitPoseEstimator:
         model.to(device, dtype=torch.float32)
         # 모델의 학습 동작을 끄고 추론용 상태 설정
         model.eval()
-        # 고정 단일 전문가 추론 활성 상태 플래그 초기화
-        self._pin_expert = False
+        # 고정 단일 전문가 추론 활성 상태의 스레드별 격리 저장소 초기화
+        self._pin_state = local()
         # 모든 전문가 분기가 항상 0번으로 고정되므로 미사용 5개 전문가 연산 우회 연결
         if callable(getattr(model, "modules", None)):
             for submodule in model.modules():
@@ -335,7 +360,7 @@ class VitPoseEstimator:
                         _module=submodule,
                         _original=original_forward,
                     ):
-                        if self._pin_expert:
+                        if getattr(self._pin_state, "active", False):
                             return _module[_EXPERT_INDEX](hidden_state)
                         return _original(hidden_state, indices)
 
@@ -492,13 +517,14 @@ class VitPoseEstimator:
             )
             # 처리 종료 시 정리되도록 학습용 기울기 기록을 끈 추론 문맥 사용
             with self._torch.inference_mode():
-                # 고정 0번 전문가 우회 활성화
-                self._pin_expert = True
+                # 현재 스레드에서만 고정 0번 전문가 우회 활성화
+                previous_pin = getattr(self._pin_state, "active", False)
+                self._pin_state.active = True
                 try:
                     # 출력 목록에 모델 처리 결과 저장
                     outputs = self._model(**device_inputs, dataset_index=dataset_index)
                 finally:
-                    self._pin_expert = False
+                    self._pin_state.active = previous_pin
                 # 관절점 열지도에 출력 목록의 속성 또는 기본값 저장
                 heatmaps = getattr(outputs, "heatmaps", None)
                 # 자세 출력의 자료 형식과 허용 조건 확인
@@ -578,3 +604,20 @@ class VitPoseEstimator:
         except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
             # 자세 출력 유효하지 않음 오류 알림
             raise ValueError("POSE_OUTPUT_INVALID") from exc
+
+    # 처리 자원 준비
+    def __enter__(self) -> VitPoseEstimator:
+        # 현재 추정기 객체 반환
+        return self
+
+    # 처리 자원 정리
+    def __exit__(self, *_args: object) -> None:
+        # 종료 시 스레드 풀 정리 실행
+        self.close()
+
+    # 입력 처리기의 병렬 아핀 변환 스레드 풀 종료
+    def close(self) -> None:
+        # 처리기가 종료 메서드를 제공하면 스레드 풀 정리 호출
+        closer = getattr(self._processor, "close", None)
+        if callable(closer):
+            closer()

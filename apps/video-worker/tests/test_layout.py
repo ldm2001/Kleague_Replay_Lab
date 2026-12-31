@@ -20,6 +20,10 @@ DEFERRED = {
     ("src/replay_video/worker.py", "fastCues"),
     # 검증 경로의 2단계 보강 파이프라인 적재 차단
     ("src/replay_video/worker.py", "enrichment"),
+    # 독립 진단 실행기의 공용 인식 패키지 순수 규칙 지연 적재
+    ("src/replay_video/rescan.py", "rules"),
+    # 독립 진단 실행기의 실영상 모델·판독기·추적기 지연 적재
+    ("src/replay_video/rescan.py", "runtimeTools"),
 }
 # 안쪽부터 바깥 순서의 원본 계층
 LAYERS = ("domain", "application", "infrastructure")

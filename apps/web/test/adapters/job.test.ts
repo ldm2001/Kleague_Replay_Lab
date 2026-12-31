@@ -1825,4 +1825,357 @@ describe("JobStore", () => {
             })
         ).resolves.toEqual({ kind: "INVALID_RESULT", reason: "CONTEXT" });
     });
+
+    it("failure guards video rejection and records enrichment failure on CANDIDATES_READY", async () => {
+        // 실패 저장 질의 문자열 기록 목록
+        const queries: string[] = [];
+        const repository = new JobStore({
+            db: {
+                transaction: async (operation: (tx: unknown) => unknown) =>
+                    operation({
+                        execute: async (statement: SQL) => {
+                            queries.push(new PgDialect().sqlToQuery(statement).sql);
+                            return [{ status: "PROCESSING", held: true, written: true }];
+                        }
+                    })
+            }
+        } as never);
+
+        await expect(
+            repository.result({
+                ...result,
+                payload: { kind: "FAILED", failureCode: "ENRICH_CRASH", retryable: false }
+            })
+        ).resolves.toEqual({ kind: "ACCEPTED" });
+
+        const sqlText = queries[0]!;
+        // 검증 작업의 검증 중 상태 영상만 REJECTED 전이 허용 확인
+        expect(sqlText).toContain("failed.job_type = 'VALIDATE_VIDEO'");
+        expect(sqlText).toContain("video.status = 'VALIDATING'");
+        // 2단계 보강 최종 실패 시 CANDIDATES_READY 유지와 실패 코드 기록 확인
+        expect(sqlText).toContain("failed.job_type = 'ENRICH_PERCEPTION'");
+        expect(sqlText).toContain("item.status = 'CANDIDATES_READY'");
+    });
+
+    it("candidateMerge clamps anchor_ms and preserves refined scene fields", async () => {
+        // 2단계 보강 저장 질의 기록 목록
+        const queries: ReturnType<PgDialect["sqlToQuery"]>[] = [];
+        const phase1JobId = "99999999-9999-4999-8999-999999999999";
+        const payload = avPerceptionPayload();
+        const clipKey = `evidence/${PERCEPTION_ANALYSIS_ID}/${phase1JobId}/1/${payload.evidence![1]!.contentSha256}/candidate-0001.mp4`;
+        const frameKey = `evidence/${PERCEPTION_ANALYSIS_ID}/${phase1JobId}/1/${payload.evidence![0]!.contentSha256}/candidate-0001.jpg`;
+        const updatedPayload = {
+            ...payload,
+            evidence: [
+                { ...payload.evidence![0]!, objectKey: frameKey },
+                { ...payload.evidence![1]!, objectKey: clipKey }
+            ]
+        };
+        const repository = new JobStore(
+            {
+                db: {
+                    transaction: async (operation: (tx: unknown) => unknown) =>
+                        operation({
+                            execute: async (statement: SQL) => {
+                                const query = new PgDialect().sqlToQuery(statement);
+                                queries.push(query);
+                                if (queries.length === 1) {
+                                    return [
+                                        {
+                                            id: PERCEPTION_JOB_ID,
+                                            status: "PROCESSING",
+                                            job_type: "ENRICH_PERCEPTION",
+                                            job_revision: 2,
+                                            attempt: 1,
+                                            lease_owner: "worker-1",
+                                            lease_token_hash: Buffer.from([1, 2, 3]),
+                                            lease_until: "2030-01-01T00:00:00.000Z",
+                                            analysis_id: PERCEPTION_ANALYSIS_ID,
+                                            source_fingerprint: Buffer.from(
+                                                PERCEPTION_SOURCE_SHA256,
+                                                "hex"
+                                            ),
+                                            content_sha256: Buffer.from(
+                                                PERCEPTION_SOURCE_SHA256,
+                                                "hex"
+                                            ),
+                                            expires_at: "2030-01-01T00:00:00.000Z",
+                                            match_id: "33333333-3333-4333-8333-333333333333",
+                                            applied_rule_version_id:
+                                                "44444444-4444-4444-8444-444444444444"
+                                        }
+                                    ];
+                                }
+                                if (livenessQuery(query)) {
+                                    return liveness(
+                                        query,
+                                        PERCEPTION_JOB_ID,
+                                        "2030-01-01T00:00:00.000Z"
+                                    );
+                                }
+                                if (query.sql.includes("job_type = 'ANALYZE_VIDEO'")) {
+                                    return [{ id: phase1JobId }];
+                                }
+                                if (query.sql.includes("from incident_candidates")) {
+                                    return [
+                                        {
+                                            id: "55555555-5555-4555-8555-555555555555",
+                                            candidate_index: 1
+                                        }
+                                    ];
+                                }
+                                if (query.sql.includes("from evidence_assets")) {
+                                    return [
+                                        {
+                                            id: "66666666-6666-4666-8666-666666666666",
+                                            candidate_index: 1,
+                                            kind: "FRAME",
+                                            object_key: frameKey,
+                                            content_sha256: payload.evidence![0]!.contentSha256,
+                                            start_ms: payload.evidence![0]!.startMs,
+                                            end_ms: payload.evidence![0]!.endMs
+                                        },
+                                        {
+                                            id: "77777777-7777-4777-8777-777777777777",
+                                            candidate_index: 1,
+                                            kind: "CLIP",
+                                            object_key: clipKey,
+                                            content_sha256: payload.evidence![1]!.contentSha256,
+                                            start_ms: payload.evidence![1]!.startMs,
+                                            end_ms: payload.evidence![1]!.endMs
+                                        }
+                                    ];
+                                }
+                                return [];
+                            }
+                        })
+                }
+            } as never,
+            () => new Date("2026-09-03T00:00:05.000Z")
+        );
+
+        await expect(
+            repository.result({
+                jobId: PERCEPTION_JOB_ID,
+                workerId: "worker-1",
+                jobRevision: 2,
+                leaseTokenHash: Uint8Array.from([1, 2, 3]),
+                now: "2026-09-03T00:00:05.000Z",
+                payload: updatedPayload,
+                perceptionVerification: {
+                    analysisId: PERCEPTION_ANALYSIS_ID,
+                    sourceSha256: Uint8Array.from(Buffer.from(PERCEPTION_SOURCE_SHA256, "hex")),
+                    admission: { status: "NOT_ADMITTED", reasons: [] }
+                }
+            })
+        ).resolves.toEqual({ kind: "ACCEPTED" });
+
+        const mergeUpdate = queries.find((query) =>
+            query.sql.includes("update incident_candidates")
+        );
+        // 구간 갱신 시 anchor_ms 클램프와 정제 단서 보존 확인
+        expect(mergeUpdate?.sql).toContain("anchor_ms =");
+        expect(mergeUpdate?.sql).toContain("greatest(");
+        expect(mergeUpdate?.sql).toContain("least(");
+        expect(mergeUpdate?.sql).toContain("scene_event =");
+        expect(mergeUpdate?.sql).toContain("broadcast_cue =");
+    });
+
+    it("enrichment accepts completed automatic review referencing phase1 evidence", async () => {
+        // 1단계 재사용 증거를 참조하는 2단계 완료 자동 평가 접수 확인
+        const phase1JobId = "99999999-9999-4999-8999-999999999999";
+        const payload = avPerceptionPayload();
+        const frameKey = `evidence/${PERCEPTION_ANALYSIS_ID}/${phase1JobId}/1/${payload.evidence![0]!.contentSha256}/candidate-0001.jpg`;
+        const clipKey = `evidence/${PERCEPTION_ANALYSIS_ID}/${phase1JobId}/1/${payload.evidence![1]!.contentSha256}/candidate-0001.mp4`;
+        const updatedPayload = {
+            ...payload,
+            evidence: [
+                { ...payload.evidence![0]!, objectKey: frameKey },
+                { ...payload.evidence![1]!, objectKey: clipKey }
+            ]
+        };
+        const rule = {
+            id: "44444444-4444-4444-8444-444444444444",
+            matchId: "33333333-3333-4333-8333-333333333333",
+            competition: "K리그1",
+            season: "2026",
+            ifabVersionId: "ifab-2026-27",
+            verificationStatus: "VERIFIED" as const
+        };
+        const repository = new JobStore(
+            {
+                db: {
+                    transaction: async (operation: (tx: unknown) => unknown) =>
+                        operation({
+                            execute: async (statement: SQL) => {
+                                const query = new PgDialect().sqlToQuery(statement);
+                                if (query.sql.includes("for update of job")) {
+                                    return [
+                                        {
+                                            id: PERCEPTION_JOB_ID,
+                                            status: "PROCESSING",
+                                            job_type: "ENRICH_PERCEPTION",
+                                            job_revision: 2,
+                                            attempt: 1,
+                                            lease_owner: "worker-1",
+                                            lease_token_hash: Buffer.from([1, 2, 3]),
+                                            lease_until: "2030-01-01T00:00:00.000Z",
+                                            analysis_id: PERCEPTION_ANALYSIS_ID,
+                                            source_fingerprint: Buffer.from(
+                                                PERCEPTION_SOURCE_SHA256,
+                                                "hex"
+                                            ),
+                                            content_sha256: Buffer.from(
+                                                PERCEPTION_SOURCE_SHA256,
+                                                "hex"
+                                            ),
+                                            expires_at: "2030-01-01T00:00:00.000Z",
+                                            match_id: rule.matchId,
+                                            applied_rule_version_id: rule.id
+                                        }
+                                    ];
+                                }
+                                if (livenessQuery(query)) {
+                                    return liveness(
+                                        query,
+                                        PERCEPTION_JOB_ID,
+                                        "2030-01-01T00:00:00.000Z"
+                                    );
+                                }
+                                if (query.sql.includes("job_type = 'ANALYZE_VIDEO'")) {
+                                    return [{ id: phase1JobId }];
+                                }
+                                if (query.sql.includes("from incident_candidates")) {
+                                    return [
+                                        {
+                                            id: "55555555-5555-4555-8555-555555555555",
+                                            candidate_index: 1
+                                        }
+                                    ];
+                                }
+                                if (query.sql.includes("from evidence_assets")) {
+                                    return [
+                                        {
+                                            id: "66666666-6666-4666-8666-666666666666",
+                                            candidate_index: 1,
+                                            kind: "FRAME",
+                                            object_key: frameKey,
+                                            content_sha256: payload.evidence![0]!.contentSha256,
+                                            start_ms: payload.evidence![0]!.startMs,
+                                            end_ms: payload.evidence![0]!.endMs
+                                        },
+                                        {
+                                            id: "77777777-7777-4777-8777-777777777777",
+                                            candidate_index: 1,
+                                            kind: "CLIP",
+                                            object_key: clipKey,
+                                            content_sha256: payload.evidence![1]!.contentSha256,
+                                            start_ms: payload.evidence![1]!.startMs,
+                                            end_ms: payload.evidence![1]!.endMs
+                                        }
+                                    ];
+                                }
+                                if (query.sql.includes("for share of rule")) {
+                                    return [
+                                        {
+                                            id: rule.id,
+                                            competition: rule.competition,
+                                            season: rule.season,
+                                            ifab_edition: "2026-27",
+                                            verification_status: "VERIFIED"
+                                        }
+                                    ];
+                                }
+                                return [];
+                            }
+                        })
+                }
+            } as never,
+            () => new Date("2026-09-03T00:00:05.000Z")
+        );
+
+        await expect(
+            repository.result({
+                jobId: PERCEPTION_JOB_ID,
+                workerId: "worker-1",
+                jobRevision: 2,
+                leaseTokenHash: Uint8Array.from([1, 2, 3]),
+                now: "2026-09-03T00:00:05.000Z",
+                payload: updatedPayload,
+                perceptionVerification: {
+                    analysisId: PERCEPTION_ANALYSIS_ID,
+                    sourceSha256: Uint8Array.from(Buffer.from(PERCEPTION_SOURCE_SHA256, "hex")),
+                    admission: { status: "NOT_ADMITTED", reasons: [] }
+                },
+                automaticReview: {
+                    version: "automatic-review-v1",
+                    analysisId: PERCEPTION_ANALYSIS_ID,
+                    jobId: PERCEPTION_JOB_ID,
+                    jobRevision: 2,
+                    sourceSha256: PERCEPTION_SOURCE_SHA256,
+                    pipelineVersion: updatedPayload.pipelineVersion,
+                    videoCoverage: "FULL",
+                    summaryTruncated: false,
+                    evaluatedCount: 1,
+                    blockedCount: 0,
+                    rows: [
+                        {
+                            candidateIndex: 1,
+                            question: "PUSHING",
+                            status: "COMPLETED",
+                            reasonCodes: [],
+                            evidenceIndices: [1],
+                            producer: {
+                                methodId: "test",
+                                version: "1",
+                                validationReportSha256: "c".repeat(64)
+                            },
+                            rule,
+                            facts: {
+                                contactDetected: { value: true, confidence: 0.99 },
+                                actorRole: { value: "DEFENDER", confidence: 0.99 },
+                                targetRole: { value: "ATTACKER", confidence: 0.99 },
+                                ballInPlay: { value: true, confidence: 0.99 },
+                                pushingAction: { value: true, confidence: 0.99 },
+                                intensity: { value: "CARELESS", confidence: 0.99 },
+                                area: { value: "OUTSIDE_PENALTY_AREA", confidence: 0.99 },
+                                goalScoringOpportunity: { value: false, confidence: 0.99 },
+                                promisingAttack: { value: false, confidence: 0.99 }
+                            } as never,
+                            result: {
+                                decision: "FOUL",
+                                severity: "CARELESS",
+                                restart: "DIRECT_FREE_KICK",
+                                disciplinary: "NONE",
+                                decisionMatch: "UNDETERMINED",
+                                confidence: "HIGH",
+                                inconclusiveReason: null,
+                                varAssessment: null,
+                                citations: [
+                                    {
+                                        ruleId: "ifab-2026-27-law-12",
+                                        ruleRevision: 1,
+                                        ruleContentSha256: "f".repeat(64),
+                                        authority: "IFAB",
+                                        edition: "2026-27",
+                                        law: "Law 12",
+                                        section: "1",
+                                        relevance: "PRIMARY",
+                                        quoteSnapshot: "quote",
+                                        sourcePage: "1"
+                                    }
+                                ],
+                                accounts: [],
+                                conflicts: [],
+                                narrowedTo: [],
+                                blockedFrom: [],
+                                factSignature: "sig",
+                                factSignatureInput: "input"
+                            }
+                        }
+                    ]
+                }
+            })
+        ).resolves.toEqual({ kind: "ACCEPTED" });
+    });
 });

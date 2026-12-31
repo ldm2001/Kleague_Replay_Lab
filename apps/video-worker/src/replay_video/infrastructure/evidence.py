@@ -1,6 +1,7 @@
 from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
+import math
 import os
 import subprocess
 import time
@@ -333,14 +334,19 @@ def evidence(
         items: list[Evidence] = []
         # 프레임 파일 경로 구성
         destination = frame_root / f"candidate-{candidate.index:04d}-frame-01.jpg"
+        # 분수 프레임률에서 구간 끝·영상 끝 정점이 다음 프레임으로 넘어가지 않도록 여유 클램프
+        frame_step_ms = math.ceil(1000.0 / metadata.fps) if metadata.fps > 0 else 34
+        target_ms = min(candidate.anchor_ms, max(candidate.start_ms, candidate.end_ms - frame_step_ms))
+        if metadata.duration_ms > 0 and target_ms > metadata.duration_ms - 2 * frame_step_ms:
+            target_ms = max(candidate.start_ms, metadata.duration_ms - 2 * frame_step_ms)
         # 프레임 저장과 실제 디코딩 시각 읽음
-        actual_ms = frame(source_path, destination, candidate.anchor_ms)
+        actual_ms = frame(source_path, destination, target_ms)
         if type(actual_ms) is not int:
             raise RuntimeError("frame-timestamp-invalid")
         if not (
             0 <= actual_ms <= metadata.duration_ms
             and candidate.start_ms <= actual_ms <= candidate.end_ms
-            and candidate.anchor_ms <= actual_ms
+            and target_ms <= actual_ms
         ):
             raise RuntimeError("frame-timestamp-out-of-bounds")
         # 프레임 결과 추가

@@ -110,5 +110,8 @@ describe("LandingView", () => {
         ).toBe(true);
         // 화면의 경기 영상 업로드 요소의 화면에 표시되지 않음 확인
         expect(screen.queryByRole("heading", { name: "경기 영상 업로드" })).not.toBeInTheDocument();
+        // 날짜 기반 판본 추정 금지 원칙에 어긋나는 카피 미노출 확인
+        expect(screen.queryByText(/경기 날짜|업로드 날짜/)).not.toBeInTheDocument();
+        expect(screen.getByText(/검증된 대회/)).toBeInTheDocument();
     });
 });

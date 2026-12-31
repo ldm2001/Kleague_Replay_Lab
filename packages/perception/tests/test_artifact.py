@@ -181,3 +181,109 @@ def test_finalization_error(tmp_path):
     with pytest.raises(RuntimeError, match="DIAGNOSTIC_NOT_FINALIZED"):
         # 시험 영상 메타데이터 실행
         writer.metadata()
+
+# 빠른 경로 쓰기 중 오류 시 압축기 상태 보존과 롤백 뒤 복구 확인
+def test_write_error_rollback_preserves_gzip(tmp_path):
+    # 파일 경로 준비
+    path = tmp_path / "rollback.jsonl.gz"
+    # 내부 진단을 저장할 기록기의 사용 구간 시작
+    with artifact.DiagnosticArtifact(path) as writer:
+        # 첫 번째 정상 행 기록
+        writer.entry({"kind": "HEADER"})
+        # 원본 파일 객체 보존
+        original = writer._file
+        # 한 번만 부분 쓰기 후 실패하는 대역 파일 정의
+        class FlakyFile:
+
+            # 닫힘 상태 반환
+            @property
+            def closed(self):
+                return original.closed
+
+            # 현재 위치 반환
+            def tell(self):
+                return original.tell()
+
+            # 위치 이동 전달
+            def seek(self, position):
+                return original.seek(position)
+
+            # 불완전 쓰기 절단 전달
+            def truncate(self, size=None):
+                return original.truncate() if size is None else original.truncate(size)
+
+            # 버퍼 비우기 전달
+            def flush(self):
+                return original.flush()
+
+            # 부분 바이트 기록 후 디스크 오류 재현
+            def write(self, data):
+                original.write(data[:2])
+                raise OSError("TRANSIENT_DISK_ERROR")
+
+            # 자원 닫기 전달
+            def close(self):
+                return original.close()
+
+        # 한 번 실패할 대역 파일 주입
+        writer._file = FlakyFile()
+        # 쓰기 오류 발생 기대
+        with pytest.raises(OSError, match="TRANSIENT_DISK_ERROR"):
+            writer.entry({"kind": "FRAME", "pts": 100})
+        # 원본 파일 복구 뒤 후속 정상 기록 추가
+        writer._file = original
+        writer.entry({"kind": "FRAME", "pts": 200})
+    # 복구된 압축 파일이 손상 없이 첫 행과 후속 행만 담는지 확인
+    rows = [json.loads(line) for line in gzip.decompress(path.read_bytes()).splitlines()]
+    assert rows == [{"kind": "HEADER"}, {"kind": "FRAME", "pts": 200}]
+    assert writer.metadata()["contentSha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+
+# 롤백도 실패한 치명적 쓰기 오류 시 손상 트레일러 기록 차단 확인
+def test_fatal_write_error_skips_trailer(tmp_path):
+    # 파일 경로 준비
+    path = tmp_path / "fatal.jsonl.gz"
+    # 트레일러 기록 시도 추적 공간 생성
+    writes = []
+    # 치명적 쓰기 오류 발생 기대
+    with pytest.raises(OSError, match="DISK_FULL"):
+        with artifact.DiagnosticArtifact(path) as writer:
+            writer.entry({"kind": "HEADER"})
+            original = writer._file
+
+            # 쓰기와 롤백 절단이 모두 실패하는 대역 파일 정의
+            class BrokenFile:
+
+                # 닫힘 상태 반환
+                @property
+                def closed(self):
+                    return original.closed
+
+                # 현재 위치 반환
+                def tell(self):
+                    return original.tell()
+
+                # 위치 이동 실패 재현
+                def seek(self, _position):
+                    raise OSError("SEEK_FAILED")
+
+                # 절단 실패 재현
+                def truncate(self, _size=None):
+                    raise OSError("TRUNCATE_FAILED")
+
+                # 쓰기 호출 기록 후 오류 재현
+                def write(self, data):
+                    writes.append(data)
+                    raise OSError("DISK_FULL")
+
+                # 자원 닫기 전달
+                def close(self):
+                    return original.close()
+
+            writer._file = BrokenFile()
+            writer.entry({"kind": "FRAME", "pts": 100})
+    # 실패한 단건 쓰기 외에 종료 트레일러 쓰기를 시도하지 않았는지 확인
+    assert len(writes) == 1
+    assert writer._failed is True
+    # 마감 메타데이터 조회 차단 확인
+    with pytest.raises(RuntimeError, match="DIAGNOSTIC_NOT_FINALIZED"):
+        writer.metadata()

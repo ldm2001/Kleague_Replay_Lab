@@ -82,6 +82,14 @@ const termination = (
       where analysis.id = failed.analysis_id and failed.job_type = 'ANALYZE_VIDEO'
         and analysis.status not in ('CANDIDATES_READY', 'COMPLETED', 'FAILED')
       returning analysis.id
+    ), enrichment_failures as (
+      update analyses as analysis
+      set failure_code = ${code},
+          state_version = analysis.state_version + 1
+      from failed
+      where analysis.id = failed.analysis_id and failed.job_type = 'ENRICH_PERCEPTION'
+        and analysis.status = 'CANDIDATES_READY'
+      returning analysis.id
     )
     insert into processing_job_events (job_id, job_revision, attempt, event_type, stage, progress_percent, message, created_at)
     select id, job_revision, attempt, 'FAILED', 'FAILED', progress_percent, ${code}, ${now} from failed

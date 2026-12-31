@@ -109,6 +109,61 @@ def modelRecords(models: ObserverModels) -> list[dict[str, str]]:
     # 모델별 고정 출처와 가중치 해시 목록 반환
     return result
 
+# 선택 피치 모델의 고정 출처와 가중치 파일 해시 검증 및 기록
+def auxiliaryModelRecords(models: ObserverModels) -> list[dict[str, Any]]:
+    # 피치 모델이 없으면 빈 보조 모델 목록 반환
+    if models.pitch is None:
+        return []
+    # 피치 모델 출처 사전 형식 확인
+    data = getattr(models.pitch, "provenance", None)
+    if not isinstance(data, dict):
+        raise ValueError("MODEL_PROVENANCE_INVALID")
+    model_id, revision = data.get("model_id"), data.get("revision")
+    files = data.get("files")
+    if (
+        not isinstance(model_id, str)
+        or not 1 <= len(model_id) <= 160
+        or not isinstance(revision, str)
+        or not 1 <= len(revision) <= 64
+        or not isinstance(files, dict)
+        or not files
+    ):
+        raise ValueError("MODEL_PROVENANCE_INVALID")
+    # 승인 피치 가중치 파일 이름과 소문자 64자 해시 형식 확인
+    allowed = {"SV_kp", "SV_lines"}
+    digests: dict[str, str] = {}
+    for name, digest in files.items():
+        if (
+            name not in allowed
+            or not isinstance(digest, str)
+            or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+        ):
+            raise ValueError("MODEL_PROVENANCE_INVALID")
+        digests[name] = digest
+    if "SV_kp" not in digests:
+        raise ValueError("MODEL_PROVENANCE_INVALID")
+    # 검증된 피치 보조 모델 출처 목록 반환
+    return [
+        {
+            "component": "pitch",
+            "modelId": model_id,
+            "revision": revision,
+            "filesSha256": digests,
+        }
+    ]
+
+# 카메라 관측에서 잔디 비율 부족 등 비경기장 프레임 여부 확인
+def nonPitchCamera(camera: dict[str, Any] | None) -> bool:
+    if camera is None:
+        return False
+    if camera.get("reason") == "LOW_GRASS_COVERAGE":
+        return True
+    for key in ("grassRatio", "grass_ratio"):
+        ratio = camera.get(key)
+        if type(ratio) in (int, float) and math.isfinite(ratio) and ratio < 0.20:
+            return True
+    return False
+
 # 현재 구현 파일의 해시와 런타임 버전을 기록
 def implementationRecord() -> dict[str, Any]:
     # 현재 실행 중인 관측 구현의 루트 경로 확인
@@ -372,32 +427,56 @@ def officialEpisode(value: dict[str, Any], source_sha256: str) -> dict[str, Any]
 _INFERENCE_BATCH = 8
 
 # 백그라운드 디코드 스레드로 표본을 미리 읽어 GPU 추론과 중첩하는 반복자 생성
-def sampleQueue(source: VideoReader, *, buffer_size: int = 8):
+def sampleQueue(
+    source: VideoReader | Callable[[], VideoReader],
+    *,
+    buffer_size: int = 8,
+    on_open: Callable[[], None] | None = None,
+):
     # 생산자와 소비자가 공유할 제한 크기 큐와 종료 신호 생성
     items: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=buffer_size)
     stop_event = threading.Event()
 
-    # 영상 읽기 객체에서 표본을 읽어 큐에 적재하는 생산자 함수
+    # 종료 신호를 확인하며 큐 포화 교착 없이 항목 송신
+    def push(item: tuple[str, Any]) -> bool:
+        while not stop_event.is_set():
+            try:
+                items.put(item, timeout=0.05)
+                return True
+            except queue.Full:
+                continue
+        return False
+
+    # 생산자 스레드 단독으로 영상 판독기 열기와 복호화와 닫기 수행
     def reader() -> None:
         try:
-            for sample in source:
-                while not stop_event.is_set():
-                    try:
-                        items.put(("SAMPLE", sample), timeout=0.05)
-                        break
-                    except queue.Full:
-                        continue
-                if stop_event.is_set():
+            active = source() if callable(source) else source
+            if hasattr(active, "__enter__") and hasattr(active, "__exit__"):
+                with active as opened:
+                    if not push(("OPENED", None)):
+                        return
+                    for sample in opened:
+                        if not push(("SAMPLE", sample)):
+                            return
+            else:
+                if not push(("OPENED", None)):
                     return
-            items.put(("EOF", None))
+                for sample in active:
+                    if not push(("SAMPLE", sample)):
+                        return
+            push(("EOF", None))
         except Exception as error:
-            items.put(("ERROR", error))
+            push(("ERROR", error))
 
     worker = threading.Thread(target=reader, daemon=True)
     worker.start()
     try:
         while True:
             kind, value = items.get()
+            if kind == "OPENED":
+                if on_open is not None:
+                    on_open()
+                continue
             if kind == "EOF":
                 break
             if kind == "ERROR":
@@ -406,7 +485,7 @@ def sampleQueue(source: VideoReader, *, buffer_size: int = 8):
     finally:
         # 소비자 조기 종료 시 생산자 대기를 즉시 해제하고 정리
         stop_event.set()
-        while not items.empty():
+        while True:
             try:
                 items.get_nowait()
             except queue.Empty:
@@ -496,6 +575,7 @@ def observations(
     frame_observer: Callable[[Any, int, int], dict[str, Any] | None] | None = None,
     track_observer: Callable[[Any, Any, int, int], None] | None = None,
     carry: bool = False,
+    max_runtime_seconds: float | None = None,
 ) -> dict[str, Any]:
     # 원본 영상의 실제 절대 경로 확인
     source_path = Path(source).expanduser().resolve()
@@ -529,6 +609,18 @@ def observations(
     ):
         # 허용 범위 밖의 표본 간격 거부
         raise ValueError("SAMPLE_INTERVAL_INVALID")
+    # 요청한 실행 시간 상한이 유한한 양수인지 확인하고 기본 상한 안으로 제한
+    if max_runtime_seconds is None:
+        runtime_limit = float(MAX_RUNTIME_SECONDS)
+    elif (
+        isinstance(max_runtime_seconds, bool)
+        or not isinstance(max_runtime_seconds, (int, float))
+        or not math.isfinite(max_runtime_seconds)
+        or max_runtime_seconds <= 0
+    ):
+        raise ValueError("RUNTIME_LIMIT_INVALID")
+    else:
+        runtime_limit = min(float(MAX_RUNTIME_SECONDS), float(max_runtime_seconds))
     # 후보 한정 구간이 지정된 경우 요청 범위와 정렬 유효성 확인
     active_windows = None if windows is None else timeWindows(windows, start_ms, requested_end)
     # 해시 계산 전 파일 상태를 변경 감지 기준으로 보존
@@ -553,16 +645,24 @@ def observations(
     pipeline_version = (
         "video-local-observers-av-v1" if audio_metadata is not None else PIPELINE_VERSION
     )
-    # 전송 요약에 넣을 세 모델의 검증된 출처 생성
+    # 전송 요약에 넣을 세 모델의 검증된 출처와 선택 피치 보조 모델 출처 생성
     compact_models = modelRecords(models)
+    auxiliary_models = auxiliaryModelRecords(models)
+    # 표본 주기에 비례한 추적기 허용 공백 상한 밀리초 계산
+    tracker_gap_ms = max(250, int(sample_interval_ms * 1.5))
     # 분석 표본 주기에 맞춘 검출 추적 연결기 생성
     tracker = TrackAssociator(frame_rate=1000 / sample_interval_ms)
     # 화면 연속 구간 판별기와 심판 동작 관측기 생성
-    continuity, official_observer = AppearanceContinuity(), OfficialObserver()
-    # 화면 근접 구간 추적기와 관측 사건 시간 연결기 생성
-    interaction_tracker, linker = InteractionTracker(), IncidentLinker()
-    # 요청한 실행에서만 끊긴 쌍을 이어 기록할 추적기 생성
-    carry_tracker = CarryTracker() if carry else None
+    continuity = AppearanceContinuity()
+    if tracker_gap_ms > 250:
+        official_observer = OfficialObserver(max_gap_ms=tracker_gap_ms)
+        interaction_tracker = InteractionTracker(max_gap_ms=tracker_gap_ms)
+        linker = IncidentLinker(max_gap_ms=tracker_gap_ms)
+        carry_tracker = CarryTracker(max_gap_ms=tracker_gap_ms) if carry else None
+    else:
+        official_observer = OfficialObserver()
+        interaction_tracker, linker = InteractionTracker(), IncidentLinker()
+        carry_tracker = CarryTracker() if carry else None
     # 심판 신호·근접·시간 연결 요약의 독립 상한 저장소 생성
     officials_retained, interactions_retained, links_retained = (
         _SummaryStore(),
@@ -584,9 +684,9 @@ def observations(
     processed, role_count, pose_count = 0, 0, 0
     # 직전 표본이 속한 후보 구간 순번 초기화
     previous_window: int | None = None
-    # 희소 키프레임 피치 호모그래피 상태 초기화
+    # 희소 키프레임 피치 호모그래피 상태와 시도 시각 초기화
     last_pitch: PitchEstimate | None = None
-    last_pitch_ms: int | None = None
+    last_pitch_attempt_ms: int | None = None
     last_pitch_continuity: int | None = None
     # 관측 실패가 아직 없음을 기록
     failure = None
@@ -612,7 +712,7 @@ def observations(
             # 다음 연산 진행 전에 작업 취소 여부 확인
             check_cancelled()
         # 전체 관측 실행 시간 상한 초과 여부 확인
-        if time.perf_counter() - started > MAX_RUNTIME_SECONDS:
+        if time.perf_counter() - started > runtime_limit:
             # 실행 기한을 넘긴 관측 처리 중단
             raise ValueError("OBSERVATION_RUNTIME_LIMIT")
 
@@ -684,252 +784,273 @@ def observations(
                 # 소리 단서를 원본 해시와 함께 비공개 원시 자료로 보존
                 artifact.entry({"kind": "AUDIO_CUE", "sourceSha256": source_sha256, **cue})
         try:
-            # 종료 시 디코더가 해제되는 원본 읽기 구간 시작
-            with reader:
+            # 두 모델이 모두 일괄 추론을 지원하면 최대 8프레임 마이크로배치 활성화
+            detector_batch_fn = getattr(models.detector, "batch", None)
+            role_batch_fn = getattr(models.role, "batch", None)
+            batch_capable = callable(detector_batch_fn) and callable(role_batch_fn)
+            # 단일 표본의 추적·역할·자세·사건 연결과 기록 저장 실행
+            def sampleResult(
+                sample: Any,
+                pre_detections: tuple[Any, ...] | None = None,
+                pre_roles: tuple[tuple[Any, ...], dict[str, Any]] | None = None,
+            ) -> None:
+                nonlocal frame_record, previous_window, processed, role_count, pose_count, stage
+                nonlocal last_pitch, last_pitch_attempt_ms, last_pitch_continuity
+                # 현재 프레임의 원본 좌표와 시간 및 미확인 리플레이 상태 기록
+                frame_record = {
+                    "kind": "FRAME",
+                    "frame": sample.record(),
+                    "sourceSha256": source_sha256,
+                    "replayState": "UNKNOWN",
+                }
+                # 검출 실행 전 취소·시간·표본 상한 확인
+                checkpoint("DETECTOR")
+                # 후보 한정 구간이 바뀐 경우 이전 구간과 연속성을 분리
+                if active_windows is not None:
+                    # 현재 표본 시각이 속하는 후보 구간 순번 조회
+                    current_window = next(
+                        (
+                            index
+                            for index, (window_start, window_end) in enumerate(active_windows)
+                            if window_start <= sample.timestamp_ms < window_end
+                        ),
+                        previous_window,
+                    )
+                    # 직전 표본과 다른 후보 구간으로 넘어왔는지 확인
+                    if previous_window is not None and current_window != previous_window:
+                        # 서로 다른 후보 구간의 인물이 이어지지 않도록 연속성 분리
+                        continuity.boundary()
+                    # 현재 표본의 후보 구간 순번 보존
+                    previous_window = current_window
+                # 화면 외형 변화에 따른 연속 구간 식별자 갱신
+                context = continuity.update(sample.rgb)
+                # 프레임 관측에 화면 연속 구간 연결
+                frame_record["continuityId"] = context
+                # 선택 카메라 관측기가 제공되면 현재 표본의 카메라 변환 기록
+                camera: dict[str, Any] | None = None
+                if frame_observer is not None:
+                    checkpoint("CAMERA")
+                    observed = frame_observer(sample.rgb, context, sample.timestamp_ms)
+                    if observed is not None:
+                        if not isinstance(observed, dict):
+                            raise ValueError("CAMERA_OBSERVATION_INVALID")
+                        camera = observed
+                        frame_record["camera"] = camera
+                    checkpoint("DETECTOR")
+                # 피치 보정 모델이 제공되면 500ms 키프레임 추론과 중간 프레임 전파 수행
+                if models.pitch is not None:
+                    shot_changed = context != last_pitch_continuity
+                    if shot_changed:
+                        last_pitch = None
+                    need_keyframe = (
+                        shot_changed
+                        or last_pitch_attempt_ms is None
+                        or (sample.timestamp_ms - last_pitch_attempt_ms)
+                        >= PITCH_KEYFRAME_INTERVAL_MS
+                    )
+                    if nonPitchCamera(camera):
+                        # 비경기장 프레임은 이중 HRNet 추론 생략과 이전 호모그래피 폐기
+                        last_pitch = None
+                        if need_keyframe:
+                            last_pitch_attempt_ms = sample.timestamp_ms
+                            last_pitch_continuity = context
+                    elif need_keyframe:
+                        checkpoint("PITCH")
+                        last_pitch = models.pitch.predict(sample.rgb)
+                        last_pitch_attempt_ms = sample.timestamp_ms
+                        last_pitch_continuity = context
+                        checkpoint("DETECTOR")
+                    elif (
+                        last_pitch is not None
+                        and camera is not None
+                        and camera.get("state") == "MEASURED"
+                        and camera.get("affine") is not None
+                    ):
+                        last_pitch = propagatePitch(
+                            last_pitch,
+                            camera["affine"],
+                            int(sample.rgb.shape[1]),
+                            int(sample.rgb.shape[0]),
+                        )
+                    else:
+                        # 카메라 미측정 또는 관측기 부재 시 이전 호모그래피 재사용 차단
+                        last_pitch = None
+                    if last_pitch is not None:
+                        frame_record["pitch"] = last_pitch.record()
+                # 일괄 검출 결과가 있으면 재사용하고 없으면 단건 추론
+                detections = (
+                    pre_detections
+                    if pre_detections is not None
+                    else models.detector.predict(sample.rgb)
+                )
+                # 추적 실행 전 처리 기한과 취소 확인
+                checkpoint("TRACKING")
+                # 같은 연속 구간의 검출을 원본 시각에 따라 추적 조각으로 연결
+                detections = tracker.tracks(detections, sample.timestamp_ms, context)
+                # 선택 추적 관측기가 제공되면 팀 색상 표본 등 프레임 단위 추적 정보 전달
+                if track_observer is not None:
+                    track_observer(sample.rgb, detections, context, sample.timestamp_ms)
+                # 추적 식별자를 포함한 검출 원시 자료 보존
+                frame_record["detections"] = [item.record() for item in detections]
+                # 후속 관측기에 전달할 원본 프레임·검출·구간 문맥 조립
+                frame = RecordedFrame(
+                    sample, detections, context, processed, camera=camera
+                )
+                # 역할 관측 실행 전 처리 기한과 취소 확인
+                checkpoint("ROLE")
+                # 일괄 역할 추론 결과가 있으면 재사용하고 없으면 단건 추론
+                if pre_roles is not None:
+                    raw_roles, role_transform = pre_roles
+                elif callable(getattr(models.role, "predictWithTransform", None)):
+                    raw_roles, role_transform = models.role.predictWithTransform(sample.rgb)
+                else:
+                    raw_roles = models.role.predict(sample.rgb)
+                    role_transform = models.role.transform
+                # 사람 검출과 역할 후보를 화면 사각형 기준으로 대응
+                roles = assignments(detections, raw_roles)
+                # 역할 대응 이전의 모델 출력 보존
+                frame_record["roleDetections"] = [item.record() for item in raw_roles]
+                # 사람 검출에 연결된 역할 가설 보존
+                frame_record["roles"] = [item.record() for item in roles]
+                # 역할 모델 입력 크기 변환과 원본 좌표 대응 정보 보존
+                frame_record["roleInputTransform"] = role_transform
+                # 역할 검출 대응이 성립한 사람만 자세 추정 대상으로 선택
+                selected = {item.detection_id for item in roles if item.status == "MATCHED"}
+                # 자세 모델에 넣을 원본 사람 검출 목록 생성
+                people = tuple(item for item in detections if item.detection_id in selected)
+                # 한 프레임에서 처리할 사람 수 상한 확인
+                if len(people) > MAX_PEOPLE_PER_FRAME:
+                    # 과도한 자세 추론 수를 허용하지 않고 중단
+                    raise ValueError("OBSERVATION_PERSON_LIMIT")
+                # 자세 관측 실행 전 처리 기한과 취소 확인
+                checkpoint("POSE")
+                # 대응된 사람의 원본 영역 관절 좌표 추정과 입력 일치 확인
+                poses = personPoses(models.pose, sample.rgb, people)
+                # 유효한 자세 원시 좌표와 모델 점수 보존
+                frame_record["poses"] = [item.record() for item in poses]
+                # 관측 사건 연결 전 처리 기한과 취소 확인
+                checkpoint("OBSERVATION_LINKS")
+                # 역할·관절 근거로 심판 관련 화면 신호 가설 갱신
+                officials = official_observer.officials(frame, roles, poses)
+                # 사람 검출의 화면 근접 구간을 중립적으로 갱신
+                interactions = interaction_tracker.interactions(frame, roles)
+                # 근접과 심판 신호의 시간 관계를 인과 확정 없이 연결
+                links = linker.links(frame, interactions, officials)
+                # 같은 원본 프레임의 심판·근접·시간 연결 관측 결합
+                frame_record.update(
+                    officials=list(officials),
+                    interactions=list(interactions),
+                    links=list(links),
+                )
+                # 이월 관측을 켠 실행에서만 끊긴 쌍을 별도 키로 기록
+                if carry_tracker is not None:
+                    # 이월 관측 실행 전 처리 기한과 취소 확인
+                    checkpoint("CARRY")
+                    # 기존 관측을 바꾸지 않는 이월 쌍과 추가 자세 결합
+                    frame_record.update(
+                        carryRecord(
+                            carry_tracker, models.pose, frame, roles, interactions, poses
+                        )
+                    )
+                    # 원시 기록 저장 전 기존 단계 이름과 취소 확인 복귀
+                    checkpoint("OBSERVATION_LINKS")
+                # 취소 요청과 전체 실행 기한 재확인
+                deadline()
+                # 완성한 프레임 원시 관측을 비공개 파일에 기록
+                artifact.entry(frame_record)
+                # 모든 관측 단계가 끝난 표본 수 증가
+                processed += 1
+                # 검출 대응이 성립한 역할 관측 수 누적
+                role_count += len(selected)
+                # 생성한 자세 관측 수 누적
+                pose_count += len(poses)
+                # 요약 집계 단계로 현재 진단 상태 갱신
+                stage = "SUMMARY"
+                # 여러 표본에서 지속된 심판 신호만 요약 저장소에 반영
+                officials_retained.entries(
+                    [
+                        officialEpisode(item, source_sha256)
+                        for item in officials
+                        if item["sustained"]
+                    ]
+                )
+                # 현재 화면 근접 사건의 최신 구간 요약 반영
+                interactions_retained.entries(interactions)
+                # 근접과 심판 관측의 시간 연결 요약 반영
+                links_retained.entries(links)
+                # 표본 처리 진행률을 받을 함수 존재 여부 확인
+                if progress is not None:
+                    # 진행 알림 처리 단계를 실패 진단에 기록
+                    stage = "PROGRESS"
+                    # 처리 표본 수와 대상 수 및 현재 원본 시각 전달
+                    progress(
+                        {
+                            "processedSamples": processed,
+                            "expectedSamples": planned,
+                            "timestampMs": sample.timestamp_ms,
+                        }
+                    )
+                # 완료한 표본 기록을 해제하여 다음 디코딩 실패와 구별
+                frame_record = None
                 # 다음 프레임 디코딩 단계로 진단 상태 갱신
                 stage = "DECODING"
-                # 두 모델이 모두 일괄 추론을 지원하면 최대 8프레임 마이크로배치 활성화
-                detector_batch_fn = getattr(models.detector, "batch", None)
-                role_batch_fn = getattr(models.role, "batch", None)
-                batch_capable = callable(detector_batch_fn) and callable(role_batch_fn)
-                # 단일 표본의 추적·역할·자세·사건 연결과 기록 저장 실행
-                def sampleResult(
-                    sample: Any,
-                    pre_detections: tuple[Any, ...] | None = None,
-                    pre_roles: tuple[tuple[Any, ...], dict[str, Any]] | None = None,
-                ) -> None:
-                    nonlocal frame_record, previous_window, processed, role_count, pose_count, stage
-                    nonlocal last_pitch, last_pitch_ms, last_pitch_continuity
-                    # 현재 프레임의 원본 좌표와 시간 및 미확인 리플레이 상태 기록
-                    frame_record = {
-                        "kind": "FRAME",
-                        "frame": sample.record(),
-                        "sourceSha256": source_sha256,
-                        "replayState": "UNKNOWN",
-                    }
-                    # 검출 실행 전 취소·시간·표본 상한 확인
-                    checkpoint("DETECTOR")
-                    # 후보 한정 구간이 바뀐 경우 이전 구간과 연속성을 분리
-                    if active_windows is not None:
-                        # 현재 표본 시각이 속하는 후보 구간 순번 조회
-                        current_window = next(
-                            (
-                                index
-                                for index, (window_start, window_end) in enumerate(active_windows)
-                                if window_start <= sample.timestamp_ms < window_end
-                            ),
-                            previous_window,
-                        )
-                        # 직전 표본과 다른 후보 구간으로 넘어왔는지 확인
-                        if previous_window is not None and current_window != previous_window:
-                            # 서로 다른 후보 구간의 인물이 이어지지 않도록 연속성 분리
-                            continuity.boundary()
-                        # 현재 표본의 후보 구간 순번 보존
-                        previous_window = current_window
-                    # 화면 외형 변화에 따른 연속 구간 식별자 갱신
-                    context = continuity.update(sample.rgb)
-                    # 프레임 관측에 화면 연속 구간 연결
-                    frame_record["continuityId"] = context
-                    # 선택 카메라 관측기가 제공되면 현재 표본의 카메라 변환 기록
-                    camera: dict[str, Any] | None = None
-                    if frame_observer is not None:
-                        checkpoint("CAMERA")
-                        observed = frame_observer(sample.rgb, context, sample.timestamp_ms)
-                        if observed is not None:
-                            if not isinstance(observed, dict):
-                                raise ValueError("CAMERA_OBSERVATION_INVALID")
-                            camera = observed
-                            frame_record["camera"] = camera
-                        checkpoint("DETECTOR")
-                    # 피치 보정 모델이 제공되면 500ms 키프레임 추론과 중간 프레임 전파 수행
-                    if models.pitch is not None:
-                        need_keyframe = (
-                            last_pitch is None
-                            or context != last_pitch_continuity
-                            or last_pitch_ms is None
-                            or (sample.timestamp_ms - last_pitch_ms) >= PITCH_KEYFRAME_INTERVAL_MS
-                        )
-                        if need_keyframe:
-                            checkpoint("PITCH")
-                            last_pitch = models.pitch.predict(sample.rgb)
-                            last_pitch_ms = sample.timestamp_ms
-                            last_pitch_continuity = context
-                            checkpoint("DETECTOR")
-                        elif (
-                            camera is not None
-                            and camera.get("state") == "MEASURED"
-                            and camera.get("affine") is not None
-                        ):
-                            propagated = propagatePitch(
-                                last_pitch,
-                                camera["affine"],
-                                int(sample.rgb.shape[1]),
-                                int(sample.rgb.shape[0]),
-                            )
-                            last_pitch = propagated
-                        if last_pitch is not None:
-                            frame_record["pitch"] = last_pitch.record()
-                    # 일괄 검출 결과가 있으면 재사용하고 없으면 단건 추론
-                    detections = (
-                        pre_detections
-                        if pre_detections is not None
-                        else models.detector.predict(sample.rgb)
-                    )
-                    # 추적 실행 전 처리 기한과 취소 확인
-                    checkpoint("TRACKING")
-                    # 같은 연속 구간의 검출을 원본 시각에 따라 추적 조각으로 연결
-                    detections = tracker.tracks(detections, sample.timestamp_ms, context)
-                    # 선택 추적 관측기가 제공되면 팀 색상 표본 등 프레임 단위 추적 정보 전달
-                    if track_observer is not None:
-                        track_observer(sample.rgb, detections, context, sample.timestamp_ms)
-                    # 추적 식별자를 포함한 검출 원시 자료 보존
-                    frame_record["detections"] = [item.record() for item in detections]
-                    # 후속 관측기에 전달할 원본 프레임·검출·구간 문맥 조립
-                    frame = RecordedFrame(
-                        sample, detections, context, processed, camera=camera
-                    )
-                    # 역할 관측 실행 전 처리 기한과 취소 확인
-                    checkpoint("ROLE")
-                    # 일괄 역할 추론 결과가 있으면 재사용하고 없으면 단건 추론
-                    if pre_roles is not None:
-                        raw_roles, role_transform = pre_roles
-                    else:
-                        raw_roles = models.role.predict(sample.rgb)
-                        role_transform = models.role.transform
-                    # 사람 검출과 역할 후보를 화면 사각형 기준으로 대응
-                    roles = assignments(detections, raw_roles)
-                    # 역할 대응 이전의 모델 출력 보존
-                    frame_record["roleDetections"] = [item.record() for item in raw_roles]
-                    # 사람 검출에 연결된 역할 가설 보존
-                    frame_record["roles"] = [item.record() for item in roles]
-                    # 역할 모델 입력 크기 변환과 원본 좌표 대응 정보 보존
-                    frame_record["roleInputTransform"] = role_transform
-                    # 역할 검출 대응이 성립한 사람만 자세 추정 대상으로 선택
-                    selected = {item.detection_id for item in roles if item.status == "MATCHED"}
-                    # 자세 모델에 넣을 원본 사람 검출 목록 생성
-                    people = tuple(item for item in detections if item.detection_id in selected)
-                    # 한 프레임에서 처리할 사람 수 상한 확인
-                    if len(people) > MAX_PEOPLE_PER_FRAME:
-                        # 과도한 자세 추론 수를 허용하지 않고 중단
-                        raise ValueError("OBSERVATION_PERSON_LIMIT")
-                    # 자세 관측 실행 전 처리 기한과 취소 확인
-                    checkpoint("POSE")
-                    # 대응된 사람의 원본 영역 관절 좌표 추정과 입력 일치 확인
-                    poses = personPoses(models.pose, sample.rgb, people)
-                    # 유효한 자세 원시 좌표와 모델 점수 보존
-                    frame_record["poses"] = [item.record() for item in poses]
-                    # 관측 사건 연결 전 처리 기한과 취소 확인
-                    checkpoint("OBSERVATION_LINKS")
-                    # 역할·관절 근거로 심판 관련 화면 신호 가설 갱신
-                    officials = official_observer.officials(frame, roles, poses)
-                    # 사람 검출의 화면 근접 구간을 중립적으로 갱신
-                    interactions = interaction_tracker.interactions(frame, roles)
-                    # 근접과 심판 신호의 시간 관계를 인과 확정 없이 연결
-                    links = linker.links(frame, interactions, officials)
-                    # 같은 원본 프레임의 심판·근접·시간 연결 관측 결합
-                    frame_record.update(
-                        officials=list(officials),
-                        interactions=list(interactions),
-                        links=list(links),
-                    )
-                    # 이월 관측을 켠 실행에서만 끊긴 쌍을 별도 키로 기록
-                    if carry_tracker is not None:
-                        # 이월 관측 실행 전 처리 기한과 취소 확인
-                        checkpoint("CARRY")
-                        # 기존 관측을 바꾸지 않는 이월 쌍과 추가 자세 결합
-                        frame_record.update(
-                            carryRecord(
-                                carry_tracker, models.pose, frame, roles, interactions, poses
-                            )
-                        )
-                        # 원시 기록 저장 전 기존 단계 이름과 취소 확인 복귀
-                        checkpoint("OBSERVATION_LINKS")
-                    # 취소 요청과 전체 실행 기한 재확인
-                    deadline()
-                    # 완성한 프레임 원시 관측을 비공개 파일에 기록
-                    artifact.entry(frame_record)
-                    # 모든 관측 단계가 끝난 표본 수 증가
-                    processed += 1
-                    # 검출 대응이 성립한 역할 관측 수 누적
-                    role_count += len(selected)
-                    # 생성한 자세 관측 수 누적
-                    pose_count += len(poses)
-                    # 요약 집계 단계로 현재 진단 상태 갱신
-                    stage = "SUMMARY"
-                    # 여러 표본에서 지속된 심판 신호만 요약 저장소에 반영
-                    officials_retained.entries(
-                        [
-                            officialEpisode(item, source_sha256)
-                            for item in officials
-                            if item["sustained"]
-                        ]
-                    )
-                    # 현재 화면 근접 사건의 최신 구간 요약 반영
-                    interactions_retained.entries(interactions)
-                    # 근접과 심판 관측의 시간 연결 요약 반영
-                    links_retained.entries(links)
-                    # 표본 처리 진행률을 받을 함수 존재 여부 확인
-                    if progress is not None:
-                        # 진행 알림 처리 단계를 실패 진단에 기록
-                        stage = "PROGRESS"
-                        # 처리 표본 수와 대상 수 및 현재 원본 시각 전달
-                        progress(
-                            {
-                                "processedSamples": processed,
-                                "expectedSamples": planned,
-                                "timestampMs": sample.timestamp_ms,
-                            }
-                        )
-                    # 완료한 표본 기록을 해제하여 다음 디코딩 실패와 구별
-                    frame_record = None
-                    # 다음 프레임 디코딩 단계로 진단 상태 갱신
+
+            if batch_capable:
+                # 생산자 스레드가 영상 열기를 마친 뒤 진단 단계를 복호화로 전환
+                def markDecoding() -> None:
+                    nonlocal stage
                     stage = "DECODING"
 
-                if batch_capable:
-                    # 프리페치 스레드에서 표본을 모아 검출·역할을 일괄 추론하고 순서대로 처리
-                    batch: list[Any] = []
+                # 프리페치 스레드에서 표본을 모아 검출·역할을 일괄 추론하고 순서대로 처리
+                batch: list[Any] = []
 
-                    # 누적된 마이크로배치의 일괄 검출·역할 추론과 순차 기록 실행
-                    def batchResult(items: list[Any]) -> None:
-                        if not items:
-                            return
-                        # 배치 경계 취소·기한 확인
-                        deadline()
-                        rgbs = [item.rgb for item in items]
-                        # 일괄 추론 예외 시 단건 경로로 폴백해 정확한 프레임 단위 실패 단계 보존
-                        try:
-                            batch_detections = detector_batch_fn(rgbs)
-                            batch_roles = role_batch_fn(rgbs)
-                        except Exception:
-                            batch_detections = None
-                            batch_roles = None
-                        if (
-                            batch_detections is not None
-                            and batch_roles is not None
-                            and len(batch_detections) == len(items)
-                            and len(batch_roles) == len(items)
+                # 누적된 마이크로배치의 일괄 검출·역할 추론과 순차 기록 실행
+                def batchResult(items: list[Any]) -> None:
+                    if not items:
+                        return
+                    # 배치 경계 취소·기한 확인
+                    deadline()
+                    rgbs = [item.rgb for item in items]
+                    # 일괄 추론 예외 시 단건 경로로 폴백해 정확한 프레임 단위 실패 단계 보존
+                    try:
+                        batch_detections = detector_batch_fn(rgbs)
+                        batch_roles = role_batch_fn(rgbs)
+                    except Exception:
+                        batch_detections = None
+                        batch_roles = None
+                    if (
+                        batch_detections is not None
+                        and batch_roles is not None
+                        and len(batch_detections) == len(items)
+                        and len(batch_roles) == len(items)
+                    ):
+                        for item, dets, role_pair in zip(
+                            items, batch_detections, batch_roles, strict=True
                         ):
-                            for item, dets, role_pair in zip(
-                                items, batch_detections, batch_roles, strict=True
-                            ):
-                                sampleResult(item, dets, role_pair)
-                        else:
-                            for item in items:
-                                sampleResult(item)
+                            sampleResult(item, dets, role_pair)
+                    else:
+                        for item in items:
+                            sampleResult(item)
 
-                    for sample in sampleQueue(reader, buffer_size=_INFERENCE_BATCH):
-                        # 표본 해상도가 바뀌면 기존 배치 먼저 처리
-                        if batch and sample.rgb.shape != batch[0].rgb.shape:
-                            batchResult(batch)
-                            batch = []
-                        batch.append(sample)
-                        remaining_quota = max(1, MAX_PROCESSED_FRAMES - processed)
-                        if len(batch) >= min(_INFERENCE_BATCH, remaining_quota):
-                            batchResult(batch)
-                            batch = []
-                    batchResult(batch)
-                else:
-                    # 단일 모델 대역 환경에서는 기존 단건 순차 경로 유지
+                # 생산자 스레드 단독으로 판독기 열기와 복호화와 닫기를 소유
+                for sample in sampleQueue(
+                    reader, buffer_size=_INFERENCE_BATCH, on_open=markDecoding
+                ):
+                    # 표본 해상도가 바뀌면 기존 배치 먼저 처리
+                    if batch and sample.rgb.shape != batch[0].rgb.shape:
+                        batchResult(batch)
+                        batch = []
+                    batch.append(sample)
+                    remaining_quota = max(1, MAX_PROCESSED_FRAMES - processed)
+                    if len(batch) >= min(_INFERENCE_BATCH, remaining_quota):
+                        batchResult(batch)
+                        batch = []
+                batchResult(batch)
+            else:
+                # 단일 모델 대역 환경에서는 기존 단건 순차 경로 유지
+                with reader:
+                    # 다음 프레임 디코딩 단계로 진단 상태 갱신
+                    stage = "DECODING"
                     for sample in reader:
                         sampleResult(sample)
             # 전체 표본 읽기 종료 후 마무리 단계 기록
@@ -1021,6 +1142,7 @@ def observations(
             ),
         },
         "models": compact_models,
+        **({"auxiliaryModels": auxiliary_models} if auxiliary_models else {}),
         "artifact": artifact.metadata(),
         "summary": {
             "roleObservationCount": role_count,

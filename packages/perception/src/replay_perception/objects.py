@@ -404,7 +404,12 @@ class _Support:
 class OfficialObserver:
 
     # 초기 상태·입력 계약 구성
-    def __init__(self) -> None:
+    def __init__(self, *, max_gap_ms: int = MAX_GAP_MS) -> None:
+        # 허용 공백 상한 밀리초 유효성 확인
+        if type(max_gap_ms) is not int or max_gap_ms <= 0:
+            raise ValueError("MAX_GAP_INVALID")
+        # 허용 공백 상한 밀리초 보관
+        self._max_gap_ms = max_gap_ms
         # 활성을 모를 빈 자료 생성
         self._active: dict[tuple, _Support] = {}
         # 마지막 밀리초를 아직 없는 상태로 초기화
@@ -473,6 +478,9 @@ class OfficialObserver:
             if detection is None or detection.label != "person" or detection.box != pose.source_box:
                 # 자세 원본 불일치 오류 알림
                 raise ValueError("POSE_SOURCE_MISMATCH")
+        # 자세 목록이 있으면 삼원색 영상 유효성 선확인
+        if poses:
+            image(sample.rgb)
         # 출력·현재를 다음 항목으로 구성
         output, current = [], {}
         # 자세 목록에서 자세를 하나씩 읽음
@@ -481,10 +489,21 @@ class OfficialObserver:
             detection = detections[pose.detection_id]
             # 역할에 자세의 검출 식별자의 키에 해당하는 값 저장
             role = by_role.get(pose.detection_id)
-            # 객체 목록에 손 주변 객체 목록 처리 결과 저장
-            objects = heldObjects(sample.rgb, pose)
-            # 맥락에 경기장 맥락 처리 결과 저장
-            context = pitchContext(sample.rgb, pose)
+            # 심판 역할 가설과 일치하는 추적 객체인지 확인
+            is_referee = (
+                role is not None
+                and role.status == "MATCHED"
+                and role.role == "referee"
+            )
+            # 심판 역할이 아닌 추적 객체는 손 물체와 경기장 경계선 연산 생략
+            if is_referee:
+                # 객체 목록에 손 주변 객체 목록 처리 결과 저장
+                objects = heldObjects(sample.rgb, pose)
+                # 맥락에 경기장 맥락 처리 결과 저장
+                context = pitchContext(sample.rgb, pose)
+            else:
+                objects = ()
+                context = {"state": "UNKNOWN", "reason": "NON_REFEREE_SKIPPED"}
             # 팔 목록에 판정 의미를 부여하지 않은 양팔 기하 관측 저장
             arms = armObservations(pose, sample.rgb.shape[1], sample.rgb.shape[0])
             # 종류 목록에 객체 목록에서 조건에 맞는 항목을 모은 값 저장
@@ -519,7 +538,7 @@ class OfficialObserver:
             support = _Support(ms, relative_time, relative_time, 1)
             # 이전이 있는지 및 수치 연산 결과 및 반올림 없는 유리수의 이하 조건 확인
             if previous is not None and relative_time - previous.last_time <= Fraction(
-                MAX_GAP_MS, 1000
+                self._max_gap_ms, 1000
             ):
                 # 지지 관측에 지지 관측 처리 결과 저장
                 support = _Support(

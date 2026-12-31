@@ -70,14 +70,14 @@ describe.skipIf(!process.env.DATABASE_URL)("장면 지표와 접촉 지표", () 
         job = randomUUID();
         await database.sql`insert into anonymous_sessions (id, token_hash, created_at, expires_at) values (${session}, ${hash(session)}, ${now}, ${expires})`;
         await database.sql`insert into video_assets (id, anonymous_session_id, object_key, content_sha256, content_type, size_bytes, status, rights_confirmed_at, created_at, expires_at) values (${video}, ${session}, ${video}, ${hash(video)}, 'video/mp4', 100, 'VALID', ${now}, ${now}, ${expires})`;
-        await database.sql`insert into analyses (id, anonymous_session_id, video_asset_id, status, retention_class, created_at, expires_at) values (${analysis}, ${session}, ${video}, 'CANDIDATES_READY', 'TEMPORARY', ${now}, ${expires})`;
+        await database.sql`insert into analyses (id, anonymous_session_id, video_asset_id, source_fingerprint, status, retention_class, created_at, expires_at) values (${analysis}, ${session}, ${video}, ${hash(video)}, 'CANDIDATES_READY', 'TEMPORARY', ${now}, ${expires})`;
         await database.sql`
           insert into processing_jobs (
             id, analysis_id, job_type, status, payload_version, job_revision, attempt, max_attempts,
             stage, progress_percent, created_at, updated_at
           ) values (
-            ${job}, ${analysis}, 'ANALYZE_VIDEO', 'QUEUED'::job_status, 1, 1, 0, 3,
-            'QUEUED'::job_stage, 0, ${now}, ${now}
+            ${job}, ${analysis}, 'ANALYZE_VIDEO', 'SUCCEEDED'::job_status, 1, 1, 0, 3,
+            'SUCCEEDED'::job_stage, 100, ${now}, ${now}
           )`;
         await database.sql`
           insert into incident_candidates (
@@ -128,7 +128,13 @@ describe.skipIf(!process.env.DATABASE_URL)("장면 지표와 접촉 지표", () 
     };
 
     // 쌍 관측 행 저장
-    const rows = async (...samples: readonly Sample[]) => {
+    const rowsWith = async (
+        options: Readonly<{ jobId?: string; jobRevision?: number; sourceSha256?: Buffer }>,
+        ...samples: readonly Sample[]
+    ) => {
+        const targetJob = options.jobId ?? job;
+        const targetRevision = options.jobRevision ?? 1;
+        const targetSource = options.sourceSha256 ?? hash(video);
         for (const sample of samples) {
             const observation = {
                 startMs: sample.startMs ?? sample.endMs,
@@ -156,12 +162,15 @@ describe.skipIf(!process.env.DATABASE_URL)("장면 지표와 접촉 지표", () 
                 analysis_id, job_id, job_revision, source_sha256, artifact_sha256, schema_version,
                 observation_id, candidate_id, content_sha256, observation, reasons, created_at, expires_at
               ) values (
-                ${analysis}, ${job}, 1, ${hash("source")}, ${hash("artifact")}, 'private-incidents-v1',
+                ${analysis}, ${targetJob}, ${targetRevision}, ${targetSource}, ${hash("artifact")}, 'private-incidents-v1',
                 ${randomUUID()}, 'candidate', ${hash("content")}, ${JSON.stringify(observation)}::jsonb,
                 '[]'::jsonb, ${sample.expired ? oldStart : now}, ${sample.expired ? oldEnd : expires}
               )`;
         }
     };
+
+    // 기본 완료 작업에 쌍 관측 행 저장
+    const rows = async (...samples: readonly Sample[]) => rowsWith({}, ...samples);
 
     // 소리 신호 목록을 담은 인식 실행 기록 저장
     const sounds = async (...cues: readonly { startMs: number; kind?: string }[]) => {
@@ -176,7 +185,7 @@ describe.skipIf(!process.env.DATABASE_URL)("장면 지표와 접촉 지표", () 
             created_at, expires_at
           ) values (
             ${analysis}, ${job}, 1, 'perception-run-v2', 'video-local-observers-av-v1',
-            ${hash("source")}, ${key}, ${artifact}, 100, '[{}, {}, {}]'::jsonb,
+            ${hash(video)}, ${key}, ${artifact}, 100, '[{}, {}, {}]'::jsonb,
             ${JSON.stringify(summary)}::jsonb, ${now}, ${expires}
           )`;
     };
@@ -414,5 +423,40 @@ describe.skipIf(!process.env.DATABASE_URL)("장면 지표와 접촉 지표", () 
         const { scene, contact } = await metrics();
         expect(scene?.contactFallFrames).toBe(1);
         expect(contact?.contactFallFrames).toBe(0);
+    });
+
+    it("다중 리비전과 작업 유형에서 최신 ENRICH_PERCEPTION 관측만 집계", async () => {
+        const enrichJob = randomUUID();
+        await database.sql`
+          insert into processing_jobs (
+            id, analysis_id, job_type, status, payload_version, job_revision, attempt, max_attempts,
+            stage, progress_percent, created_at, updated_at
+          ) values (
+            ${enrichJob}, ${analysis}, 'ENRICH_PERCEPTION', 'SUCCEEDED'::job_status, 1, 2, 0, 3,
+            'SUCCEEDED'::job_stage, 100, ${now}, ${now}
+          )`;
+        await rows({ endMs: 2000, pitch: 0.3, tilt: 50 });
+        await rowsWith(
+            { jobId: enrichJob, jobRevision: 2 },
+            { endMs: 2100, pitch: 1.2, tilt: 15 }
+        );
+        const { scene, contact } = await metrics();
+        expect(scene).toMatchObject({ obsCount: 1, minPitchDistM: 1.2, maxTilt: 15 });
+        expect(contact).toMatchObject({ closeContactFrames: 0, contactFallFrames: 0 });
+    });
+
+    it("미완료 작업과 원본 해시 불일치 관측은 지표에서 제외", async () => {
+        const queuedJob = randomUUID();
+        await database.sql`
+          insert into processing_jobs (
+            id, analysis_id, job_type, status, payload_version, job_revision, attempt, max_attempts,
+            stage, progress_percent, created_at, updated_at
+          ) values (
+            ${queuedJob}, ${analysis}, 'ENRICH_PERCEPTION', 'QUEUED'::job_status, 1, 2, 0, 3,
+            'QUEUED'::job_stage, 0, ${now}, ${now}
+          )`;
+        await rowsWith({ jobId: queuedJob, jobRevision: 2 }, { endMs: 2000, pitch: 0.4, tilt: 45 });
+        await rowsWith({ sourceSha256: hash("other-video") }, { endMs: 2200, pitch: 0.5, tilt: 45 });
+        expect(await metrics()).toEqual({ scene: null, contact: null });
     });
 });

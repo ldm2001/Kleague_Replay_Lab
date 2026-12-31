@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { observationData } from "@replay/shared-types";
+import { crossCheckData, observationData } from "@replay/shared-types";
 import { reviewFacts, reviewValues } from "../../src/components/FactPanel/model";
 import { judgment } from "../fixtures/result";
 
@@ -35,5 +35,25 @@ describe("영상 관찰 계약", () => {
         expect(observationData({ ...value, timestamps: [] })).toBe(false);
         // 관측 자료 결과의 기대값 거짓 일치 확인
         expect(observationData({ ...value, timestamps: [NaN] })).toBe(false);
+    });
+    it("사후 교차 대조 응답 형식 검증", () => {
+        const value = {
+            schemaVersion: "scene-crosscheck-v1",
+            model: "gemini-3.5-flash-lite",
+            verdict: "AGREE",
+            sceneType: "OFFSIDE_FLAG",
+            cues: ["ASSISTANT_FLAG"],
+            confidence: 0.86,
+            summary: "부심이 깃발을 들고 경기가 멈춘 장면",
+            timestamps: [1200, 2400]
+        };
+        expect(crossCheckData(value)).toBe(true);
+        expect(observationData(value)).toBe(true);
+        expect(crossCheckData({ ...value, verdict: "FOUL" })).toBe(false);
+        expect(crossCheckData({ ...value, sceneType: "INVALID" })).toBe(false);
+        expect(crossCheckData({ ...value, cues: ["BAD_CUE"] })).toBe(false);
+        expect(crossCheckData({ ...value, confidence: 1.5 })).toBe(false);
+        expect(crossCheckData({ ...value, summary: "   " })).toBe(false);
+        expect(crossCheckData({ ...value, timestamps: [] })).toBe(false);
     });
 });

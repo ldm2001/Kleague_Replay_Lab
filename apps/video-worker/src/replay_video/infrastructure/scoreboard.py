@@ -212,21 +212,22 @@ class ScoreboardReader:
         spans = self.spans(present)
         if not spans:
             return self.absence("NO_SPAN", diagnostics)
-        # 득점 표시가 없어 지원 방송 배치를 확인하지 못한 관측의 보류
-        if goals == 0:
-            return self.absence("LAYOUT_UNVERIFIED", diagnostics)
         states, changes = self.changes(present, spans)
         # 점수 칸 하나라도 읽히지 않아 변화 유무를 말할 수 없는 관측의 보류
         if not all(states.values()):
             return self.absence("CELL_UNSTABLE", diagnostics)
         if len(spans) > MAX_SPANS or len(changes) > MAX_CHANGES:
             return self.absence("LIMIT_EXCEEDED", diagnostics)
+        result = self.result(states, spans[-1][1])
+        # 득점 표시와 점수 변화와 종료 결과가 모두 없으면 배치 미확인으로 보류
+        if goals == 0 and len(changes) == 0 and result is None:
+            return self.absence("LAYOUT_UNVERIFIED", diagnostics)
         return {
             "method": SCOREBOARD_METHOD,
             "status": "OBSERVED",
             "spans": [{"startMs": start, "endMs": end} for start, end in spans],
             "changes": changes,
-            "result": self.result(states, spans[-1][1]),
+            "result": result,
             "diagnostics": diagnostics,
         }
 

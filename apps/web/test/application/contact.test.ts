@@ -354,10 +354,10 @@ describe("goal overlap rule", () => {
         scenes(candidates, open).map((item) => item.id);
 
     it("keeps a scene whistled before the goal range", () => {
-        // 휘슬이 득점 구간보다 앞서고 겹침이 짧으면 유지와 득점 직전 표지 제외 확인
+        // 휘슬이 득점 구간보다 앞서고 접촉 근거가 없으면 휘슬 중단으로 유지하고 득점 직전 표지 제외 확인
         const [scene, ...rest] = scenes([whistled(103000), goal(105000, 125000)]);
         expect(rest).toEqual([]);
-        expect(scene).toMatchObject({ id: "cand-hot", kind: "DUEL_CONTACT" });
+        expect(scene).toMatchObject({ id: "cand-hot", kind: "WHISTLE_STOP" });
         expect(scene?.cues).not.toHaveProperty("nearGoal");
     });
 
@@ -457,12 +457,14 @@ describe("goal overlap rule", () => {
     });
 
     it("ignores a goal after the whistle for the goal mark", () => {
-        // 득점 전개 공개 상태에서도 휘슬 뒤에 시작한 득점만 직전 전개에서 제외 확인
-        const mark = (whistleMs: number) =>
-            scenes([whistled(whistleMs), goal(104000, 124000)], true)[0]?.cues?.nearGoal;
-        expect(mark(103999)).toBeUndefined();
-        expect(mark(104000)).toBe(true);
+        // 짧은 꼬리 겹침은 제외하고 충분한 겹침이 있는 득점 중 휘슬 이전 득점만 직전 전개에서 제외 확인
+        const mark = (whistleMs: number, startMs = 102000) =>
+            scenes([whistled(whistleMs), goal(startMs, 124000)], true)[0]?.cues?.nearGoal;
+        expect(mark(101999)).toBeUndefined();
+        expect(mark(102000)).toBe(true);
         expect(mark(105000)).toBe(true);
+        // 2초 꼬리 겹침만 있는 장면은 직전 전개 표지에서 제외 확인
+        expect(mark(104000, 104000)).toBeUndefined();
     });
 
     it("drops a goal replay after the goal graphic", () => {
@@ -587,9 +589,9 @@ describe("holding scene ground", () => {
         const early = { whistleMs: 101000, whistleCount: 1 };
         const after = { whistleMs: 104500, whistleCount: 1 };
         expect(kind({ holdWhistleMs: 104500 }, after)).toBe("HOLDING_REVIEW");
-        expect(kind({ holdWhistleMs: null }, early)).toBe("DUEL_CONTACT");
-        // 멈춰 선 쌍은 휘슬이 뒤따라도 잡기 장면에서 제외 확인
-        expect(kind({ holdWhistleMs: 104500, hypSpeedRatio: 0.28 }, after)).toBe("DUEL_CONTACT");
+        expect(kind({ holdWhistleMs: null }, early)).toBe("WHISTLE_STOP");
+        // 멈춰 선 쌍은 휘슬이 뒤따라도 잡기 장면에서 제외하고 휘슬 중단으로 분류 확인
+        expect(kind({ holdWhistleMs: 104500, hypSpeedRatio: 0.28 }, after)).toBe("WHISTLE_STOP");
     });
 
     it("writes the whistle right after the hold on the card", () => {

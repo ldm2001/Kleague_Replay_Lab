@@ -36,6 +36,8 @@
 .primary-action:disabled {    cursor: wait;    opacity: .62;    }
 .upload-module[aria-busy="false"] .primary-action:disabled {    cursor: not-allowed;    }
 .primary-action span {    margin-right: 7px;    }
+.rights-consent {    display: flex;    align-items: flex-start;    gap: 8px;    margin-top: 12px;    color: var(--muted);    font-size: 11px;    line-height: 1.5;    cursor: pointer;    }
+.rights-consent input {    flex: 0 0 auto;    width: 15px;    height: 15px;    margin-top: 2px;    accent-color: var(--green);    }
 
 @media (max-width: 700px) {
     .upload-module {    min-height: auto;    padding: 22px;    }

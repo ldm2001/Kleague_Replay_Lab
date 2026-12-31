@@ -5,6 +5,7 @@ import os
 import json
 import hashlib
 import base64
+import shutil
 import stat
 import tempfile
 import threading
@@ -857,6 +858,11 @@ def report(
             "tracking": item.get("tracking"),
             "sceneEvent": item.get("scene_event"),
             "broadcastCue": item.get("broadcast_cue"),
+            **(
+                {"observation": item["observation"]}
+                if item.get("observation") is not None
+                else {}
+            ),
         }
         for item in value["candidates"]
     ]
@@ -937,6 +943,21 @@ def cacheTrim(cache_dir: Path, max_files: int = 4) -> None:
     except OSError:
         pass
 
+# 하드링크가 다른 마운트에서 실패하면 임시 복사 후 원자 교체로 안전 연결
+def linkOrCopy(source: Path, target: Path) -> None:
+    try:
+        os.link(source, target)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        temp_copy = target.parent / f".{target.name}-{os.getpid()}-{threading.get_ident()}.tmp"
+        try:
+            shutil.copy2(source, temp_copy)
+            os.replace(temp_copy, target)
+        except BaseException:
+            temp_copy.unlink(missing_ok=True)
+            raise
+
 # 같은 호스트에서 1단계가 내려받은 원본 영상을 2단계 보강이 하드링크로 재사용
 def sourceFile(
     api: WorkerApi,
@@ -967,20 +988,20 @@ def sourceFile(
         return
     cache_key = hashlib.sha256(object_key.encode("utf-8")).hexdigest()
     cached = cache_root / f"{cache_key}.mp4"
-    # 이미 내려받은 원본 캐시가 있으면 하드링크로 즉시 연결
+    # 이미 내려받은 원본 캐시가 있으면 하드링크 또는 원자 복사로 연결
     if cached.is_file() and cached.stat().st_size > 0:
         try:
-            os.link(cached, target)
+            linkOrCopy(cached, target)
             os.utime(cached, None)
             return
         except OSError:
             target.unlink(missing_ok=True)
-    # 캐시가 없으면 임시 파일에 다운로드한 뒤 원자 교체 후 하드링크 연결
+    # 캐시가 없으면 임시 파일에 다운로드한 뒤 원자 교체 후 연결
     temp_path = cache_root / f".{cache_key}-{os.getpid()}-{threading.get_ident()}.tmp"
     try:
         api.media(source_url, temp_path, check_cancelled=check_cancelled)
         os.replace(temp_path, cached)
-        os.link(cached, target)
+        linkOrCopy(cached, target)
         cacheTrim(cache_root)
     except BaseException:
         temp_path.unlink(missing_ok=True)

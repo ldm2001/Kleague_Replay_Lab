@@ -878,4 +878,58 @@ def test_existing_output(tmp_path):
         sound.publication(source_and_report, {"status": "COMPLETE"})
 
     # 원본과 출력이 겹치는 파일 경로의 내용이 예상 계약과 일치하는지 확인
+    # 출력이 원본 경로여도 기존 파일 보존 확인
     assert source_and_report.read_bytes() == b"original media bytes"
+
+# 강한 저주파 군중 잡음 속 다중음 휘슬과 트릴 휘슬 포착 및 장시간 경적 제외 확인
+def test_broadband_and_warble_whistle_detection() -> None:
+    rng = np.random.default_rng(20261229)
+    n_samples = SAMPLE_RATE // 10
+    time_axis = np.arange(n_samples, dtype=np.float64) / SAMPLE_RATE
+    # 저주파에 집중된 함성·해설 배경 잡음 합성
+    raw_noise = rng.normal(0.0, 1.0, n_samples)
+    spec = np.fft.rfft(raw_noise)
+    freqs = np.fft.rfftfreq(n_samples, d=1 / SAMPLE_RATE)
+    spec *= np.where(freqs < 1_500, 1.8, 0.08)
+    crowd = np.fft.irfft(spec, n=n_samples)
+    crowd = crowd / max(np.std(crowd), 1e-9) * 0.25
+
+    # 함성 속 2.8kHz+3.3kHz 다중음 휘슬(전체 대역 비중 약 5.5퍼센트) 포착 확인
+    multi_whistle = 0.06 * (np.sin(2 * np.pi * 2_800 * time_axis) + np.sin(2 * np.pi * 3_300 * time_axis))
+    multi_measures = frameMeasures((crowd + multi_whistle)[:, None], SAMPLE_RATE)
+    assert multi_measures.is_whistle_like
+    assert multi_measures.band_power_ratio < 0.15
+
+    # 3.1kHz에 40Hz 진폭 트릴이 실린 구슬 휘슬 포착 확인
+    trill_env = 0.55 + 0.45 * np.sin(2 * np.pi * 40 * time_axis)
+    warble_whistle = 0.13 * trill_env * np.sin(2 * np.pi * 3_100 * time_axis)
+    warble_measures = frameMeasures((crowd + warble_whistle)[:, None], SAMPLE_RATE)
+    assert warble_measures.is_whistle_like
+
+    # 약한 2.45kHz 배음·저에너지 톤 배제 확인
+    weak_vocal = 0.02 * (np.sin(2 * np.pi * 2_450 * time_axis) + np.sin(2 * np.pi * 2_900 * time_axis))
+    assert not frameMeasures((crowd + weak_vocal)[:, None], SAMPLE_RATE).is_whistle_like
+
+    # 2.5초 초과 연속 사이렌·경적은 휘슬 단서에서 제외
+    long_cues = cueSequence([True] * 30, offset_ms=0)
+    assert long_cues == []
+
+# 470Hz 관악기 배음열 배제와 실제 주심 휘슬 유지 확인
+def test_brass_harmonic_comb_rejection() -> None:
+    n_samples = SAMPLE_RATE // 10
+    time_axis = np.arange(n_samples, dtype=np.float64) / SAMPLE_RATE
+    # 470Hz 기본음의 1~8차 등간격 배음열(2820·3290·3760Hz 포함) 합성
+    horn = sum((0.08 / (k**0.6)) * np.sin(2 * np.pi * 470.0 * k * time_axis) for k in range(1, 9))
+    assert not frameMeasures(horn[:, None], SAMPLE_RATE).is_whistle_like
+
+    # 3580·4130Hz 실제 주심 구슬 휘슬 대역과 저역 함성 속 광대역 휘슬 유지 확인
+    assert frameMeasures(toneFrame(3_580, 4_130), SAMPLE_RATE).is_whistle_like
+    rng = np.random.default_rng(20261230)
+    raw_noise = rng.normal(0.0, 1.0, n_samples)
+    spec = np.fft.rfft(raw_noise)
+    freqs = np.fft.rfftfreq(n_samples, d=1 / SAMPLE_RATE)
+    spec *= np.where(freqs < 1_500, 1.8, 0.08)
+    crowd = np.fft.irfft(spec, n=n_samples)
+    crowd = crowd / max(np.std(crowd), 1e-9) * 0.25
+    broad = 0.06 * (np.sin(2 * np.pi * 2_800 * time_axis) + np.sin(2 * np.pi * 3_300 * time_axis))
+    assert frameMeasures((crowd + broad)[:, None], SAMPLE_RATE).is_whistle_like

@@ -47,6 +47,14 @@ _CELL_CAP = 6.5
 _FALL_CAP = 4.5
 # 단일 격자 충돌 에너지 상한 정의
 _CLASH_CAP = 3.4
+# 비접촉 판별용 원시 잔디 마스크 상수와 색상 범위 정의
+_RAW_TURF_LOW = (25, 35, 35)
+_RAW_TURF_HIGH = (85, 255, 255)
+_RAW_MASK_WIDTH = 320
+_RAW_MASK_HEIGHT = 180
+_SEPARATION_IOU_MAX = 0.30
+_SEPARATION_GREEN_MIN = 0.72
+_SEPARATION_MIN_COLS = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,6 +175,66 @@ def pitchActors(
             balls.append((0.5 * (x1 + x2), 0.5 * (y1 + y2)))
     return (players, balls)
 
+# 외곽 채우기 없는 원시 녹색 잔디 픽셀 마스크 계산
+def rawGrassMask(bgr: np.ndarray) -> np.ndarray:
+    small = (
+        bgr
+        if bgr.shape[0] == _RAW_MASK_HEIGHT and bgr.shape[1] == _RAW_MASK_WIDTH
+        else cv2.resize(bgr, (_RAW_MASK_WIDTH, _RAW_MASK_HEIGHT), interpolation=cv2.INTER_AREA)
+    )
+    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    return cv2.inRange(hsv, _RAW_TURF_LOW, _RAW_TURF_HIGH)
+
+# 두 선수 상자 사이 수직 중첩 구간에 연속 녹색 잔디 띠가 보이는지 확인
+def bodiesSeparatedByGrass(
+    raw_green: np.ndarray,
+    first_box: tuple[float, float, float, float],
+    second_box: tuple[float, float, float, float],
+    width: int,
+    height: int,
+) -> bool:
+    if raw_green.size == 0 or width <= 0 or height <= 0:
+        return False
+    x1, y1, x2, y2 = first_box
+    u1, v1, u2, v2 = second_box
+    inter_x0, inter_y0 = max(x1, u1), max(y1, v1)
+    inter_x1, inter_y1 = min(x2, u2), min(y2, v2)
+    inter_area = max(0.0, inter_x1 - inter_x0) * max(0.0, inter_y1 - inter_y0)
+    union = (x2 - x1) * (y2 - y1) + (u2 - u1) * (v2 - v1) - inter_area
+    if union > 0 and inter_area / union >= _SEPARATION_IOU_MAX:
+        return False
+    if inter_y1 <= inter_y0:
+        return False
+    # 상하체 중앙 60퍼센트 영역만 사용해 발밑 잔디 착시 배제
+    pad_y = (inter_y1 - inter_y0) * 0.2
+    mh, mw = raw_green.shape[:2]
+    my0 = min(mh - 1, max(0, int((inter_y0 + pad_y) * mh / height)))
+    my1 = min(mh, max(my0 + 1, int((inter_y1 - pad_y) * mh / height)))
+    # 왼쪽 상자의 오른쪽 끝과 오른쪽 상자의 왼쪽 끝 사이 좁은 틈 검사
+    left_box, right_box = (first_box, second_box) if (x1 + x2) <= (u1 + u2) else (second_box, first_box)
+    gap_left = left_box[2]
+    gap_right = right_box[0]
+    if gap_right > gap_left:
+        mx0 = min(mw - 1, max(0, int(gap_left * mw / width)))
+        mx1 = min(mw, max(mx0 + 1, int(gap_right * mw / width)))
+    else:
+        mid_x = 0.5 * (gap_left + gap_right)
+        mx0 = min(mw - 1, max(0, int(mid_x * mw / width) - 1))
+        mx1 = min(mw, max(mx0 + 1, int(mid_x * mw / width) + 2))
+    strip = raw_green[my0:my1, mx0:mx1]
+    if strip.shape[1] < _SEPARATION_MIN_COLS or strip.shape[0] <= 0:
+        return False
+    col_ratio = np.count_nonzero(strip > 0, axis=0) / float(strip.shape[0])
+    run = 0
+    for ratio in col_ratio:
+        if float(ratio) >= _SEPARATION_GREEN_MIN:
+            run += 1
+            if run >= _SEPARATION_MIN_COLS:
+                return True
+        else:
+            run = 0
+    return False
+
 # 단일 프레임 검출 결과의 경기장 내부 격자 충돌 에너지와 단서 횟수 계산
 def frameEnergy(
     dets: Sequence[Any],
@@ -177,6 +245,7 @@ def frameEnergy(
     prev_players: list[tuple[float, float, float, float]] | None,
     *,
     teams: Sequence[str | None] | None = None,
+    raw_green: np.ndarray | None = None,
 ) -> tuple[float, int, int, int, list[tuple[float, float, float, float]] | None]:
     # 입력 해상도와 마스크 유효성 확인
     if width <= 0 or height <= 0 or mask.size == 0:
@@ -213,7 +282,7 @@ def frameEnergy(
     if standing:
         for idx, (cx, cy) in enumerate(centers):
             ph = heights[idx]
-            if ratios[idx] <= 1.12 and ph >= med_h * 0.35:
+            if ratios[idx] <= 0.95 and ph >= med_h * 0.35:
                 rivals = [
                     (scx, scy)
                     for s_idx, (scx, scy) in standing
@@ -244,6 +313,10 @@ def frameEnergy(
             gap_x = max(0.0, max(x1 - u2, u1 - x2))
             gap_y = max(0.0, max(y1 - v2, v1 - y2))
             if math.hypot(gap_x, gap_y) / avg_h > 0.08:
+                continue
+            if raw_green is not None and bodiesSeparatedByGrass(
+                raw_green, players[first], players[second], width, height
+            ):
                 continue
             cx2, cy2 = centers[second]
             mx = 0.5 * (cx1 + cx2)
@@ -680,10 +753,13 @@ def pitchHotspots(
     # 탐색 시작 전 취소 여부 확인
     if check_cancelled is not None:
         check_cancelled()
-    # 넓은 경기장 샷 기준 활성 탐색 구간 구성
+    # 넓은 경기장 샷 중 리플레이가 아닌 샷을 우선 탐색 대상으로 선택
     active_shots = pitchShots(shot_list)
     if not active_shots:
         return ()
+    live_shots = tuple(item for item in active_shots if item.is_replay is not True)
+    if live_shots:
+        active_shots = live_shots
     ranges = [
         (item.start_ms, item.end_ms, item.index)
         for item in sorted(active_shots, key=lambda shot: shot.start_ms)
@@ -698,12 +774,13 @@ def pitchHotspots(
     # 배치 누적과 경량 프레임별 상체 색상 기록 초기화
     batch_rgbs: list[np.ndarray] = []
     batch_bgrs: list[np.ndarray] = []
-    batch_meta: list[tuple[int, int, np.ndarray, tuple[int, int, int, int], int, int]] = []
+    batch_meta: list[tuple[int, int, np.ndarray, np.ndarray, tuple[int, int, int, int], int, int]] = []
     scanned: list[
         tuple[
             int,
             int,
             Any,
+            np.ndarray,
             np.ndarray,
             tuple[int, int, int, int],
             int,
@@ -721,7 +798,7 @@ def pitchHotspots(
         if check_cancelled is not None:
             check_cancelled()
         batch_dets = detector.batch(batch_rgbs)
-        for dets, bgr, (ts_ms, shot_index, mask, pbbox, fw, fh) in zip(
+        for dets, bgr, (ts_ms, shot_index, mask, raw_green, pbbox, fw, fh) in zip(
             batch_dets, batch_bgrs, batch_meta, strict=False
         ):
             players, _ = pitchActors(dets, mask, fw, fh)
@@ -731,7 +808,7 @@ def pitchHotspots(
                     lab = player_labs[idx]
                     if lab is not None:
                         calib_labs.append(lab)
-            scanned.append((ts_ms, shot_index, dets, mask, pbbox, fw, fh, player_labs))
+            scanned.append((ts_ms, shot_index, dets, mask, raw_green, pbbox, fw, fh, player_labs))
         batch_rgbs.clear()
         batch_bgrs.clear()
         batch_meta.clear()
@@ -768,7 +845,7 @@ def pitchHotspots(
             rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
             batch_rgbs.append(rgb)
             batch_bgrs.append(bgr)
-            batch_meta.append((ts_ms, shot_index, mask, pbbox, bgr.shape[1], bgr.shape[0]))
+            batch_meta.append((ts_ms, shot_index, mask, rawGrassMask(bgr), pbbox, bgr.shape[1], bgr.shape[0]))
             if len(batch_rgbs) >= BATCH_SIZE:
                 batchCollect()
                 if progress is not None:
@@ -783,7 +860,7 @@ def pitchHotspots(
     prev_players: list[tuple[float, float, float, float]] | None = None
     prev_shot: int | None = None
     prev_ts: int | None = None
-    for ts_ms, shot_index, dets, mask, pbbox, fw, fh, player_labs in scanned:
+    for ts_ms, shot_index, dets, mask, raw_green, pbbox, fw, fh, player_labs in scanned:
         if (
             prev_shot != shot_index
             or prev_ts is None
@@ -794,7 +871,7 @@ def pitchHotspots(
             [labTag(lab, palette) for lab in player_labs] if palette is not None else None
         )
         energy, falls, ball_duels, clashes, cur_players = frameEnergy(
-            dets, mask, pbbox, fw, fh, prev_players, teams=frame_teams
+            dets, mask, pbbox, fw, fh, prev_players, teams=frame_teams, raw_green=raw_green
         )
         records.append(EnergySample(ts_ms, shot_index, energy, falls, ball_duels, clashes))
         prev_players = cur_players

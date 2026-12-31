@@ -25,6 +25,9 @@ export interface Host {
     warn(line: string): void;
 }
 
+// 실제 실행 환경
+export const real: Host;
+
 // 임대 조회문 생성
 export function query(now: string): string;
 

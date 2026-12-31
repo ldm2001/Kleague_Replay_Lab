@@ -62,12 +62,10 @@ const reading = (board: Board, goal: Span, next: Span | undefined) => {
 
     // 상태와 근거 표지에 변화 수를 더한 결과 반환
     const label = (value: ScoreLabel) => ({ ...value, count: changes.length });
-    // 득점 표시 직전까지 보이던 점수판 확인
-    const handover = board.spans.some((span) => {
-        // 점수판이 사라진 뒤 득점 표시까지의 간격 계산
-        const gap = goal.startMs - span.endMs;
-        return gap >= 0 && gap <= HANDOVER_MS;
-    });
+    // 득점 표시 직전 또는 득점 표시와 겹쳐 보이던 점수판 확인
+    const handover = board.spans.some(
+        (span) => span.startMs <= goal.startMs && goal.startMs - span.endMs <= HANDOVER_MS
+    );
     // 직전 점수판이 없거나 결과 표시가 점수판과 다른 득점의 보류
     if (!handover || (!next && board.result?.sameAsLast === false)) {
         return label(UNSEEN);
@@ -136,6 +134,29 @@ export const scoreStates = (
     });
 };
 
+// 구간 목록에서 보호 구간을 절단해 남은 본방 표시 구간 반환
+const trimSpans = (spans: readonly Span[], cuts: readonly Span[]): Span[] => {
+    let remaining: Span[] = [...spans];
+    for (const cut of cuts) {
+        if (cut.endMs <= cut.startMs) continue;
+        const next: Span[] = [];
+        for (const span of remaining) {
+            if (span.endMs <= cut.startMs || span.startMs >= cut.endMs) {
+                next.push(span);
+                continue;
+            }
+            if (span.startMs < cut.startMs) {
+                next.push({ startMs: span.startMs, endMs: cut.startMs });
+            }
+            if (span.endMs > cut.endMs) {
+                next.push({ startMs: cut.endMs, endMs: span.endMs });
+            }
+        }
+        remaining = next;
+    }
+    return remaining;
+};
+
 // 후보 구간이 본방 화면이라는 점수판 근거 계산
 export const liveEvidence = (
     board: Scoreboard | null,
@@ -144,13 +165,9 @@ export const liveEvidence = (
 ): LiveEvidence => {
     // 점수판 관측이 없는 분석의 근거 보류
     if (board?.status !== "OBSERVED") return "NOT_OBSERVED";
-    // 득점 표시 직후 리플레이 위로 돌아왔을 수 있는 구간 제외
-    const spans = board.spans.filter(
-        (span) =>
-            !goals.some(
-                (goal) => goal.endMs <= span.startMs && span.startMs <= goal.endMs + RETURN_MS
-            )
-    );
+    // 득점 표시 직후 리플레이 보호 구간만 절단하고 뒤이은 본방 구간 보존
+    const cuts = goals.map((goal) => ({ startMs: goal.endMs, endMs: goal.endMs + RETURN_MS }));
+    const spans = trimSpans(board.spans, cuts);
     // 후보 구간의 길이 계산
     const length = target.endMs - target.startMs;
     // 후보 가운데 점수판이 보인 비율 계산

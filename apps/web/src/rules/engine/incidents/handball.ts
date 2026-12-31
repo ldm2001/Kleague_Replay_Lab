@@ -23,7 +23,7 @@ import {
 type PendingState = "UNDETERMINED" | "UNSUPPORTED" | "NOT_APPLICABLE";
 
 // 핸드볼 행위자 역할 구분 자료 구조 정의
-export type HandballActorRole = "player" | "goalkeeper" | "referee";
+export type HandballActorRole = "player" | "goalkeeper" | "referee" | "UNKNOWN";
 
 // 미완료 결론 구성
 const pending = (
@@ -506,6 +506,14 @@ export const handballVerdict = (
         }
         // 자기 페널티 지역 외부 확인 근거 저장
         keeperArea = insideArea;
+    } else if (input.actorRole !== "player") {
+        // 역할 미확인 상태에서 자기 페널티 지역 내부 여부의 근거 상태 확인
+        const insideArea = assertionState(context.insideOwnPenaltyArea, true);
+        // 자기 페널티 지역 내부에서 골키퍼 예외 배제 불가 시 성립과 재개 보류
+        if (insideArea.state === "CONFIRMED") {
+            // 행위자 역할 미확인 사유와 함께 성립과 재개 보류 반환
+            return pendingPair("HANDBALL_ACTOR_ROLE_UNDETERMINED");
+        }
     }
     // 고의적 공 향함 팔 움직임은 정상 속도와 전체 시간 구간 클립으로 검증
     const armMove = assertionState(obs.armMovesTowardBall, true, true);

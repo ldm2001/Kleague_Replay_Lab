@@ -38,3 +38,5 @@ class PipelinePorts:
     ) = None
     # 앞선 단일 스캔에서 함께 얻은 점수판 관측을 읽을 호출 계약
     scoreboard: Callable[[], dict | None] | None = None
+    # 파이프라인 종료나 예외 시 배경 자원을 정리할 호출 계약
+    close: Callable[[], None] | None = None

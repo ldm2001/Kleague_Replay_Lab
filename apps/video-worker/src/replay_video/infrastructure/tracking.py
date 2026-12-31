@@ -251,6 +251,87 @@ def observations(
                     broadcast_cue=cue,
                 )
             )
+    # 중계 편집 역추적 사건을 후보 목록에 병합하고 리플레이 내부 후보에 제외 표지 부여
+    editorial_items = summary.get("editorial_events", ())
+    replay_spans = [
+        (int(span[0]), int(span[1]))
+        for span in summary.get("replay_spans", ())
+    ]
+    for item in shots:
+        if item.is_replay is True:
+            replay_spans.append((item.start_ms, item.end_ms))
+    if replay_spans:
+        tagged_combined: list[Candidate] = []
+        for item in combined:
+            span_len = max(1, item.end_ms - item.start_ms)
+            rep_overlap = sum(
+                max(0, min(item.end_ms, r_end) - max(item.start_ms, r_start))
+                for r_start, r_end in replay_spans
+            )
+            if (
+                item.broadcast_cue is None
+                and "BROADCAST_VAR_OVERLAY" not in item.reasons
+                and rep_overlap / span_len >= 0.70
+                and "BROADCAST_REPLAY_SKIP" not in item.reasons
+            ):
+                tagged_combined.append(
+                    replace(item, reasons=tuple(dict.fromkeys((*item.reasons, "BROADCAST_REPLAY_SKIP"))))
+                )
+            else:
+                tagged_combined.append(item)
+        combined = tagged_combined
+    for event in editorial_items:
+        start = max(0, int(event["startMs"]))
+        end = min(metadata.duration_ms, int(event["endMs"])) if metadata.duration_ms > 0 else int(event["endMs"])
+        if end <= start:
+            continue
+        anchor = max(start, min(end, int(event["anchorMs"])))
+        reason = str(event["reason"])
+        shot_idx = int(event.get("shotIndex", 0))
+        overlap = next(
+            (
+                index
+                for index, item in enumerate(combined)
+                if item.broadcast_cue is None
+                and item.scene_event is None
+                and "BROADCAST_REPLAY_SKIP" not in item.reasons
+                and item.end_ms >= start
+                and item.start_ms <= end
+                and max(item.end_ms, end) - min(item.start_ms, start) <= 20_000
+            ),
+            None,
+        )
+        if overlap is not None:
+            existing = combined[overlap]
+            merged_start = min(existing.start_ms, start)
+            merged_end = max(existing.end_ms, end)
+            combined[overlap] = replace(
+                existing,
+                start_ms=merged_start,
+                end_ms=merged_end,
+                anchor_ms=max(merged_start, min(merged_end, anchor)),
+                confidence=max(existing.confidence, 0.75),
+                reasons=tuple(
+                    dict.fromkeys(
+                        (*existing.reasons, reason, "LOCAL_OBSERVER_EVIDENCE_REQUIRED")
+                    )
+                ),
+                shot_indices=tuple(dict.fromkeys((*existing.shot_indices, shot_idx))),
+            )
+        else:
+            combined.append(
+                Candidate(
+                    max((item.index for item in combined), default=0) + 1,
+                    "OTHER",
+                    start,
+                    end,
+                    anchor,
+                    0.75,
+                    "HIGH",
+                    (reason, "LOCAL_OBSERVER_EVIDENCE_REQUIRED"),
+                    (shot_idx,),
+                )
+            )
     # 화면 관측 단서가 연결된 최종 후보 묶음 반환
     return tuple(combined)
 

@@ -192,17 +192,25 @@ def enrichment(
     check_cancelled=None,
     rich=False,
     track_teams=None,
+    *,
+    artifact_sha256=None,
 ):
     # 모든 근거 참조의 기준 출력 경로 정규화
     root = Path(root).resolve()
     # 확장할 원시 관측 파일의 출력 경계 확인
     path = boundPath(root, artifact["path"])
-    # 압축 형식과 실제 크기 및 해시가 산출물 참조와 일치하는지 확인
+    # 압축 형식과 실제 크기 및 검증된 해시 확인
+    expected_sha = artifact.get("contentSha256")
+    verified_input = (
+        artifact_sha256
+        if isinstance(artifact_sha256, str) and artifact_sha256
+        else None
+    )
     if (
         artifact.get("contentType") != "application/gzip"
         or path.stat().st_size != artifact["sizeBytes"]
         or not 0 < path.stat().st_size <= MAX_COMPRESSED_BYTES
-        or digest(path) != artifact["contentSha256"]
+        or (verified_input if verified_input is not None else digest(path)) != expected_sha
     ):
         # 파일 내용과 참조 메타데이터가 일치하지 않는 산출물 거부
         raise ValueError("OBSERVATION_ARTIFACT_UNVERIFIED")
@@ -303,8 +311,31 @@ def enrichment(
     # 실패 여부와 무관하게 임시 파일을 정리할 보호 구간 시작
     try:
         # 임시 파일에 재현 가능한 시간 헤더의 빠른 압축 쓰기 스트림 열기
+        raw_hasher = hashlib.sha256()
+        out_hasher = hashlib.sha256()
+
+        # 압축 파일에 기록하면서 출력 바이트 해시를 동시 누적하는 래퍼
+        class HashingWriter:
+
+            # 출력 파일 객체 보관
+            def __init__(self, target_stream):
+                self._stream = target_stream
+
+            # 기록과 동시에 압축 출력 해시 갱신
+            def write(self, chunk):
+                out_hasher.update(chunk)
+                return self._stream.write(chunk)
+
+            # 내부 파일 오프셋 반환
+            def tell(self):
+                return self._stream.tell()
+
+            # 내부 버퍼 비움 위임
+            def flush(self):
+                return self._stream.flush()
+
         with os.fdopen(fd, "wb") as output, gzip.GzipFile(
-            fileobj=output, mode="wb", compresslevel=1, mtime=0
+            fileobj=HashingWriter(output), mode="wb", compresslevel=1, mtime=0
         ) as packed:
 
             # 행 크기·총 용량 확인 후 확장 산출물에 직렬화된 한 줄 기록
@@ -324,161 +355,179 @@ def enrichment(
                 # 검사한 관측 행을 압축 스트림에 기록
                 packed.write(data)
 
-            # 원시 관측 압축 파일을 줄 단위 읽기 스트림으로 열기
-            with gzip.open(path, "rb") as source:
-                # 원시 관측 출처 연결용 행 번호 초기화
-                line_number = 0
-                # 행 크기 초과를 탐지할 수 있는 범위까지만 압축 해제하여 읽음
-                while line := source.readline(MAX_ROW_BYTES + 1):
-                    # 현재 원시 관측의 실제 행 번호 증가
-                    line_number += 1
-                    # 대량 파일 처리 중 취소 검사 함수 존재 여부 확인
-                    if check_cancelled:
-                        # 취소된 작업의 근거 확장 처리 중단
-                        check_cancelled()
-                    # 압축 해제하여 읽은 원시 자료 크기 누적
-                    raw_bytes += len(line)
-                    # 행 크기와 전체 압축 해제 크기 상한 확인
-                    if len(line) > MAX_ROW_BYTES or raw_bytes > MAX_RAW_BYTES:
-                        # 과도한 압축 해제 또는 거대 행 입력 거부
-                        raise ValueError("OBSERVATION_INPUT_LIMIT")
-                    # 현재 원시 관측 행을 구조화 자료로 읽음
-                    row = json.loads(line)
-                    # 파일 첫 행의 원본 출처와 확장 헤더 처리
-                    if line_number == 1:
-                        # 첫 행이 예상한 원본 영상의 헤더인지 확인
-                        if row.get("kind") != "HEADER" or row.get("sourceSha256") != source_sha256:
-                            # 잘못된 헤더 또는 다른 원본의 파일 거부
-                            raise ValueError("OBSERVATION_HEADER_INVALID")
-                    # 이미 측정이 추가된 산출물을 다시 확장하는지 확인
-                    if str(row.get("kind", "")).startswith("INTERACTION_OBSERVATION"):
-                        # 중복 측정 확장 거부
-                        raise ValueError("OBSERVATION_ALREADY_ENRICHED")
-                    # 원시 관측의 자료 내용을 유지한 채 확장 파일에 복사
-                    entry(serial(row))
-                    # 파일 첫 행의 원본 출처와 확장 헤더 처리
-                    if line_number == 1:
-                        # 확장 방법 출처 또는 최종 처리 집계를 별도 기록으로 추가
-                        entry(serial(
-                            {
-                                "kind": "INTERACTION_OBSERVATION_HEADER",
-                                "schemaVersion": (
-                                    SCHEMA_V4
-                                    if pitch_mode
-                                    else (
-                                        SCHEMA_V3
-                                        if rich_mode
-                                        else (SCHEMA_V2 if compensated else SCHEMA_V1)
-                                    )
-                                ),
-                                "sourceSha256": source_sha256,
-                                "method": (
-                                    METHOD_V4
-                                    if pitch_mode
-                                    else (
-                                        METHOD_V3
-                                        if rich_mode
-                                        else (METHOD_V2 if compensated else METHOD)
-                                    )
-                                ),
-                                "upstreamArtifactSha256": artifact["contentSha256"],
-                                # 이번 측정에 사용한 실제 구현 파일 해시 보존
-                                "implementationSha256": {
-                                    "adapter": digest(Path(__file__)),
-                                    "measurements": digest(
-                                        Path(__file__).parent.parent / "domain/interactions.py"
+            # 원시 관측 압축 파일을 바이트 해시 누적과 함께 줄 단위로 읽음
+            with path.open("rb") as raw_stream:
+
+                # 읽기 도중 원시 압축 파일 해시를 동시에 누적하는 래퍼
+                class HashingReader:
+
+                    # 압축 파일 읽기 위임 및 해시 갱신
+                    def read(self, size=-1):
+                        chunk = raw_stream.read(size)
+                        if chunk:
+                            raw_hasher.update(chunk)
+                        return chunk
+
+                with gzip.GzipFile(fileobj=HashingReader(), mode="rb") as source:
+                    # 원시 관측 출처 연결용 행 번호 초기화
+                    line_number = 0
+                    # 행 크기 초과를 탐지할 수 있는 범위까지만 압축 해제하여 읽음
+                    while line := source.readline(MAX_ROW_BYTES + 1):
+                        # 현재 원시 관측의 실제 행 번호 증가
+                        line_number += 1
+                        # 대량 파일 처리 중 취소 검사 함수 존재 여부 확인
+                        if check_cancelled:
+                            # 취소된 작업의 근거 확장 처리 중단
+                            check_cancelled()
+                        # 압축 해제하여 읽은 원시 자료 크기 누적
+                        raw_bytes += len(line)
+                        # 행 크기와 전체 압축 해제 크기 상한 확인
+                        if len(line) > MAX_ROW_BYTES or raw_bytes > MAX_RAW_BYTES:
+                            # 과도한 압축 해제 또는 거대 행 입력 거부
+                            raise ValueError("OBSERVATION_INPUT_LIMIT")
+                        # 현재 원시 관측 행을 구조화 자료로 읽음
+                        row = json.loads(line)
+                        # 파일 첫 행의 원본 출처와 확장 헤더 처리
+                        if line_number == 1:
+                            # 첫 행이 예상한 원본 영상의 헤더인지 확인
+                            if row.get("kind") != "HEADER" or row.get("sourceSha256") != source_sha256:
+                                # 잘못된 헤더 또는 다른 원본의 파일 거부
+                                raise ValueError("OBSERVATION_HEADER_INVALID")
+                        # 이미 측정이 추가된 산출물을 다시 확장하는지 확인
+                        if str(row.get("kind", "")).startswith("INTERACTION_OBSERVATION"):
+                            # 중복 측정 확장 거부
+                            raise ValueError("OBSERVATION_ALREADY_ENRICHED")
+                        # 원시 관측의 자료 내용을 유지한 채 확장 파일에 복사
+                        entry(serial(row))
+                        # 파일 첫 행의 원본 출처와 확장 헤더 처리
+                        if line_number == 1:
+                            # 확장 방법 출처 또는 최종 처리 집계를 별도 기록으로 추가
+                            entry(serial(
+                                {
+                                    "kind": "INTERACTION_OBSERVATION_HEADER",
+                                    "schemaVersion": (
+                                        SCHEMA_V4
+                                        if pitch_mode
+                                        else (
+                                            SCHEMA_V3
+                                            if rich_mode
+                                            else (SCHEMA_V2 if compensated else SCHEMA_V1)
+                                        )
                                     ),
-                                },
-                                # 규정 판단 사실로 승인되지 않은 측정임을 명시
-                                "admission": "NOT_ADMITTED",
-                            }
-                        ))
-                    # 실패 기록으로 표본 연속성이 끊긴 경우 확인
-                    if row.get("kind") in ("FRAME_FAILURE", "RUN_FAILURE"):
-                        # 실패 구간을 가로질러 변위를 계산하지 않도록 이력 초기화
-                        engine.reset()
-                        carried.engine.reset()
-                    # 화면 표본이 아닌 메타데이터와 실패 기록인지 확인
-                    if row.get("kind") != "FRAME":
-                        # 원시 기록은 보존하되 화면 측정 생성만 건너뜀
-                        continue
-                    # 측정 대상으로 읽은 프레임 수 누적
-                    frames += 1
-                    # 프레임 처리 상한 확인
-                    if frames > MAX_FRAMES:
-                        # 지나치게 많은 표본의 확장 처리 중단
-                        raise ValueError("OBSERVATION_FRAME_LIMIT")
-                    # 현재 프레임의 원본 상대 시각 읽음
-                    ms = row["frame"]["timestampMs"]
-                    # 시작 포함·종료 제외 규칙으로 현재 시각의 샷 탐색
-                    matching = [s for s in shots if s.start_ms <= ms < s.end_ms]
-                    # 샷이 유일하면 샷 번호를 쓰고 모호하면 미연결 연속 구간 표시
-                    segment = (
-                        f"shot-{matching[0].index}"
-                        if len(matching) == 1
-                        else f"unmapped-{row['continuityId']}"
-                    )
-                    # 기존 행과 이월 행이 함께 쓰는 원시 행 출처와 근거 연결 준비
-                    link = partial(
-                        linkedRow,
-                        # 원시 파일 해시와 행 번호 및 행 해시 묶음
-                        upstream={
-                            "artifactSha256": artifact["contentSha256"],
-                            "lineNumber": line_number,
-                            "rowSha256": hashlib.sha256(line).hexdigest(),
-                        },
-                        media=media,
-                        ms=ms,
-                        mapped=len(matching) == 1,
-                    )
-                    # 현재 표본의 참여자 쌍별 중립 측정 생성
-                    for observation in engine.update(row, segment):
-                        # 관측 기록 예산이 이미 소진됐는지 확인
-                        if full:
-                            # 직렬화 없이 생략 관측 수만 누적
-                            omitted += 1
-                            # 다음 관측으로 이동
+                                    "sourceSha256": source_sha256,
+                                    "method": (
+                                        METHOD_V4
+                                        if pitch_mode
+                                        else (
+                                            METHOD_V3
+                                            if rich_mode
+                                            else (METHOD_V2 if compensated else METHOD)
+                                        )
+                                    ),
+                                    "upstreamArtifactSha256": artifact["contentSha256"],
+                                    # 이번 측정에 사용한 실제 구현 파일 해시 보존
+                                    "implementationSha256": {
+                                        "adapter": digest(Path(__file__)),
+                                        "measurements": digest(
+                                            Path(__file__).parent.parent / "domain/interactions.py"
+                                        ),
+                                    },
+                                    # 규정 판단 사실로 승인되지 않은 측정임을 명시
+                                    "admission": "NOT_ADMITTED",
+                                }
+                            ))
+                        # 실패 기록으로 표본 연속성이 끊긴 경우 확인
+                        if row.get("kind") in ("FRAME_FAILURE", "RUN_FAILURE"):
+                            # 실패 구간을 가로질러 변위를 계산하지 않도록 이력 초기화
+                            engine.reset()
+                            carried.engine.reset()
+                        # 화면 표본이 아닌 메타데이터와 실패 기록인지 확인
+                        if row.get("kind") != "FRAME":
+                            # 원시 기록은 보존하되 화면 측정 생성만 건너뜀
                             continue
-                        # 출처와 근거를 연결한 관측 한 건 직렬화
-                        data = link(observation)
-                        # 서버 색인의 관측 한 행 상한을 넘는지 확인
-                        if len(data) > MAX_OBSERVATION_BYTES:
-                            # 거대 관측 행은 기록하지 않고 생략 수만 누적
-                            omitted += 1
-                            # 다음 관측으로 이동
-                            continue
-                        # 관측 행 수 또는 바이트 예산 초과 여부 확인
-                        if count >= BUDGET_ROWS or kept + len(data) > BUDGET_BYTES:
-                            # 이후 관측을 모두 생략하도록 예산 소진 표시
-                            full = True
-                            # 예산을 넘은 관측의 생략 수 누적
-                            omitted += 1
-                            # 다음 관측으로 이동
-                            continue
-                        # 중복 없이 관측된 중립 후보 식별자 수집
-                        candidate_ids.add(observation["candidateId"])
-                        # 기록한 측정 관측 수 누적
-                        count += 1
-                        # 기록한 관측 행의 바이트 누계 증가
-                        kept += len(data)
-                        # 각 화면 측정의 성공과 누락 사유 집계
-                        for value in observation["measurements"].values():
-                            # 실제 수치가 생성된 측정만 성공 수에 합산
-                            measured += value["state"] == "MEASURED"
-                            # 측정 불가 사유별 빈도 누적
-                            for reason in value["reasons"]:
-                                # 같은 측정 불가 사유의 발생 수 증가
-                                missing[reason] = missing.get(reason, 0) + 1
-                        # 원시 행 출처와 미디어 근거를 연결한 중립 관측 기록
-                        entry(data)
-                    # 기존 행을 모두 측정한 뒤 이월 쌍의 행을 따로 보관
-                    carried.sample(row, segment, link)
-                # 헤더조차 없는 빈 입력 파일인지 확인
-                if not line_number:
-                    # 비어 있는 원시 관측 파일 거부
-                    raise ValueError("OBSERVATION_HEADER_MISSING")
-            # 처리 도중 원시 관측 파일이 변경되었는지 재확인
-            if digest(path) != artifact["contentSha256"]:
+                        # 측정 대상으로 읽은 프레임 수 누적
+                        frames += 1
+                        # 프레임 처리 상한 확인
+                        if frames > MAX_FRAMES:
+                            # 지나치게 많은 표본의 확장 처리 중단
+                            raise ValueError("OBSERVATION_FRAME_LIMIT")
+                        # 현재 프레임의 원본 상대 시각 읽음
+                        ms = row["frame"]["timestampMs"]
+                        # 닫힌 샷 구간으로 현재 시각을 매핑해 마지막 프레임 탈락 방지
+                        matching = [s for s in shots if s.start_ms <= ms <= s.end_ms]
+                        # 샷이 유일하면 샷 번호를 쓰고 모호하면 미연결 연속 구간 표시
+                        segment = (
+                            f"shot-{matching[0].index}"
+                            if len(matching) == 1
+                            else f"unmapped-{row['continuityId']}"
+                        )
+                        # 기존 행과 이월 행이 함께 쓰는 원시 행 출처와 근거 연결 준비
+                        link = partial(
+                            linkedRow,
+                            # 원시 파일 해시와 행 번호 및 행 해시 묶음
+                            upstream={
+                                "artifactSha256": artifact["contentSha256"],
+                                "lineNumber": line_number,
+                                "rowSha256": hashlib.sha256(line).hexdigest(),
+                            },
+                            media=media,
+                            ms=ms,
+                            mapped=len(matching) == 1,
+                        )
+                        # 현재 표본의 참여자 쌍별 중립 측정 생성
+                        for observation in engine.update(row, segment):
+                            # 관측 기록 예산이 이미 소진됐는지 확인
+                            if full:
+                                # 직렬화 없이 생략 관측 수만 누적
+                                omitted += 1
+                                # 다음 관측으로 이동
+                                continue
+                            # 출처와 근거를 연결한 관측 한 건 직렬화
+                            data = link(observation)
+                            # 서버 색인의 관측 한 행 상한을 넘는지 확인
+                            if len(data) > MAX_OBSERVATION_BYTES:
+                                # 거대 관측 행은 기록하지 않고 생략 수만 누적
+                                omitted += 1
+                                # 다음 관측으로 이동
+                                continue
+                            # 관측 행 수 또는 바이트 예산 초과 여부 확인
+                            if count >= BUDGET_ROWS or kept + len(data) > BUDGET_BYTES:
+                                # 이후 관측을 모두 생략하도록 예산 소진 표시
+                                full = True
+                                # 예산을 넘은 관측의 생략 수 누적
+                                omitted += 1
+                                # 다음 관측으로 이동
+                                continue
+                            # 중복 없이 관측된 중립 후보 식별자 수집
+                            candidate_ids.add(observation["candidateId"])
+                            # 기록한 측정 관측 수 누적
+                            count += 1
+                            # 기록한 관측 행의 바이트 누계 증가
+                            kept += len(data)
+                            # 각 화면 측정의 성공과 누락 사유 집계
+                            for value in observation["measurements"].values():
+                                # 실제 수치가 생성된 측정만 성공 수에 합산
+                                measured += value["state"] == "MEASURED"
+                                # 측정 불가 사유별 빈도 누적
+                                for reason in value["reasons"]:
+                                    # 같은 측정 불가 사유의 발생 수 증가
+                                    missing[reason] = missing.get(reason, 0) + 1
+                            # 원시 행 출처와 미디어 근거를 연결한 중립 관측 기록
+                            entry(data)
+                        # 기존 행을 모두 측정한 뒤 이월 쌍의 행을 따로 보관
+                        carried.sample(row, segment, link)
+                    # 헤더조차 없는 빈 입력 파일인지 확인
+                    if not line_number:
+                        # 비어 있는 원시 관측 파일 거부
+                        raise ValueError("OBSERVATION_HEADER_MISSING")
+                    # gzip 트레일러까지 읽어 전체 원본 바이트 해시 완결
+                    while tail := raw_stream.read(65536):
+                        raw_hasher.update(tail)
+            # 스트림으로 계산한 원시 관측 파일 해시 무결성 검증
+            actual_raw_sha = raw_hasher.hexdigest()
+            if actual_raw_sha != expected_sha:
+                if verified_input is not None:
+                    raise ValueError("OBSERVATION_ARTIFACT_UNVERIFIED")
                 # 출처가 바뀐 원시 관측의 확장 결과 게시 중단
                 raise ValueError("OBSERVATION_INPUT_CHANGED")
             # 연결에 사용한 모든 로컬 미디어 파일 무결성 재확인
@@ -535,7 +584,7 @@ def enrichment(
         result = {
             "path": target.relative_to(root).as_posix(),
             "contentType": "application/gzip",
-            "contentSha256": digest(temporary),
+            "contentSha256": out_hasher.hexdigest(),
             "sizeBytes": temporary.stat().st_size,
         }
         # 이미 존재하는 이름을 덮어쓰지 않고 완성된 파일만 공개

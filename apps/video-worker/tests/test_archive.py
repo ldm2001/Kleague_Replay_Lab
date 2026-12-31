@@ -311,3 +311,42 @@ def test_budget_bounds(tmp_path):
 def test_operating_port():
     # 비공개 관측 포트가 존재하는지 확인
     assert operating().private_observations is not None
+
+# 이미 계산된 원시 산출물 해시가 전달되면 중복 파일 재해싱을 생략하고 무결성 검증 유지 확인
+def test_enrichment_skips_redundant_artifact_hash(tmp_path, monkeypatch):
+    artifact, evidence, raw = setup(tmp_path)
+    hashed_paths = []
+    real_digest = interactions.digest
+
+    # 해시 호출 대상 경로 기록 대역
+    def spyDigest(path):
+        hashed_paths.append(Path(path).resolve())
+        return real_digest(path)
+
+    monkeypatch.setattr(interactions, "digest", spyDigest)
+    result = interactions.enrichment(
+        tmp_path,
+        artifact,
+        "a" * 64,
+        (Shot(0, 0, 1000),),
+        evidence,
+        artifact_sha256=artifact["contentSha256"],
+    )
+    output_path = (tmp_path / result["path"]).resolve()
+    assert raw.resolve() not in hashed_paths
+    assert output_path not in hashed_paths
+    assert result["contentSha256"] == hashlib.sha256(output_path.read_bytes()).hexdigest()
+    # 전달된 해시가 파일 실제 내용과 다르면 스트림 검증으로 차단되는지 확인
+    tampered_dir = tmp_path / "tampered"
+    tampered_dir.mkdir()
+    bad_artifact, bad_evidence, _ = setup(tampered_dir)
+    bad_artifact["contentSha256"] = "f" * 64
+    with pytest.raises(ValueError, match="OBSERVATION_ARTIFACT_UNVERIFIED"):
+        interactions.enrichment(
+            tampered_dir,
+            bad_artifact,
+            "a" * 64,
+            (Shot(0, 0, 1000),),
+            bad_evidence,
+            artifact_sha256="f" * 64,
+        )

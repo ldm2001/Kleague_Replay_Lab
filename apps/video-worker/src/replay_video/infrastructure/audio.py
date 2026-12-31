@@ -32,6 +32,33 @@ MIN_PEAK_RELATIVE_POWER = 0.1
 MIN_PEAK_SEPARATION_HZ = 150
 # 소리 단서로 기록할 최소 연속 양성 표본 수 정의
 MIN_CUE_FRAMES = 2
+# 사이렌과 경적 및 배경 음악을 배제할 최대 연속 양성 표본 수 정의
+MAX_CUE_FRAMES = 25
+# 함성 속 광대역 휘슬 탐색 대역과 톤 돌출 기준 정의
+MIN_BROAD_WHISTLE_HZ = 2_600
+MAX_BROAD_WHISTLE_HZ = 4_600
+MIN_BROAD_BAND_RATIO = 0.04
+MIN_TONAL_PROMINENCE = 120.0
+MIN_MEAN_PROMINENCE = 22.0
+MIN_WARBLE_BAND_RATIO = 0.05
+MIN_WARBLE_PROMINENCE = 150.0
+MIN_WARBLE_CONCENTRATION = 0.45
+MIN_BROAD_PEAK_SEPARATION_HZ = 120
+MIN_PEAK_CONCENTRATION = 0.40
+MIN_WARBLE_CV = 0.16
+MIN_ACTIVE_SUBFRAMES = 6
+# 관악기·응원가 등간격 배음열 및 저역 배음 밀도 배제 기준 정의
+HARMONIC_MIN_DIFF_HZ = 200.0
+HARMONIC_MAX_DIFF_HZ = 900.0
+HARMONIC_PAIR_MAX_DIFF_HZ = 700.0
+HARMONIC_SUB_MIN_HZ = 300.0
+HARMONIC_SUB_PROMINENCE = 20.0
+HARMONIC_PAIR_SUB_PROMINENCE = 12.0
+HARMONIC_SUB_MIN_REL_POWER = 0.01
+BRASS_BAND_MIN_HZ = 800.0
+BRASS_BAND_MAX_HZ = 2_400.0
+BRASS_PEAK_PROMINENCE = 50.0
+BRASS_PEAK_SEPARATION_HZ = 150.0
 # 과도한 원본 길이의 디코딩을 방지할 최대 시간 범위 정의
 MAX_DECODED_SPAN_MS = 4 * 60 * 60 * 1_000
 # 메타데이터 조회와 출력 대기 한 번의 시간 상한 정의
@@ -217,6 +244,112 @@ def peakIndices(
     # 선택된 피크를 낮은 주파수부터 정렬해 반환
     return tuple(sorted(float(band_frequencies_hz[index]) for index in selected))
 
+# 관악기·응원가의 등간격 배음열 및 저역 배음 밀도 여부 확인
+def harmonicComb(
+    power: np.ndarray,
+    frequencies_hz: np.ndarray,
+    peaks: tuple[float, ...],
+    *,
+    is_path_a: bool,
+) -> bool:
+    # 1) 광대역 3피크가 동일 간격의 정수 배음열인지 확인
+    if not is_path_a and len(peaks) == 3:
+        d1 = peaks[1] - peaks[0]
+        d2 = peaks[2] - peaks[1]
+        if abs(d1 - d2) <= 25.0 and HARMONIC_MIN_DIFF_HZ <= d1 <= HARMONIC_MAX_DIFF_HZ:
+            df = 0.5 * (d1 + d2)
+            harm = round(peaks[0] / df)
+            if harm >= 3 and abs(peaks[0] / df - harm) <= 0.15:
+                return True
+    # 2) 300~2400Hz 구간 하위 배음열 2회 이상 동시 관측 여부 확인
+    peak_power = (
+        max(float(power[int(np.argmin(np.abs(frequencies_hz - freq)))]) for freq in peaks)
+        if peaks
+        else 0.0
+    )
+    min_sub_power = peak_power * HARMONIC_SUB_MIN_REL_POWER
+    if len(peaks) >= 2 and min_sub_power > 0.0:
+        diffs = [peaks[j + 1] - peaks[j] for j in range(len(peaks) - 1)]
+        cand_dfs: set[float] = set()
+        for diff in diffs:
+            if HARMONIC_MIN_DIFF_HZ <= diff <= HARMONIC_MAX_DIFF_HZ:
+                cand_dfs.add(diff)
+            if 2.0 * HARMONIC_MIN_DIFF_HZ <= diff <= 2.0 * HARMONIC_MAX_DIFF_HZ:
+                cand_dfs.add(diff / 2.0)
+        for df in cand_dfs:
+            sub_hits = 0
+            for mult in (1, 2, 3, 4):
+                target = peaks[0] - mult * df
+                if target < HARMONIC_SUB_MIN_HZ:
+                    break
+                loc_mask = np.abs(frequencies_hz - target) <= 35.0
+                ring_mask = (np.abs(frequencies_hz - target) >= 60.0) & (
+                    np.abs(frequencies_hz - target) <= 250.0
+                )
+                if np.any(loc_mask) and np.any(ring_mask):
+                    loc_max = float(np.max(power[loc_mask]))
+                    if (
+                        loc_max >= min_sub_power
+                        and loc_max / max(float(np.median(power[ring_mask])), 1e-18)
+                        >= HARMONIC_SUB_PROMINENCE
+                    ):
+                        sub_hits += 1
+            if sub_hits >= 2:
+                return True
+    # 3) 광대역 3.4kHz 미만 2피크 정수 배음쌍의 직하 배음 확인
+    if not is_path_a and len(peaks) == 2 and peaks[0] < 3_400.0 and min_sub_power > 0.0:
+        df = peaks[1] - peaks[0]
+        if 250.0 <= df <= HARMONIC_PAIR_MAX_DIFF_HZ:
+            harm = round(peaks[0] / df)
+            target = peaks[0] - df
+            if harm >= 4 and abs(peaks[0] / df - harm) <= 0.12 and target >= HARMONIC_SUB_MIN_HZ:
+                loc_mask = np.abs(frequencies_hz - target) <= 35.0
+                ring_mask = (np.abs(frequencies_hz - target) >= 60.0) & (
+                    np.abs(frequencies_hz - target) <= 250.0
+                )
+                if np.any(loc_mask) and np.any(ring_mask):
+                    loc_max = float(np.max(power[loc_mask]))
+                    if (
+                        loc_max >= min_sub_power
+                        and loc_max / max(float(np.median(power[ring_mask])), 1e-18)
+                        >= HARMONIC_PAIR_SUB_PROMINENCE
+                    ):
+                        return True
+    # 4) 광대역 경로에서 800~2400Hz 중저역 돌출 피크 2개 이상 밀집 확인
+    if not is_path_a:
+        mid_mask = (frequencies_hz >= BRASS_BAND_MIN_HZ) & (
+            frequencies_hz <= BRASS_BAND_MAX_HZ
+        )
+        mid_power = power[mid_mask]
+        mid_freqs = frequencies_hz[mid_mask]
+        if mid_power.size >= 3:
+            local = (
+                np.flatnonzero(
+                    (mid_power[1:-1] > mid_power[:-2])
+                    & (mid_power[1:-1] >= mid_power[2:])
+                )
+                + 1
+            )
+            brass: list[float] = []
+            for idx in sorted(local, key=lambda j: (-float(mid_power[j]), int(j))):
+                freq = float(mid_freqs[idx])
+                if any(abs(freq - other) < BRASS_PEAK_SEPARATION_HZ for other in brass):
+                    continue
+                ring_mask = (np.abs(frequencies_hz - freq) >= 60.0) & (
+                    np.abs(frequencies_hz - freq) <= 300.0
+                )
+                ring = power[ring_mask]
+                if ring.size == 0:
+                    continue
+                if (
+                    float(mid_power[idx]) / max(float(np.median(ring)), 1e-18)
+                    >= BRASS_PEAK_PROMINENCE
+                ):
+                    brass.append(freq)
+                    if len(brass) >= 2:
+                        return True
+    return False
+
 # 음향 프레임의 주파수 전력과 엔트로피 및 피크를 측정
 def frameMeasures(waveform: np.ndarray, sample_rate_hz: int) -> AudioFrameMeasures:
     """채널 혼합·사건 판정 없이 100밀리초 표본×채널 프레임 측정"""
@@ -268,6 +401,82 @@ def frameMeasures(waveform: np.ndarray, sample_rate_hz: int) -> AudioFrameMeasur
         and entropy <= MAX_NORMALIZED_SPECTRAL_ENTROPY
         and len(peaks) in (2, 3)
     )
+    path_a = positive
+    # 기존 좁은 대역 미포착 시 광대역 톤 돌출도와 트릴 변동성 검사
+    if not positive and rms >= MIN_RMS and sample_rate_hz / 2 >= MAX_BROAD_WHISTLE_HZ:
+        broad_mask = (frequencies_hz >= MIN_BROAD_WHISTLE_HZ) & (
+            frequencies_hz <= MAX_BROAD_WHISTLE_HZ
+        )
+        broad_power = power[broad_mask]
+        broad_freqs = frequencies_hz[broad_mask]
+        broad_sum = float(np.sum(broad_power))
+        broad_ratio = broad_sum / non_dc_power if non_dc_power > 0 else 0.0
+        if broad_ratio >= MIN_BROAD_BAND_RATIO and broad_power.size >= 5:
+            local = (
+                np.flatnonzero(
+                    (broad_power[1:-1] > broad_power[:-2])
+                    & (broad_power[1:-1] >= broad_power[2:])
+                )
+                + 1
+            )
+            ranked = sorted(local, key=lambda idx: (-float(broad_power[idx]), int(idx)))
+            prominent: list[tuple[float, float]] = []
+            for idx in ranked:
+                freq = float(broad_freqs[idx])
+                if any(abs(freq - other_f) < MIN_BROAD_PEAK_SEPARATION_HZ for other_f, _ in prominent):
+                    continue
+                ring_mask = (np.abs(frequencies_hz - freq) >= 60.0) & (
+                    np.abs(frequencies_hz - freq) <= 400.0
+                )
+                ring = power[ring_mask]
+                if ring.size == 0:
+                    continue
+                local_med = max(float(np.median(ring)), 1e-18)
+                local_mean = max(float(np.mean(ring)), 1e-18)
+                prom = float(broad_power[idx]) / local_med
+                mean_prom = float(broad_power[idx]) / local_mean
+                if prom >= MIN_TONAL_PROMINENCE and mean_prom >= MIN_MEAN_PROMINENCE:
+                    prominent.append((freq, prom))
+            if prominent:
+                top_freqs = [freq for freq, _ in prominent[:3]]
+                near_top = np.zeros(frequencies_hz.shape, dtype=bool)
+                for freq in top_freqs:
+                    near_top |= np.abs(frequencies_hz - freq) <= 40.0
+                conc = float(np.sum(power[near_top])) / max(broad_sum, 1e-18)
+                if len(prominent) in (2, 3) and conc >= MIN_PEAK_CONCENTRATION:
+                    positive = True
+                    peaks = tuple(sorted(top_freqs))
+                elif (
+                    len(prominent) == 1
+                    and broad_ratio >= MIN_WARBLE_BAND_RATIO
+                    and prominent[0][1] >= MIN_WARBLE_PROMINENCE
+                    and conc >= MIN_WARBLE_CONCENTRATION
+                ):
+                    peak_freq = prominent[0][0]
+                    # 창 함수 포락선 왜곡을 피하기 위해 원시 사각창 스펙트럼으로 트릴 측정
+                    raw_spec = np.fft.rfft(centered, axis=0)
+                    bp_mask = np.abs(frequencies_hz - peak_freq) <= 250.0
+                    bp_spec = np.where(bp_mask[:, None], raw_spec, 0.0)
+                    bp_wave = np.fft.irfft(bp_spec, n=frame.shape[0], axis=0)
+                    sub_len = max(1, frame.shape[0] // 10)
+                    sub_rms = np.array(
+                        [
+                            float(np.sqrt(np.mean(np.square(bp_wave[s * sub_len : (s + 1) * sub_len]))))
+                            for s in range(10)
+                        ],
+                        dtype=np.float64,
+                    )
+                    max_sub = float(np.max(sub_rms))
+                    active = int(np.count_nonzero(sub_rms >= 0.15 * max_sub)) if max_sub > 0 else 0
+                    mean_sub = float(np.mean(sub_rms))
+                    cv = float(np.std(sub_rms) / mean_sub) if mean_sub > 0 else 0.0
+                    if active >= MIN_ACTIVE_SUBFRAMES and cv >= MIN_WARBLE_CV:
+                        positive = True
+                        peaks = (peak_freq,)
+    # 관악기·응원가 등간격 배음열이나 중저역 배음 밀도가 높으면 휘슬 후보에서 배제
+    if positive and harmonicComb(power, frequencies_hz, peaks, is_path_a=path_a):
+        positive = False
+        peaks = ()
     # 휘슬 사실이 아닌 현재 음향 표본의 패턴 측정 결과 반환
     return AudioFrameMeasures(
         is_whistle_like=positive,
@@ -361,12 +570,13 @@ class WhistleCueDetector:
         self._frame_count = 0
         # 이전 소리 구간의 대표 주파수 표본 해제
         self._representative = None
-        # 구간 시작·마지막 표본·대표 측정과 최소 연속 수가 모두 있는지 확인
+        # 구간 시작·마지막 표본·대표 측정과 최소·최대 연속 수를 모두 확인
         if (
             start_ms is None
             or last_start_ms is None
             or representative is None
             or frame_count < MIN_CUE_FRAMES
+            or frame_count > MAX_CUE_FRAMES
         ):
             # 사용 가능한 수치 또는 완성된 소리 단서가 없음을 반환
             return None

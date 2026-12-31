@@ -3,6 +3,7 @@ from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import replace
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -19,6 +20,7 @@ from ..domain.models import (
 )
 from .camera import CameraAdapter
 from .hotspots import PitchHotspot, pitchHotspots
+from .pitch import PITCH_WIDE_LABEL
 from .sounds import observations as source_audio_observations
 from .teams import TeamTracker
 from .tracking import pointSummaries, summaries
@@ -38,6 +40,8 @@ WINDOW_PADDING_MS = 1_500
 WINDOW_MERGE_GAP_MS = 1_000
 # 후보 한정 정밀 관측의 기본 누적 시간 예산 정의
 DEFAULT_MAX_WINDOW_SECONDS = 120
+# 2단계 보강 전체 실행의 기본 벽시계 시간 상한 초 정의
+DEFAULT_ENRICH_MAX_RUNTIME_SECONDS = 900.0
 # 로컬 관측 기본 밀리초 표본 간격 정의
 DEFAULT_SAMPLE_INTERVAL_MS = 100
 # 경합·휘슬 집중 관측 밀리초 표본 간격 정의
@@ -66,6 +70,7 @@ MAX_FALL_CLIP_CANDIDATES = 6
 MIN_FALL_CLIP_SCORE = 6.0
 # 열점과 기존 후보 병합 시 허용할 최대 창 길이 정의
 MAX_HOTSPOT_MERGE_MS = 12_000
+MAX_EDITORIAL_HOTSPOT_MERGE_MS = 18_000
 # 음향 휘슬 단서에서 생성·보장할 후보 사유 정의
 WHISTLE_REASON = "WHISTLE_CUE"
 # 음향 휘슬 단서에서 보장할 최대 후보 수 상한 정의
@@ -76,6 +81,26 @@ WHISTLE_CLUSTER_GAP_MS = 5_000
 WHISTLE_CAND_LEAD_MS = 5_000
 # 휘슬 후보 구간 뒤쪽 맥락 여유 시간 정의
 WHISTLE_CAND_TRAIL_MS = 3_000
+# 중계 편집 역추적과 리플레이 억제 및 재개 킥 휘슬 사유 정의
+EDITORIAL_REASONS = (
+    "BROADCAST_VAR_OVERLAY",
+    "PENALTY_PRECEDING_PLAY",
+    "BROADCAST_REPLAY_ORIGIN",
+    "BROADCAST_STOP_PATTERN",
+)
+REPLAY_SKIP_REASON = "BROADCAST_REPLAY_SKIP"
+RESTART_KICK_REASON = "RESTART_KICK_WHISTLE"
+STOPPAGE_BEFORE_KICK_MS = 6_000
+RESTART_WHISTLE_MAX_OFFSET_MS = 6_000
+RESTART_CLOSEUP_LEAD_MS = 2_500
+PENALTY_LOOKBACK_MS = 45_000
+PENALTY_WINDOW_MS = 14_000
+PENALTY_ANCHOR_LEAD_MS = 4_000
+MAX_PENALTY_PRECEDING = 3
+# VAR 자막 중단 구간을 실제 앞선 반칙·휘슬 라이브 장면으로 역추적하는 기준 정의
+VAR_INCIDENT_LOOKBACK_MS = 60_000
+VAR_WAIT_REASON = "VAR_WAIT_SCREEN"
+VAR_ORIGIN_REASON = "VAR_INCIDENT_ORIGIN"
 
 # 프로세스 안에 보관한 승인 모델 캐시 비움
 def cacheReset() -> None:
@@ -112,6 +137,19 @@ def windowBudgetMs() -> int | None:
         raise ValueError("WORKER_PERCEPTION_MAX_SECONDS_INVALID")
     # 0은 누적 시간 제한 없음으로 해석
     return None if seconds == 0 else seconds * 1000
+
+# 환경에서 2단계 보강 전체 벽시계 시간 상한 초 확인
+def enrichRuntimeLimitSeconds() -> float | None:
+    raw = os.environ.get("WORKER_ENRICH_MAX_RUNTIME_SECONDS", "").strip()
+    if not raw:
+        return DEFAULT_ENRICH_MAX_RUNTIME_SECONDS
+    try:
+        seconds = float(raw)
+    except ValueError as error:
+        raise ValueError("WORKER_ENRICH_MAX_RUNTIME_SECONDS_INVALID") from error
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError("WORKER_ENRICH_MAX_RUNTIME_SECONDS_INVALID")
+    return None if seconds == 0 else seconds
 
 # 환경에서 로컬 관측 표본 밀리초 간격 설정 확인
 def sampleIntervalMs() -> int:
@@ -284,7 +322,12 @@ def hotspotCandidates(
                 and item.scene_event is None
                 and item.end_ms >= start
                 and item.start_ms <= end
-                and max(item.end_ms, end) - min(item.start_ms, start) <= MAX_HOTSPOT_MERGE_MS
+                and max(item.end_ms, end) - min(item.start_ms, start)
+                <= (
+                    MAX_EDITORIAL_HOTSPOT_MERGE_MS
+                    if editorialRank(item.reasons) is not None
+                    else MAX_HOTSPOT_MERGE_MS
+                )
             ),
             None,
         )
@@ -317,6 +360,274 @@ def hotspotCandidates(
                 )
             )
             next_index += 1
+    return tuple(result)
+
+# 후보 목록에서 중계 편집 역추적 최상위 순위 반환
+def editorialRank(reasons: Sequence[str]) -> int | None:
+    for idx, name in enumerate(EDITORIAL_REASONS):
+        if name in reasons:
+            return idx
+    return None
+
+# 리플레이 샷과 일정 비율 이상 겹치는 구간 여부 확인
+def insideReplay(start_ms: int, end_ms: int, shots: Sequence[Shot]) -> bool:
+    span = max(1, end_ms - start_ms)
+    overlap = sum(
+        max(0, min(end_ms, item.end_ms) - max(start_ms, item.start_ms))
+        for item in shots
+        if item.is_replay is True
+    )
+    return overlap / span >= 0.70
+
+# 장기 중단 뒤 재개 휘슬을 앞선 라이브 원인 구간으로 역추적 연결
+def penaltyPrecedingCandidates(
+    candidates: tuple[Candidate, ...],
+    audio_cues: Sequence[Mapping[str, Any]] | None,
+    shots: Sequence[Shot],
+    duration_ms: int,
+) -> tuple[Candidate, ...]:
+    if not audio_cues or not shots or duration_ms <= 0:
+        return candidates
+    ordered_shots = sorted(shots, key=lambda item: item.start_ms)
+    result = list(candidates)
+    next_index = max((item.index for item in result), default=0) + 1
+    added = 0
+    for cue in audio_cues:
+        if not isinstance(cue, Mapping) or not whistleCue(cue):
+            continue
+        w_ms = cue.get("startMs")
+        if type(w_ms) is not int or not 0 <= w_ms <= duration_ms:
+            continue
+        # 넓은 경기장 샷 초반 재개 휘슬 또는 직전 클로즈업 말미 휘슬만 재개 킥 후보로 인정
+        kick_idx = next(
+            (
+                idx
+                for idx, item in enumerate(ordered_shots)
+                if getattr(item, "camera_angle", None) == PITCH_WIDE_LABEL
+                and item.is_replay is not True
+                and (
+                    (item.start_ms <= w_ms < item.end_ms and w_ms - item.start_ms <= RESTART_WHISTLE_MAX_OFFSET_MS)
+                    or (
+                        0 < item.start_ms - w_ms <= RESTART_CLOSEUP_LEAD_MS
+                        and idx > 0
+                        and getattr(ordered_shots[idx - 1], "camera_angle", None) != PITCH_WIDE_LABEL
+                    )
+                )
+            ),
+            None,
+        )
+        if kick_idx is None:
+            continue
+        # 킥 휘슬 직전의 연속 비경기장·리플레이 중단 길이 합산
+        cursor = kick_idx - 1
+        stop_ms = 0
+        stop_start = ordered_shots[kick_idx].start_ms
+        while cursor >= 0:
+            prev_shot = ordered_shots[cursor]
+            if (
+                getattr(prev_shot, "camera_angle", None) == PITCH_WIDE_LABEL
+                and prev_shot.is_replay is not True
+            ):
+                break
+            stop_ms += max(0, prev_shot.end_ms - prev_shot.start_ms)
+            stop_start = prev_shot.start_ms
+            cursor -= 1
+        if stop_ms < STOPPAGE_BEFORE_KICK_MS or cursor < 0:
+            continue
+        origin = ordered_shots[cursor]
+        if (origin.end_ms - origin.start_ms) < 2_500:
+            continue
+        if stop_start - origin.end_ms > PENALTY_LOOKBACK_MS:
+            continue
+        kick_shot = ordered_shots[kick_idx]
+        # 중단 뒤 킥 휘슬 구간과 겹치는 기존 후보에 재개 킥 표지 부여
+        for idx, item in enumerate(result):
+            if (
+                item.broadcast_cue is None
+                and (
+                    (item.end_ms >= w_ms - 1_500 and item.start_ms <= w_ms + 3_000)
+                    or (item.end_ms >= kick_shot.start_ms and item.start_ms <= kick_shot.end_ms)
+                )
+                and RESTART_KICK_REASON not in item.reasons
+            ):
+                result[idx] = replace(
+                    item, reasons=tuple(dict.fromkeys((*item.reasons, RESTART_KICK_REASON)))
+                )
+        # 득점 그래픽 인접 컷 전환은 가짜 장기 중단 원장면으로 역추적하지 않음
+        if any(
+            item.broadcast_cue is not None
+            and item.end_ms >= origin.start_ms - 8_000
+            and item.start_ms <= origin.end_ms + 8_000
+            for item in result
+        ):
+            continue
+        end = min(duration_ms, origin.end_ms)
+        start = max(origin.start_ms, end - PENALTY_WINDOW_MS)
+        if end <= start:
+            continue
+        anchor = max(start, end - PENALTY_ANCHOR_LEAD_MS)
+        overlap = next(
+            (
+                idx
+                for idx, item in enumerate(result)
+                if item.broadcast_cue is None
+                and item.scene_event is None
+                and REPLAY_SKIP_REASON not in item.reasons
+                and item.end_ms >= start
+                and item.start_ms <= end
+                and max(item.end_ms, end) - min(item.start_ms, start) <= 20_000
+            ),
+            None,
+        )
+        if overlap is not None:
+            existing = result[overlap]
+            merged_start = min(existing.start_ms, start)
+            merged_end = max(existing.end_ms, end)
+            result[overlap] = replace(
+                existing,
+                start_ms=merged_start,
+                end_ms=merged_end,
+                anchor_ms=max(merged_start, min(merged_end, anchor)),
+                confidence=max(existing.confidence, 0.80),
+                reasons=tuple(
+                    dict.fromkeys((*existing.reasons, "PENALTY_PRECEDING_PLAY", EVIDENCE_REASON))
+                ),
+                shot_indices=tuple(dict.fromkeys((*existing.shot_indices, origin.index))),
+            )
+        else:
+            if added >= MAX_PENALTY_PRECEDING:
+                continue
+            result.append(
+                Candidate(
+                    next_index,
+                    "OTHER",
+                    start,
+                    end,
+                    anchor,
+                    0.80,
+                    "HIGH",
+                    ("PENALTY_PRECEDING_PLAY", EVIDENCE_REASON),
+                    (origin.index,),
+                )
+            )
+            next_index += 1
+            added += 1
+    return tuple(result)
+
+# VAR 자막 중단 후보를 앞선 라이브 낙상·경합·휘슬 장면으로 역추적 연결
+def varPrecedingCandidates(
+    candidates: tuple[Candidate, ...],
+    audio_cues: Sequence[Mapping[str, Any]] | None,
+    shots: Sequence[Shot],
+    duration_ms: int,
+) -> tuple[Candidate, ...]:
+    if not candidates or duration_ms <= 0:
+        return candidates
+    ordered_shots = sorted(shots, key=lambda item: item.start_ms)
+    result = list(candidates)
+    next_index = max((item.index for item in result), default=0) + 1
+    var_indices = [
+        idx
+        for idx, item in enumerate(result)
+        if "BROADCAST_VAR_OVERLAY" in item.reasons and VAR_ORIGIN_REASON not in item.reasons
+    ]
+    for var_idx in var_indices:
+        var_cand = result[var_idx]
+        min_ms = max(0, var_cand.start_ms - VAR_INCIDENT_LOOKBACK_MS)
+        # 중단 직전 비리플레이 넓은 경기장 샷 안의 가장 최근 휘슬 탐색
+        whistle_hit: tuple[int, Shot] | None = None
+        for cue in audio_cues or ():
+            if not isinstance(cue, Mapping) or not whistleCue(cue):
+                continue
+            w_ms = cue.get("startMs")
+            if type(w_ms) is not int or not min_ms <= w_ms <= var_cand.start_ms:
+                continue
+            shot_hit = next(
+                (
+                    item
+                    for item in ordered_shots
+                    if item.start_ms <= w_ms < item.end_ms
+                    and getattr(item, "camera_angle", None) == PITCH_WIDE_LABEL
+                    and item.is_replay is not True
+                    and item.end_ms <= var_cand.start_ms + 2_000
+                    and (
+                        item.index not in var_cand.shot_indices
+                        or w_ms < var_cand.start_ms - 1_500
+                    )
+                ),
+                None,
+            )
+            if shot_hit is not None and (whistle_hit is None or w_ms > whistle_hit[0]):
+                whistle_hit = (w_ms, shot_hit)
+        # VAR 중단 이전 45초 내 낙상·경합 열점 후보 탐색
+        hotspot_matches: list[int] = []
+        for idx, item in enumerate(result):
+            if idx == var_idx or REPLAY_SKIP_REASON in item.reasons:
+                continue
+            if item.broadcast_cue is not None or item.scene_event is not None:
+                continue
+            if (
+                "PITCH_HOTSPOT_FALL" not in item.reasons
+                and "PITCH_HOTSPOT_BALL_DUEL" not in item.reasons
+            ):
+                continue
+            if item.end_ms > var_cand.start_ms or var_cand.start_ms - item.end_ms > 45_000:
+                continue
+            if whistle_hit is not None and item.end_ms > whistle_hit[0] + 1_500:
+                continue
+            hotspot_matches.append(idx)
+        chosen_hotspot = (
+            max(hotspot_matches, key=lambda idx: result[idx].end_ms)
+            if hotspot_matches
+            else None
+        )
+        if chosen_hotspot is not None:
+            existing = result[chosen_hotspot]
+            new_end = existing.end_ms
+            if whistle_hit is not None:
+                w_ms = whistle_hit[0]
+                if existing.end_ms < w_ms <= existing.end_ms + 5_000:
+                    candidate_end = min(duration_ms, w_ms + 1_000)
+                    if candidate_end - existing.start_ms <= 20_000:
+                        new_end = candidate_end
+            result[chosen_hotspot] = replace(
+                existing,
+                end_ms=new_end,
+                confidence=max(existing.confidence, 0.92),
+                reasons=tuple(
+                    dict.fromkeys(
+                        (*existing.reasons, "BROADCAST_VAR_OVERLAY", VAR_ORIGIN_REASON, EVIDENCE_REASON)
+                    )
+                ),
+            )
+            result[var_idx] = replace(
+                var_cand,
+                reasons=tuple(dict.fromkeys((*var_cand.reasons, VAR_WAIT_REASON))),
+            )
+        elif whistle_hit is not None:
+            w_ms, origin_shot = whistle_hit
+            start = max(origin_shot.start_ms, w_ms - PENALTY_WINDOW_MS)
+            end = min(duration_ms, min(origin_shot.end_ms, w_ms + 2_000))
+            if end > start:
+                anchor = max(start, min(end, w_ms - PENALTY_ANCHOR_LEAD_MS))
+                result.append(
+                    Candidate(
+                        next_index,
+                        "OTHER",
+                        start,
+                        end,
+                        anchor,
+                        0.92,
+                        "HIGH",
+                        ("BROADCAST_VAR_OVERLAY", VAR_ORIGIN_REASON, EVIDENCE_REASON),
+                        (origin_shot.index,),
+                    )
+                )
+                next_index += 1
+                result[var_idx] = replace(
+                    var_cand,
+                    reasons=tuple(dict.fromkeys((*var_cand.reasons, VAR_WAIT_REASON))),
+                )
     return tuple(result)
 
 # 시각 후보나 시각 관측과 중첩되는 음향 휘슬 구간만 클립 필수 후보로 보장
@@ -388,6 +699,8 @@ def whistleCandidates(
                 reasons=tuple(dict.fromkeys((*existing.reasons, WHISTLE_REASON, EVIDENCE_REASON))),
             )
         elif any(v_end >= win_start and v_start <= win_end for v_start, v_end in visual_spans):
+            if insideReplay(win_start, win_end, shots):
+                continue
             # 음향 단독 후보 생성을 금지하고 시각 관측이 실제로 중첩된 휘슬 구간만 승격
             shot_ids = tuple(
                 item.index
@@ -433,35 +746,128 @@ def candidateWindows(
     merge_gap_ms: int = WINDOW_MERGE_GAP_MS,
     max_total_ms: int | None = None,
     audio_cues: Sequence[Mapping[str, Any]] | None = None,
+    shots: Sequence[Shot] | None = None,
 ) -> tuple[tuple[int, int], ...] | None:
     # 후보와 음향 단서가 없거나 영상 길이가 유효하지 않으면 전체 관측으로 위임
     if (not candidates and not audio_cues) or duration_ms <= 0:
         # 한정할 후보 구간이 없음을 반환
         return None
-    # 휘슬 음향 단서·세트피스·득점 단서·높은 변화 점수 순으로 정밀 관측 우선순위 부여
-    prioritized: list[tuple[tuple[int, float, int, int], tuple[int, int]]] = []
+    # 넓은 경기장 샷과 시각 후보 범위를 색인해 휘슬 우선순위 판별
+    pitch_spans = tuple(
+        (item.start_ms, item.end_ms)
+        for item in (shots or ())
+        if getattr(item, "camera_angle", None) == PITCH_WIDE_LABEL
+    )
+    cand_spans = tuple(
+        (item.start_ms, item.end_ms)
+        for item in candidates
+        if item.end_ms >= item.start_ms
+    )
+    restart_spans = tuple(
+        (item.start_ms, item.end_ms)
+        for item in candidates
+        if RESTART_KICK_REASON in item.reasons
+    )
+    whistle_items: list[tuple[int, int, int, tuple[int, int]]] = []
     if audio_cues:
         for index, cue in enumerate(audio_cues):
             if not isinstance(cue, Mapping) or not whistleCue(cue):
                 continue
             span = whistleSpan(cue, duration_ms)
-            if span is not None:
-                prioritized.append(((0, 0.0, span[0], index), span))
+            if span is None:
+                continue
+            if insideReplay(span[0], span[1], shots or ()):
+                continue
+            on_pitch = any(end >= span[0] and start <= span[1] for start, end in pitch_spans)
+            near_cand = any(end >= span[0] and start <= span[1] for start, end in cand_spans)
+            is_restart = any(end >= span[0] and start <= span[1] for start, end in restart_spans)
+            if is_restart:
+                rank = 2
+            elif on_pitch or near_cand:
+                rank = 0
+            elif not pitch_spans:
+                rank = 1
+            else:
+                rank = 2
+            whistle_items.append((rank, span[0], index, span))
+    whistle_items.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
+    whistle_budget_ms = (
+        int(max_total_ms * 0.60) if max_total_ms is not None and max_total_ms > 0 else None
+    )
+    whistle_spans = tuple(entry[3] for entry in whistle_items if entry[0] < 2)
+    # 뒷받침 근거가 있는 편집 역추적만 최우선 배정하고 최소 40퍼센트는 낙상·충돌 열점 몫 보장
+    prioritized: list[tuple[tuple[int, float, int, int], tuple[int, int]]] = []
+    editorial_ms = 0
+    core_ed_assigned = False
     for item in candidates:
         span = candidateSpan(item, duration_ms, padding_ms)
         if span is None:
             continue
-        if "PITCH_HOTSPOT_FALL" in item.reasons or "PITCH_HOTSPOT_BALL_DUEL" in item.reasons:
+        ed_rank = editorialRank(item.reasons)
+        span_ms = span[1] - span[0]
+        is_var_wait = VAR_WAIT_REASON in item.reasons
+        is_core_ed = (
+            ("BROADCAST_VAR_OVERLAY" in item.reasons and not is_var_wait)
+            or "PENALTY_PRECEDING_PLAY" in item.reasons
+        )
+        corroborated_ed = is_core_ed or (
+            ed_rank is not None
+            and (
+                WHISTLE_REASON in item.reasons
+                or "PITCH_HOTSPOT_FALL" in item.reasons
+                or "PITCH_HOTSPOT_BALL_DUEL" in item.reasons
+                or any(end >= span[0] and start <= span[1] for start, end in whistle_spans)
+            )
+        )
+        if (REPLAY_SKIP_REASON in item.reasons and "BROADCAST_VAR_OVERLAY" not in item.reasons) or is_var_wait:
+            tier = 4
+            sub_rank = float(item.index)
+        elif ed_rank is not None and corroborated_ed:
+            within_ed_budget = (
+                whistle_budget_ms is None
+                or (is_core_ed and not core_ed_assigned)
+                or editorial_ms + span_ms <= whistle_budget_ms
+            )
+            if within_ed_budget:
+                tier = 0
+                sub_rank = float(ed_rank)
+                editorial_ms += span_ms
+                if is_core_ed:
+                    core_ed_assigned = True
+            else:
+                tier = 2
+                sub_rank = float(ed_rank)
+        elif "PITCH_HOTSPOT_FALL" in item.reasons or "PITCH_HOTSPOT_BALL_DUEL" in item.reasons:
             tier = 1
+            sub_rank = -item.confidence
         elif (
-            "PITCH_HOTSPOT" in item.reasons
+            ed_rank is not None
+            or "PITCH_HOTSPOT" in item.reasons
             or item.scene_event is not None
             or item.broadcast_cue is not None
         ):
             tier = 2
+            sub_rank = -item.confidence
         else:
             tier = 3
-        prioritized.append(((tier, -item.confidence, item.start_ms, item.index), span))
+            sub_rank = -item.confidence
+        prioritized.append(((tier, sub_rank, item.start_ms, item.index), span))
+    tier0_count = 0
+    tier0_ms = editorial_ms
+    for rank, start_ms, index, span in whistle_items:
+        span_ms = span[1] - span[0]
+        within_count = tier0_count < MAX_WHISTLE_CANDIDATES
+        within_budget = (
+            whistle_budget_ms is None
+            or (tier0_count == 0 and editorial_ms == 0)
+            or tier0_ms + span_ms <= whistle_budget_ms
+        )
+        if rank < 2 and within_count and within_budget:
+            prioritized.append(((0, 10.0 + float(rank), start_ms, index), span))
+            tier0_count += 1
+            tier0_ms += span_ms
+        else:
+            prioritized.append(((4, float(rank), start_ms, index), span))
     prioritized.sort(key=lambda entry: entry[0])
     # 예산 내에서 우선 후보 구간을 선택하며 병합
     selected: list[tuple[int, int]] = []
@@ -538,6 +944,7 @@ def localScan(
     audio_input=None,
     burst: bool = False,
     track_observer=None,
+    max_runtime_seconds: float | None = None,
 ) -> dict[str, Any]:
     # 영상 검증과 일반 단위 테스트에서 모델 불러오기 분리
     try:
@@ -660,6 +1067,8 @@ def localScan(
     }
     if track_observer is not None:
         obs_kwargs["track_observer"] = track_observer
+    if max_runtime_seconds is not None:
+        obs_kwargs["max_runtime_seconds"] = max_runtime_seconds
     # 승인된 세 모델로 원본 시간축의 비공개 관측 실행 결과 반환
     return observations(source, output, models, **obs_kwargs)
 
@@ -963,6 +1372,8 @@ class PerceptionAdapter:
         trace_provider: Callable[[], tuple[tuple[tuple[int, bool, bool, int | None], ...], bool, str] | None] | None = None,
         preserve_existing_tracking: bool = False,
         hotspot_scan: Callable[..., tuple[PitchHotspot, ...]] | None = None,
+        max_runtime_seconds: float | None = None,
+        runtime_started: float | None = None,
     ) -> None:
         # 외부 작업 진행 알림 함수 보존
         self.progress = progress
@@ -984,6 +1395,9 @@ class PerceptionAdapter:
         self.preserve_existing_tracking = preserve_existing_tracking
         # 주입된 그라운드 열점 탐색기 보존
         self.hotspot_scan = hotspot_scan
+        # 2단계 전체 벽시계 실행 상한과 시작 시각 보존
+        self.max_runtime_seconds = max_runtime_seconds
+        self.runtime_started = runtime_started
         # 음향 결합 여부에 맞는 파이프라인 판본 선택
         self.pipeline_version = (
             AV_OBSERVER_PIPELINE_VERSION if audio_enabled else LOCAL_OBSERVER_PIPELINE_VERSION
@@ -1070,15 +1484,29 @@ class PerceptionAdapter:
                     check_cancelled=self.check_cancelled,
                 )
                 candidates = hotspotCandidates(candidates, hotspots, metadata.duration_ms)
+            candidates = penaltyPrecedingCandidates(
+                candidates, audio_cues, shots or (), metadata.duration_ms
+            )
+            candidates = varPrecedingCandidates(
+                candidates, audio_cues, shots or (), metadata.duration_ms
+            )
             windows = candidateWindows(
                 candidates,
                 metadata.duration_ms,
                 max_total_ms=budget_ms,
                 audio_cues=audio_cues,
+                shots=shots,
             )
             # 유효한 후보 구간이 있을 때만 한정 구간 전달
             if windows is not None:
                 kwargs["windows"] = windows
+        # 전체 2단계 실행 예산에서 앞선 음향·열점 소요 시간을 차감해 전달
+        if self.max_runtime_seconds is not None and self.runtime_started is not None:
+            elapsed = max(0.0, time.monotonic() - self.runtime_started)
+            remaining = self.max_runtime_seconds - elapsed
+            if remaining <= 0:
+                raise ValueError("OBSERVATION_RUNTIME_LIMIT")
+            kwargs["max_runtime_seconds"] = remaining
         # 기본 로컬 관측 경로에서만 2단계 추적 조각 팀 색상 수집기 연결
         team_tracker = TeamTracker() if self.observationRun is localScan else None
         if team_tracker is not None:
@@ -1086,6 +1514,14 @@ class PerceptionAdapter:
         # 관측 전용 하위 경로에 원시 모델·음향 관측 실행
         raw = self.observationRun(Path(source), Path(root) / "perception", **kwargs)
         track_teams = team_tracker.tags() if team_tracker is not None else None
+        raw_artifact = raw.get("artifact")
+        produced_artifact_sha = (
+            raw_artifact["contentSha256"]
+            if self.observationRun is localScan
+            and isinstance(raw_artifact, Mapping)
+            and isinstance(raw_artifact.get("contentSha256"), str)
+            else None
+        )
         # 음향 결합 실행이 활성화된 경우에만 음향 계약 처리
         if self.audio_enabled:
             # 음향 활성화 요청에 맞는 결과 판본과 음향 자료 확인
@@ -1132,7 +1568,12 @@ class PerceptionAdapter:
             if changed and "TRACKING_TRACE_UNAVAILABLE" not in perception_result["summary"]["reasons"]:
                 perception_result = deepcopy(perception_result)
                 perception_result["summary"]["reasons"].append("TRACKING_TRACE_UNAVAILABLE")
-            result = PerceptionOutput(tuple(preserved), perception_result, track_teams=track_teams)
+            result = PerceptionOutput(
+                tuple(preserved),
+                perception_result,
+                track_teams=track_teams,
+                verified_artifact_sha256=produced_artifact_sha,
+            )
         else:
             # 단일 스캔 메모리 추적 표본이 있으면 디스크 재파싱 없이 재집계
             memory_trace = self.trace_provider() if self.trace_provider is not None else None
@@ -1144,7 +1585,10 @@ class PerceptionAdapter:
                 memory_trace=memory_trace,
             )
             result = PerceptionOutput(
-                synced.candidates, synced.perception, track_teams=track_teams
+                synced.candidates,
+                synced.perception,
+                track_teams=track_teams,
+                verified_artifact_sha256=produced_artifact_sha,
             )
         # 결과 변환 전후에도 작업 취소 요청 확인
         if self.check_cancelled is not None:

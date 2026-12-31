@@ -11,7 +11,14 @@ def sha256(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 # 디지털 신호 처리 음향 측정을 원본 해시와 구현 출처에 결합해 비공개 관측으로 보존
-def observations(source: Path, *, duration_ms: int, check_cancelled=None, scan=None) -> dict:
+def observations(
+    source: Path,
+    *,
+    duration_ms: int,
+    check_cancelled=None,
+    scan=None,
+    source_sha256: str | None = None,
+) -> dict:
     """원본 결합 디지털 신호 처리 관측이며 발화 해독·의미 사실 추론 제외"""
     # 음향을 읽을 원본 영상의 실제 경로 정규화
     source = Path(source).resolve()
@@ -19,18 +26,29 @@ def observations(source: Path, *, duration_ms: int, check_cancelled=None, scan=N
     if check_cancelled is not None:
         # 음향 읽기 전후 취소된 작업 진행 중단
         check_cancelled()
-    # 음향 분석 전 원본 내용 해시 보존
-    source_sha = sha256(source)
+    # 호출자가 넘긴 해시가 없을 때만 원본 해시 계산과 상태 기록
+    if source_sha256 is not None:
+        source_sha = source_sha256
+        before_stat = None
+    else:
+        before_stat = source.stat()
+        source_sha = sha256(source)
     # 주입된 분석기 또는 고정 디지털 신호 처리기로 원본 소리 관측
     measured = (scan or audioCues)(source, duration_ms=duration_ms, check_cancelled=check_cancelled)
     # 작업 취소 검사 함수가 제공되었는지 확인
     if check_cancelled is not None:
         # 음향 읽기 전후 취소된 작업 진행 중단
         check_cancelled()
-    # 소리를 읽는 동안 원본 영상 내용이 변경되었는지 확인
-    if sha256(source) != source_sha:
-        # 시각·음향 출처를 보장할 수 없는 원본 변경 거부
-        raise ValueError("AUDIO_SOURCE_CHANGED")
+    # 크기와 수정 시각이 바뀐 경우에만 재해싱해 동일 원본 중복 해싱 생략
+    if before_stat is not None:
+        after_stat = source.stat()
+        changed = (
+            after_stat.st_size != before_stat.st_size
+            or after_stat.st_mtime_ns != before_stat.st_mtime_ns
+        )
+        if changed and sha256(source) != source_sha:
+            # 시각·음향 출처를 보장할 수 없는 원본 변경 거부
+            raise ValueError("AUDIO_SOURCE_CHANGED")
     # 원본 해시와 결합할 음향 단서 목록 생성
     cues = []
     # 주파수 기반으로 관측한 소리 구간 순회

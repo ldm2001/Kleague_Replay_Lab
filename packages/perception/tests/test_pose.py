@@ -1,9 +1,13 @@
+# 병렬 호출 시험 도구 읽음
+from concurrent.futures import ThreadPoolExecutor
 # 인식 모듈 설치 정보 확인 도구 읽음
 from importlib.util import find_spec
 # 기록 직렬화와 읽기 도구 읽음
 import json
 # 시험 파일 경로 도구 읽음
 from pathlib import Path
+# 스레드 동기화 시험 도구 읽음
+import threading
 # 가벼운 모의 객체 생성 도구 읽음
 from types import SimpleNamespace
 # 영상과 좌표의 수치 배열 도구 읽음
@@ -734,3 +738,93 @@ def test_tiny_rgb(runtime, dimensions):
     assert len(result) == 1
     # 관절 좌표와 점수의 개수 값이 17인지 확인
     assert len(result[0].keypoints) == 17
+
+# 자세 추정기의 명시적 종료와 문맥 관리자 스레드 풀 정리 확인
+def test_estimator_close_and_context_manager(runtime):
+    people = tuple(Detection(i, "person", (10 + i * 2, 20, 70 + i * 2, 120), 0.8) for i in range(3))
+    rgb = np.zeros((180, 300, 3), np.uint8)
+    with pose_estimator(runtime) as estimator:
+        estimator.predict(rgb, people)
+        pool = getattr(estimator._processor, "_warp_pool", None)
+        assert pool is not None
+    # 문맥 종료 후 워프 스레드 풀이 종료되고 참조가 비워졌는지 확인
+    assert pool._shutdown is True
+    assert getattr(estimator._processor, "_warp_pool", None) is None
+    # 중복 종료 호출의 안전성 확인
+    estimator.close()
+
+# 병렬 자세 추론 중 고정 전문가 플래그의 스레드 간 격리 확인
+def test_pin_expert_thread_isolation(runtime):
+    # 스레드별 전문가 우회 진입과 완료 제어 신호 구성
+    entered_a = threading.Event()
+    entered_b = threading.Event()
+    release_a = threading.Event()
+    release_b = threading.Event()
+    observed: list[tuple[str, bool]] = []
+
+    # VitPoseNaiveMoe 이름의 모의 전문가 계층 정의
+    class VitPoseNaiveMoe(torch.nn.ModuleList):
+
+        # 단일 선형 전문가 구성
+        def __init__(self):
+            super().__init__([torch.nn.Identity()])
+
+        # 기본 분기 호출 시 우회 미적용으로 기록
+        def forward(self, hidden_state, indices):
+            return hidden_state
+
+    moe = VitPoseNaiveMoe()
+    runtime.model.modules = lambda: [moe]
+    estimator = pose_estimator(runtime)
+
+    # 첫 번째 스레드가 순전파를 끝내도 두 번째 스레드의 우회가 풀리지 않음 검증
+    original_call = type(runtime.model).__call__
+    call_lock = threading.Lock()
+    call_count = [0]
+
+    # 스레드 두 개가 겹쳐 순전파하도록 제어하는 대역 호출
+    def interleaved_call(self_model, pixel_values, dataset_index):
+        with call_lock:
+            call_count[0] += 1
+            ordinal = call_count[0]
+        if ordinal == 1:
+            entered_a.set()
+            assert entered_b.wait(timeout=3.0)
+            result = original_call(self_model, pixel_values, dataset_index)
+            release_a.set()
+            return result
+        entered_b.set()
+        assert release_a.wait(timeout=3.0)
+        # 스레드 A가 finally로 빠져나간 뒤에도 스레드 B에서 전문가 우회가 활성인지 확인
+        pinned_in_b = False
+        orig_expert = moe[0]
+
+        # 전문가 우회 호출 감지용 감시 계층 정의
+        class Probe(torch.nn.Module):
+
+            # 우회 호출 여부를 기록한 뒤 원래 전문가로 전달
+            def forward(self, x):
+                nonlocal pinned_in_b
+                pinned_in_b = True
+                return orig_expert(x)
+
+        moe[0] = Probe()
+        moe(pixel_values, dataset_index)
+        moe[0] = orig_expert
+        observed.append(("b", pinned_in_b))
+        release_b.set()
+        return original_call(self_model, pixel_values, dataset_index)
+
+    runtime.model.__class__ = type(
+        "InterleavedModel", (type(runtime.model),), {"__call__": interleaved_call}
+    )
+    rgb = np.zeros((180, 300, 3), np.uint8)
+    person = (Detection(0, "person", (10, 20, 70, 120), 0.8),)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fa = pool.submit(estimator.predict, rgb, person)
+        assert entered_a.wait(timeout=3.0)
+        fb = pool.submit(estimator.predict, rgb, person)
+        fa.result(timeout=5.0)
+        fb.result(timeout=5.0)
+    assert observed == [("b", True)]
+    estimator.close()

@@ -925,6 +925,52 @@ describe("RulePanel", () => {
             screen.getByRole("heading", { name: "득점 관련 VAR 검토 범위" })
         ).toBeInTheDocument();
     });
+
+    it("renders dynamic scope citations instead of hardcoded article 25-1", () => {
+        // 제28조 3항 인용이 담긴 완료 범위 평가 준비
+        const baseScope = completedScope();
+        const customScope = {
+            ...baseScope,
+            explanation: "대회요강 제28조 3항 적용 범주 설명",
+            citations: [
+                {
+                    ...baseScope.citations[0]!,
+                    ruleId: "kleague-28-3",
+                    authority: "KLEAGUE" as const,
+                    law: "28",
+                    section: "3"
+                }
+            ]
+        };
+        const { unmount } = render(
+            <RulePanel
+                analysis={analysis()}
+                candidate={{ ...candidate(0), varScopeEvaluation: customScope }}
+            />
+        );
+        const panel = screen.getByRole("region", { name: "완료된 VAR 범위 분석" });
+        expect(panel).toHaveTextContent("대회요강 제28조 3항");
+        expect(panel).not.toHaveTextContent("제25조 1항");
+        unmount();
+
+        // 인용이 비어 있는 범위 평가에서도 하드코딩 조항 없이 깔끔히 폴백 확인
+        render(
+            <RulePanel
+                analysis={analysis()}
+                candidate={{
+                    ...candidate(0),
+                    varScopeEvaluation: {
+                        ...baseScope,
+                        explanation: "인용 없는 적용 범주 설명",
+                        citations: []
+                    }
+                }}
+            />
+        );
+        const emptyPanel = screen.getByRole("region", { name: "완료된 VAR 범위 분석" });
+        expect(emptyPanel).not.toHaveTextContent("제25조 1항");
+        expect(emptyPanel).toHaveTextContent(`${baseScope.competition} ${baseScope.season} 대회요강`);
+    });
 });
 
 // 질문별 사건 평가 카드 테스트

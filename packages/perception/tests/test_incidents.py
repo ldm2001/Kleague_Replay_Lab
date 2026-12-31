@@ -434,3 +434,23 @@ def test_pts_expiry():
     value = {**official(3000), "lastFrame": frame.sample.record()}
     # 현재 입력을 반영한 누적 관측 값이 빈 목록인지 확인
     assert linker.links(frame, (), (value,)) == ()
+
+# 사용자 지정 허용 공백을 주입한 상호작용 추적기와 사건 연결기 연속성 확인
+def test_configurable_max_gap_ms():
+    tracker = InteractionTracker(max_gap_ms=450)
+    linker = IncidentLinker(max_gap_ms=450)
+    f0, r0 = interaction_frame(0)
+    i0 = tracker.interactions(f0, r0)
+    linker.links(f0, i0, ())
+    # 300ms 간격은 기본 250ms에서는 끊기지만 450ms 설정에서는 연속 유지 확인
+    f1, r1 = interaction_frame(300)
+    i1 = tracker.interactions(f1, r1)
+    assert i1[0]["id"] == i0[0]["id"]
+    assert i1[0]["supportFrameCount"] == 2
+    links = linker.links(f1, i1, (official(300),))
+    assert len(links) == 1
+    # 450ms를 넘는 800ms 간격에서는 새 상호작용 경계로 분리 확인
+    f2, r2 = interaction_frame(800)
+    i2 = tracker.interactions(f2, r2)
+    assert i2[0]["id"] != i0[0]["id"]
+    assert i2[0]["supportFrameCount"] == 1

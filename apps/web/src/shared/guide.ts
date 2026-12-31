@@ -1,5 +1,7 @@
 // 규정 인용 계약 가져옴
 import type { RuleCitation } from "./citation";
+// 교차 대조 어휘 계약 가져옴
+import type { CrossCheckCue, CrossCheckSceneType, CrossCheckVerdict } from "./observation";
 // 점수 표시 관측 계약 가져옴
 import type { ScoreCue } from "./scope";
 
@@ -94,6 +96,18 @@ export type OfficialPrecedent = Readonly<{
     sourceUrls: readonly string[];
 }>;
 
+// 공개 검토 장면에 노출할 사후 교차 대조 요약 정의
+export type SceneCrossCheck = Readonly<{
+    // 로컬 가설과의 일치 여부
+    verdict: CrossCheckVerdict;
+    // 화면 기준 장면 유형
+    sceneType: CrossCheckSceneType;
+    // 확인된 시각 단서 목록
+    cues: readonly CrossCheckCue[];
+    // 사람 말 한 줄 관찰 요약
+    summary: string;
+}>;
+
 // 장면별 측정 관측에서 추출한 중립 관찰 단서 요약 정의
 export type SceneCues = Readonly<{
     // 주요 경합이나 동작이 시작된 원본 시각 밀리초
@@ -138,6 +152,16 @@ export type SceneCues = Readonly<{
     penaltyArea?: "INSIDE_BOX" | "BOX_LINE" | "OUTSIDE_BOX";
     // 페널티박스 경계로부터 바깥쪽 거리 미터
     boxMarginM?: number;
+    // 정지 픽셀 잠금 VAR 자막 역추적 여부
+    varOverlay?: boolean;
+    // 비득점 리플레이의 직전 라이브 원장면 역추적 여부
+    replayedOrigin?: boolean;
+    // 직후 연속 클로즈업 경기 중단 패턴 역추적 여부
+    stoppagePattern?: boolean;
+    // 장기 중단 뒤 재개 휘슬의 직전 원인 구간 역추적 여부
+    precedingPenalty?: boolean;
+    // 사후 교차 대조 결과 요약
+    crossCheck?: SceneCrossCheck;
 }>;
 
 // 완료 평가와 분리해 제공하는 검토 보조용 후보 장면 정의

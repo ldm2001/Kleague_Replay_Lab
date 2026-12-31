@@ -355,3 +355,17 @@ def test_reset():
     run.stand(200)
     (pair,), _ = run.step(300, ("a", LEFT, "player"), ("b", RIGHT, "UNMATCHED"))
     assert pair["startMs"] == 200
+
+# 사용자 지정 공백 상한에서 이월 추적기 연속성 유지 확인
+def test_carry_configurable_max_gap():
+    base = InteractionTracker(max_gap_ms=450)
+    extra = CarryTracker(max_gap_ms=450)
+    f0, r0 = sample(0, ("a", LEFT, "player"), ("b", RIGHT, "player"))
+    e0 = base.interactions(f0, r0)
+    assert extra.pairs(f0, r0, e0) == ((), 0)
+    # 300ms 간격에서도 이월 기억이 유지되어 쌍을 이어 기록 확인
+    f1, r1 = sample(300, ("a", LEFT, "player"), ("b", RIGHT, "UNMATCHED"))
+    e1 = base.interactions(f1, r1)
+    pairs, omitted = extra.pairs(f1, r1, e1)
+    assert (len(pairs), omitted) == (1, 0)
+    assert (pairs[0]["startMs"], pairs[0]["supportFrameCount"]) == (0, 2)

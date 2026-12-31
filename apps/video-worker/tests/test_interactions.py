@@ -623,3 +623,29 @@ def test_carried_settings(tmp_path):
     assert places(carried) == [(200, "t1", "t2")]
     assert {row["schemaVersion"] for row in (*base, *carried)} == {"interaction-observation-v3"}
     assert {row["method"]["id"] for row in carried} == {row["method"]["id"] for row in base}
+
+# 샷의 마지막 프레임 시각이 닫힌 구간으로 매핑되어 미연결 사유가 붙지 않음 확인
+def test_shot_end_inclusive(tmp_path):
+    source_sha = "a" * 64
+    shots = [
+        SimpleNamespace(index=0, start_ms=0, end_ms=1000),
+        SimpleNamespace(index=1, start_ms=1033, end_ms=2000),
+    ]
+    rows = [
+        {"kind": "HEADER", "sourceSha256": source_sha},
+        frame(900),
+        frame(1000),
+        frame(2000),
+    ]
+    artifact = rawArchive(tmp_path, "shot-end.jsonl.gz", rows)
+    published = enrichment(tmp_path, artifact, source_sha, shots, [])
+    found = [
+        row
+        for row in archiveRows(tmp_path / published["path"])
+        if row["kind"] == "INTERACTION_OBSERVATION"
+    ]
+    assert len(found) == 3
+    for row in found:
+        assert "SHOT_MAPPING_UNAVAILABLE" not in row["evidenceReasons"]
+    assert found[1]["candidateId"] == found[0]["candidateId"]
+    assert found[2]["candidateId"] != found[1]["candidateId"]

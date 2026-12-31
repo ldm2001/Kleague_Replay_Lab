@@ -371,3 +371,29 @@ def test_frame_timeout(tmp_path, monkeypatch):
     assert caught.value.__suppress_context__
     assert destination.read_bytes() == b"existing evidence"
     assert not list(tmp_path.glob(".frame-*"))
+
+# 30fps 분수 PTS에서 대표 시각이 구간 끝과 같을 때 범위 초과 없이 추출 확인
+def test_fractional_end_anchor(tmp_path):
+    source = tmp_path / "ntsc.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi",
+            "-i", "color=c=green:s=64x64:r=30000/1001:d=2",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(source),
+        ],
+        capture_output=True,
+        timeout=20,
+        check=True,
+    )
+    origin, timestamps = timeline(source)
+    mid_ms = round((timestamps[29] - origin) * 1000)
+    last_ms = round((timestamps[-1] - origin) * 1000)
+    duration_ms = last_ms + 34
+    metadata = VideoMetadata(source, duration_ms, 64, 64, 30000 / 1001, len(timestamps), "h264")
+    # 컷 끝 정점과 영상 끝 정점 모두 범위 오류 없이 프레임 생성
+    at_cut = Candidate(0, "OTHER", 0, mid_ms, mid_ms, 0.8, "MEDIUM", (), (0,))
+    at_eof = Candidate(1, "OTHER", max(0, duration_ms - 500), duration_ms, duration_ms, 0.8, "MEDIUM", (), (0,))
+    saved = evidence(source, tmp_path / "out", metadata, (at_cut, at_eof), max_clips=0)
+    assert len(saved) == 2
+    assert 0 <= saved[0].timestamp_ms <= mid_ms
+    assert max(0, duration_ms - 500) <= saved[1].timestamp_ms <= duration_ms

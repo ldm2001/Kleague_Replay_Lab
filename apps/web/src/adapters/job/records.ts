@@ -263,7 +263,7 @@ export async function candidateMerge(
             ) values ${sql.join(rows, sql`, `)}
           `);
     }
-    // 기존 1단계 후보는 식별자를 유지한 채 확장된 구간·사유·추적만 갱신
+    // 기존 1단계 후보는 식별자를 유지한 채 확장된 구간과 범위 안 대표시각과 정제 단서만 안전 갱신
     for (const item of payload.candidates) {
         const existingId = existingByIndex.get(item.index);
         if (!existingId) continue;
@@ -271,10 +271,31 @@ export async function candidateMerge(
             update incident_candidates
             set start_ms = ${item.startMs},
                 end_ms = ${item.endMs},
+                anchor_ms = case
+                  when coalesce(${item.anchorMs ?? null}::int, anchor_ms) is null then null
+                  else greatest(
+                    ${item.startMs}::int,
+                    least(${item.endMs}::int, coalesce(${item.anchorMs ?? null}::int, anchor_ms))
+                  )
+                end,
                 reasons = ${JSON.stringify(item.reasons)}::jsonb,
                 shot_indices = ${JSON.stringify(item.shotIndices)}::jsonb,
-                observation = ${item.observation ? JSON.stringify(item.observation) : null}::jsonb,
-                tracking = ${item.tracking ? JSON.stringify(item.tracking) : null}::jsonb
+                observation = coalesce(
+                  ${item.observation ? JSON.stringify(item.observation) : null}::jsonb,
+                  observation
+                ),
+                tracking = coalesce(
+                  ${item.tracking ? JSON.stringify(item.tracking) : null}::jsonb,
+                  tracking
+                ),
+                scene_event = coalesce(
+                  ${item.sceneEvent ? JSON.stringify(item.sceneEvent) : null}::jsonb,
+                  scene_event
+                ),
+                broadcast_cue = coalesce(
+                  ${item.broadcastCue ? JSON.stringify(item.broadcastCue) : null}::jsonb,
+                  broadcast_cue
+                )
             where id = ${existingId}
           `);
     }
@@ -354,6 +375,7 @@ export async function fastCompletion({ transaction, target, payload, savedAt }: 
           set status = 'CANDIDATES_READY',
               pipeline_version = ${payload.pipelineVersion},
               limitations = ${JSON.stringify(payload.limitations)}::jsonb,
+              failure_code = null,
               state_version = state_version + 1
           where id = ${target.analysis_id}
         `);
@@ -395,6 +417,7 @@ export async function completion({ transaction, target, payload, savedAt }: Writ
           set status = 'COMPLETED',
               pipeline_version = ${payload.pipelineVersion},
               limitations = ${JSON.stringify(payload.limitations)}::jsonb,
+              failure_code = null,
               state_version = state_version + 1,
               completed_at = ${savedAt}
           where id = ${target.analysis_id}

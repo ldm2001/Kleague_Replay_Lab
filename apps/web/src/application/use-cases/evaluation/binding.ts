@@ -41,20 +41,44 @@ type AutomaticBindingContext = Readonly<{
     evidence: readonly AnalysisEvidence[];
     // 경기 문맥에 맞춰 연결한 규정 자료
     rule: AutomaticRuleContext | null;
+    // 2단계 보강에서 재사용을 허용한 1단계 완료 작업 식별자
+    phase1JobId?: string | null;
 }>;
+
+// 허용된 증거 파일명 형식 확인
+const EVIDENCE_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.(jpg|jpeg|mp4)$/;
+// 양의 정수 작업 판본 형식 확인
+const POSITIVE_REVISION = /^[1-9][0-9]*$/;
 
 // 자동 평가 근거 확인
 function automaticProof(
     item: AnalysisEvidence,
-    context: Pick<AutomaticBindingContext, "analysisId" | "jobId" | "jobRevision">
+    context: Pick<
+        AutomaticBindingContext,
+        "analysisId" | "jobId" | "jobRevision" | "phase1JobId"
+    >
 ): boolean {
-    // 현재 분석과 작업 판본 및 내용 해시를 묶은 증거 경로 생성
+    // 내용 해시 형식 확인
+    if (!/^[a-f0-9]{64}$/.test(item.contentSha256)) return false;
+    // 현재 분석과 작업 판본 및 내용 해시를 묶은 증거 경로 확인
     const prefix = `evidence/${context.analysisId}/${context.jobId}/${context.jobRevision}/${item.contentSha256}/`;
-    // 해시와 작업 경로 및 파일 확장자를 모두 충족한 증거 여부 반환
-    return (
-        /^[a-f0-9]{64}$/.test(item.contentSha256) &&
+    if (
         item.objectKey.startsWith(prefix) &&
-        /^[A-Za-z0-9][A-Za-z0-9._-]*\.(jpg|jpeg|mp4)$/.test(item.objectKey.slice(prefix.length))
+        EVIDENCE_FILE.test(item.objectKey.slice(prefix.length))
+    ) {
+        return true;
+    }
+    // 2단계 보강이 재사용한 1단계 불변 증거 경로 허용 확인
+    const phase1JobId = context.phase1JobId?.trim().toLowerCase();
+    if (!phase1JobId) return false;
+    const phase1Prefix = `evidence/${context.analysisId}/${phase1JobId}/`;
+    if (!item.objectKey.startsWith(phase1Prefix)) return false;
+    const parts = item.objectKey.slice(phase1Prefix.length).split("/");
+    return (
+        parts.length === 3 &&
+        POSITIVE_REVISION.test(parts[0]!) &&
+        parts[1] === item.contentSha256 &&
+        EVIDENCE_FILE.test(parts[2]!)
     );
 }
 
@@ -132,7 +156,8 @@ export function automaticJudgments(
     batch: AutomaticReviewBatch,
     bindings: readonly AutomaticEvidenceBinding[],
     current: readonly AutomaticEvidenceBinding[],
-    rule: AutomaticRuleContext | null
+    rule: AutomaticRuleContext | null,
+    phase1JobId?: string | null
 ): Map<number, AutomaticJudgment> {
     // 후보 순번으로 완료된 자동 판단을 찾는 조회표 생성
     const result = new Map<number, AutomaticJudgment>();
@@ -170,7 +195,7 @@ export function automaticJudgments(
                 (item) =>
                     !item ||
                     item.candidateIndex !== row.candidateIndex ||
-                    !automaticProof(item, batch) ||
+                    !automaticProof(item, { ...batch, phase1JobId: phase1JobId ?? null }) ||
                     !current.some(
                         (live) =>
                             live.evidenceId === item.evidenceId &&

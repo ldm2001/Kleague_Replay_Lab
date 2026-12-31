@@ -146,13 +146,15 @@ describe("AnalysisView", () => {
 
         // 분석 화면 렌더링
         render(<AnalysisView />);
-        // 화면 역할요소검색 결과의 화면에 표시되지 않음 확인
-        expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+        // 대회·시즌·임계값 설정 입력은 없고 법적 이용 권한 확인만 표시됨 확인
+        expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+        expect(screen.queryByRole("checkbox", { name: /확신도|임계값/ })).not.toBeInTheDocument();
         // 영상 선택 이벤트 전달
         fireEvent.change(screen.getByLabelText("영상 파일"), {
             target: { files: [new File([new Uint8Array(128)], "match.mp4", { type: "video/mp4" })] }
         });
-        // 분석 시작 이벤트 전달
+        // 이용 권한 확인 뒤 분석 시작 이벤트 전달
+        fireEvent.click(screen.getByRole("checkbox", { name: /이용 권한/ }));
         fireEvent.click(screen.getByRole("button", { name: "분석 시작" }));
 
         // 2단계 정밀 분석 중에는 결과 화면으로 조기 이동하지 않음 확인

@@ -3,6 +3,7 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import time
 from typing import Any, Callable, Mapping
 from ..application.pipeline import candidate, entry, shot, video
 from ..domain.audio import association
@@ -15,10 +16,54 @@ from ..domain.models import (
     VideoMetadata,
 )
 from .evidence import clipTarget, evidence
+from .crosscheck import crosscheckCandidates, crosscheckEnabled
 from .interactions import enrichment as interactionEnrichment
-from .perception import PerceptionAdapter
+from .perception import PerceptionAdapter, editorialRank
 from .probe import videoMeta
 from .streams import clipStreams, streamCache
+
+# 서버 전송 계약의 증거 항목 최대 개수 정의
+MAX_EVIDENCE_ITEMS = 128
+
+# 우선순위별 증거 항목 배정 키 계산
+def evidencePriority(item: Candidate) -> tuple[int, float, int]:
+    rank = editorialRank(item.reasons)
+    if rank is not None:
+        return (0, float(rank), item.index)
+    if (
+        "WHISTLE_CUE" in item.reasons
+        or "PITCH_HOTSPOT_FALL" in item.reasons
+        or "PITCH_HOTSPOT_BALL_DUEL" in item.reasons
+    ):
+        return (1, -item.confidence, item.index)
+    if (
+        "LOCAL_OBSERVER_EVIDENCE_REQUIRED" in item.reasons
+        or item.scene_event is not None
+        or item.broadcast_cue is not None
+    ):
+        return (2, -item.confidence, item.index)
+    return (3, -item.confidence, item.index)
+
+# 재사용 증거 포함 전체 증거 상한 내 신규 후보 선별
+def cappedCandidates(
+    missing: tuple[Candidate, ...],
+    reused: tuple[Evidence, ...],
+    limit: int = MAX_EVIDENCE_ITEMS,
+) -> tuple[Candidate, ...]:
+    projected = len(reused)
+    selected: list[Candidate] = []
+    for item in sorted(missing, key=evidencePriority):
+        existing = sum(
+            1
+            for entry_item in reused
+            if entry_item.candidate_index == item.index
+            and entry_item.kind in ("FRAME", "CLIP")
+        )
+        delta = 2 - existing
+        if projected + delta <= limit:
+            selected.append(item)
+            projected += delta
+    return tuple(sorted(selected, key=lambda item: item.index))
 
 # 1단계 샷 목록을 도메인 모델로 복원
 def savedShots(raw: object) -> tuple[Shot, ...]:
@@ -67,6 +112,11 @@ def savedCandidates(raw: object) -> tuple[Candidate, ...]:
                 tracking=value.get("tracking"),
                 scene_event=value.get("sceneEvent"),
                 broadcast_cue=value.get("broadcastCue"),
+                observation=(
+                    dict(value["observation"])
+                    if isinstance(value.get("observation"), Mapping)
+                    else None
+                ),
             )
         )
     return tuple(items)
@@ -87,7 +137,19 @@ def savedEvidence(raw: object, *, source_has_audio: bool) -> tuple[Evidence, ...
         content_sha256 = str(value["contentSha256"])
         start_ms = int(value["startMs"])
         end_ms = int(value["endMs"])
-        # 클립 근거에만 원본 음성 유무에 따른 보존 상태 기록
+        # 클립 근거에만 실제 1단계 보존 상태 또는 원본 무음 상태를 기록
+        raw_audio_status = value.get("audioStatus") if isinstance(value.get("audioStatus"), str) else None
+        raw_audio_reason = value.get("audioReason") if isinstance(value.get("audioReason"), str) else None
+        if kind == "CLIP":
+            if not source_has_audio:
+                audio_status = raw_audio_status if raw_audio_status and raw_audio_status.startswith("OMITTED_") else "ABSENT"
+                audio_reason = raw_audio_reason
+            else:
+                audio_status = raw_audio_status or "PRESERVED"
+                audio_reason = raw_audio_reason
+        else:
+            audio_status = None
+            audio_reason = None
         items.append(
             Evidence(
                 candidate_index=int(value["candidateIndex"]),
@@ -96,12 +158,8 @@ def savedEvidence(raw: object, *, source_has_audio: bool) -> tuple[Evidence, ...
                 timestamp_ms=start_ms,
                 start_ms=start_ms,
                 end_ms=end_ms,
-                audio_status=(
-                    ("PRESERVED" if source_has_audio else "OMITTED_NO_SOURCE_AUDIO")
-                    if kind == "CLIP"
-                    else None
-                ),
-                audio_reason=None,
+                audio_status=audio_status,
+                audio_reason=audio_reason,
                 object_key=object_key,
                 content_sha256=content_sha256,
             )
@@ -138,9 +196,12 @@ def enrichment(
     evidence_builder: Any | None = None,
     private_observations: Callable[..., dict[str, Any]] | None = None,
     source_has_audio: bool | None = None,
+    max_runtime_seconds: float | None = None,
+    crosschecker: Callable[..., tuple[tuple[Candidate, ...], dict[str, object]]] | None = None,
 ) -> PipelineResult:
     if not isinstance(context, Mapping):
         raise ValueError("ENRICHMENT_CONTEXT_REQUIRED")
+    runtime_started = time.monotonic()
     # 원본 메타데이터 확인과 출력 디렉터리 준비
     metadata = (probe_fn or videoMeta)(source)
     root = Path(output).resolve()
@@ -163,6 +224,8 @@ def enrichment(
             check_cancelled=check_cancelled,
             audio_enabled=True,
             preserve_existing_tracking=True,
+            max_runtime_seconds=max_runtime_seconds,
+            runtime_started=runtime_started,
         )
         observed = adapter(metadata.source, root, metadata, candidate_list, shot_list)
         candidate_list, perception = observed.candidates, observed.perception
@@ -196,6 +259,8 @@ def enrichment(
                 for existing in reused_evidence
             )
         )
+        # 1단계 재사용 클립으로 덮이지 않는 확장·신규 후보를 증거 상한 내 선별
+        missing_candidates = cappedCandidates(missing_candidates, reused_evidence)
         if missing_candidates:
             if progress:
                 progress("BUILDING_EVIDENCE", 90, "candidate-evidence")
@@ -213,8 +278,14 @@ def enrichment(
             )
         else:
             new_evidence = ()
-        # 1단계 재사용 증거 뒤에 2단계 신규 증거를 이어 붙여 전체 목록 구성
-        evidence_list = (*reused_evidence, *new_evidence)
+        # 2단계가 새로 생성한 동일 후보·종류 근거로 구형 재사용 항목 교체
+        replaced_keys = {(item.candidate_index, item.kind) for item in new_evidence}
+        kept_reused = tuple(
+            item
+            for item in reused_evidence
+            if (item.candidate_index, item.kind) not in replaced_keys
+        )
+        evidence_list = (*kept_reused, *new_evidence)
     # 각 관측 사건에 대응하는 증거 클립 순번 연결
     for incident in perception["incidents"]:
         incident["evidenceIndices"] = [
@@ -229,6 +300,22 @@ def enrichment(
             incident["reasons"].append("EVIDENCE_CLIP_MISSING")
     # 음향 단서와 후보·클립의 시간 중첩 연결
     perception["audio"] = association(perception["audio"], candidate_list, evidence_list)
+    # 사후 Gemini 교차 대조 실행 및 실패 시 로컬 폴백 유지
+    crosscheck_status: dict[str, object] | None = None
+    if crosschecker is not None or crosscheckEnabled():
+        if progress:
+            progress("EXTRACTING_FACTS", 94, "gemini-crosscheck")
+        try:
+            runner = crosschecker or crosscheckCandidates
+            audio_cues = perception["audio"].get("cues") or ()
+            candidate_list, crosscheck_status = runner(
+                metadata.source,
+                candidate_list,
+                audio_cues=audio_cues if isinstance(audio_cues, list) else (),
+                check_cancelled=check_cancelled,
+            )
+        except Exception:
+            crosscheck_status = {"status": "UNAVAILABLE", "checked": 0, "calls": 0, "model": None}
     # 비공개 상호작용 측정 확장 파일 생성
     if private_observations is not None:
         perception["artifact"] = private_observations(
@@ -249,6 +336,7 @@ def enrichment(
             check_cancelled=check_cancelled,
             rich=True,
             track_teams=observed.track_teams,
+            artifact_sha256=observed.verified_artifact_sha256,
         )
     # 보강 파이프라인 결과와 보고서 구성
     result = PipelineResult(
@@ -282,6 +370,12 @@ def enrichment(
         for item in evidence_list
     ):
         limitations.append("audio_evidence_incomplete")
+    if crosscheck_status is not None:
+        cc_state = str(crosscheck_status.get("status") or "")
+        if cc_state == "PARTIAL":
+            limitations.append("gemini_crosscheck_partial")
+        elif cc_state == "UNAVAILABLE":
+            limitations.append("gemini_crosscheck_unavailable")
     payload = {
         "schema_version": result.schema_version,
         "pipeline_version": result.pipeline_version,

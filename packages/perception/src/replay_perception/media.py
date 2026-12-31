@@ -464,12 +464,12 @@ class VideoReader:
 
     # 처리 자원 정리
     def __exit__(self, *_args: object) -> None:
-        # 영상 컨테이너가 있는지 확인
-        if self._container is not None:
+        # 컨테이너 참조를 먼저 비워 중복 닫기와 경쟁 방지
+        container = self._container
+        self._container = None
+        if container is not None:
             # 영상 컨테이너의 열린 자원 정리
-            self._container.close()
-            # 영상 컨테이너를 아직 없는 상태로 초기화
-            self._container = None
+            container.close()
 
     # 관측 값을 저장 계약에 맞는 직렬화 레코드로 변환
     def record(self) -> dict[str, Any]:

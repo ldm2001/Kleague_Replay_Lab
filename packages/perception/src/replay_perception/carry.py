@@ -11,7 +11,7 @@ from typing import Any
 # 프레임 목록 관련 함수와 자료형 읽음
 from .frames import RecordedFrame
 # 기존 선수 근접 추적기와 같은 시간축과 거리 조건과 기록 형식 읽음
-from .incidents import MAX_PAIRS, MAX_PEOPLE, _Timeline, pairRecord, proximity, roleIndex
+from .incidents import MAX_GAP_MS, MAX_PAIRS, MAX_PEOPLE, _Timeline, pairRecord, proximity, roleIndex
 # 검출 자료 계약 읽음
 from .models import Detection
 # 관측 목록 관련 함수와 자료형 읽음
@@ -105,14 +105,19 @@ def fallen(item: Detection, track: _Track) -> bool:
 class CarryTracker:
 
     # 초기 상태 구성
-    def __init__(self) -> None:
+    def __init__(self, *, max_gap_ms: int = MAX_GAP_MS) -> None:
+        # 허용 공백 상한 밀리초 유효성 확인
+        if type(max_gap_ms) is not int or max_gap_ms <= 0:
+            raise ValueError("MAX_GAP_INVALID")
+        # 허용 공백 상한 밀리초 보관
+        self._max_gap_ms = max_gap_ms
         # 비어 있는 이월 기억 준비
         self.reset()
 
     # 시간축과 추적과 쌍 기억을 모두 비움
     def reset(self) -> None:
         # 연속 구간과 공백을 확인할 시간축 준비
-        self._timeline = _Timeline()
+        self._timeline = _Timeline(max_gap_ms=self._max_gap_ms)
         # 추적별 역할과 상자 크기 기억 비움
         self._tracks: dict[str, _Track] = {}
         # 직전 표본에 기록된 쌍 비움

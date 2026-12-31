@@ -653,6 +653,29 @@ describe("handball question-specific conclusions", () => {
         });
     });
 
+    it.each([undefined, null, "UNKNOWN" as const])(
+        "inside own penalty area with %s actorRole holds instead of concluding PK foul",
+        (actorRole) => {
+            // 자기 페널티 지역 내부에서 역할 미확인 고의 핸들링 입력 준비
+            const record = fixture();
+            variant(handball(record).context.insideOwnPenaltyArea, "CONFIRMED");
+            variant(handball(record).observations.armMovesTowardBall, "CONFIRMED");
+            // 골키퍼 예외 배제 불가로 성립과 재개 모두 보류 확인
+            const result = verdict(record, { actorRole });
+            expect(result.conclusions.offence).toMatchObject({
+                status: "UNDETERMINED",
+                value: null,
+                reasonCodes: ["HANDBALL_ACTOR_ROLE_UNDETERMINED"]
+            });
+            expect(result.conclusions.restart).toMatchObject({
+                status: "UNDETERMINED",
+                value: null,
+                reasonCodes: ["HANDBALL_ACTOR_ROLE_UNDETERMINED"]
+            });
+            expect(incidentPublic(result).conclusions).toEqual([]);
+        }
+    );
+
     it("beneficiary team resolution with explicit opponentTeamId and failure guards", () => {
         // 단일 인물 사건에 명시적 상대 팀 식별자 제공 시 수혜 팀 확정 확인
         const singleActor = fixture();

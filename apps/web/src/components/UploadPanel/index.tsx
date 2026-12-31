@@ -121,10 +121,107 @@ const size = (bytes: number): string => {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 };
 
+// 확장자별 기본 영상 형식 표 정의
+const extensionMime: Readonly<Record<string, string>> = {
+    // 엠피포 기본 형식 연결
+    mp4: "video/mp4",
+    // 퀵타임 기본 형식 연결
+    mov: "video/quicktime",
+    // 웹엠 기본 형식 연결
+    webm: "video/webm",
+};
+
+// 빈 파일 형식의 확장자 기반 기본 미디어 형식 반환
+const mimeType = (file: File): string => {
+    // 브라우저가 전달한 형식이 있으면 그대로 반환
+    if (file.type) return file.type;
+    // 파일 이름의 마지막 확장자 추출
+    const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+    // 지원하는 확장자의 기본 형식 반환
+    return Object.hasOwn(extensionMime, ext) ? extensionMime[ext]! : "";
+};
+
+// API와 검증 오류 코드별 안내 문구 표 정의
+const errorReasons: Readonly<Record<string, string>> = {
+    // 파일 크기 초과 안내 연결
+    INVALID_SIZE: "영상 파일 크기가 허용 한도를 초과했습니다",
+    // 지원하지 않는 형식 안내 연결
+    UNSUPPORTED_CONTENT_TYPE: "지원하지 않는 영상 형식입니다 (MP4 · MOV · WEBM)",
+    // 이용 권한 미확인 안내 연결
+    RIGHTS_NOT_CONFIRMED: "영상 이용 권한 확인 후 업로드를 진행해 주세요",
+    // 익명 세션 만료 안내 연결
+    SESSION_UNAVAILABLE: "세션이 만료되었습니다 · 페이지를 새로고침한 뒤 다시 시도해 주세요",
+    // 인증 만료 안내 연결
+    UNAUTHORIZED: "세션이 만료되었습니다 · 페이지를 새로고침한 뒤 다시 시도해 주세요",
+    // 잘못된 입력 안내 연결
+    INVALID_INPUT: "업로드 요청 형식이 올바르지 않습니다 · 파일을 다시 선택해 주세요",
+    // 잘못된 요청 안내 연결
+    INVALID_REQUEST: "업로드 요청 형식이 올바르지 않습니다 · 파일을 다시 선택해 주세요",
+    // 업로드 기록 부재 안내 연결
+    UPLOAD_NOT_FOUND: "업로드 기록을 찾을 수 없습니다 · 다시 시도해 주세요",
+    // 업로드 전송 미완료 안내 연결
+    UPLOAD_NOT_READY: "파일 전송이 아직 확인되지 않았습니다 · 다시 시도해 주세요",
+    // 업로드 파일 검증 불일치 안내 연결
+    UPLOAD_INVALID: "전송된 파일 크기나 형식이 일치하지 않습니다 · 다시 업로드해 주세요",
+    // 중복 완료 안내 연결
+    UPLOAD_ALREADY_COMPLETED: "이미 완료된 업로드입니다",
+    // 파일 전송 실패 안내 연결
+    "upload-failed": "영상 파일 전송에 실패했습니다 · 네트워크 상태를 확인해 주세요",
+    // 파일 전송 취소 안내 연결
+    "upload-aborted": "영상 업로드가 취소되었습니다",
+    // 미디어 검사 실패 안내 연결
+    "media-probe-failed": "손상되었거나 읽을 수 없는 영상 파일입니다 · 다른 파일을 선택해 주세요",
+    // 영상 스트림 누락 안내 연결
+    "video-stream-missing": "손상되었거나 지원하지 않는 영상 파일입니다 · 다른 파일을 선택해 주세요",
+    // 영상 메타데이터 오류 안내 연결
+    "video-metadata-invalid": "영상 메타데이터를 읽을 수 없습니다 · 다른 파일을 선택해 주세요",
+    // 작업 자원 부족 안내 연결
+    WORKER_RESOURCE_ERROR: "분석 서버 자원이 일시적으로 부족합니다 · 잠시 후 다시 시도해 주세요",
+    // 작업 일시 오류 안내 연결
+    WORKER_TRANSIENT_ERROR: "분석 중 일시 오류가 발생했습니다 · 잠시 후 다시 시도해 주세요",
+    // 결과 저장 거부 안내 연결
+    WORKER_RESULT_REJECTED: "분석 결과를 저장하지 못했습니다 · 잠시 후 다시 시도해 주세요",
+};
+
+// 사용자 안내 문구를 담는 업로드 오류 정의
+class UploadError extends Error {
+    // 화면에 표시할 구체적 오류 안내
+    readonly detail: string;
+
+    // 코드와 화면 안내 문구로 오류 생성
+    constructor(code: string, detail: string) {
+        super(code);
+        this.detail = detail;
+    }
+}
+
+// 오류 코드와 HTTP 응답 상태로 구체적 안내 문구 선택
+const errorDetail = (
+    code: string | null | undefined,
+    status: number | undefined,
+    fallback: string
+): string => {
+    // 정의된 코드에 대응하는 구체적 안내 우선 반환
+    if (code && Object.hasOwn(errorReasons, code)) return errorReasons[code]!;
+    // 크기 초과 상태 안내 반환
+    if (status === 413) return errorReasons.INVALID_SIZE!;
+    // 인증 만료 상태 안내 반환
+    if (status === 401 || status === 403) return errorReasons.UNAUTHORIZED!;
+    // 요청 한도 초과 상태 안내 반환
+    if (status === 429) return "요청이 많습니다 · 잠시 후 다시 시도해 주세요";
+    // 서버 일시 장애 상태 안내 반환
+    if (status !== undefined && status >= 500) {
+        return "서버 일시 오류가 발생했습니다 · 잠시 후 다시 시도해 주세요";
+    }
+    // 알 수 없는 오류는 단계별 기본 안내 반환
+    return fallback;
+};
+
 // 객체 저장소 파일 전송
 const transfer = (
     url: string,
     file: File,
+    contentType: string,
     progress: (value: number) => void,
     attach: (request: XMLHttpRequest) => void,
 ): Promise<void> => new Promise((resolve, reject) => {
@@ -135,7 +232,7 @@ const transfer = (
     // 저장소 업로드 주소 설정
     request.open("PUT", url);
     // 파일 미디어 타입 설정
-    request.setRequestHeader("Content-Type", file.type);
+    request.setRequestHeader("Content-Type", contentType);
     // 업로드 진행률 전달
     request.upload.onprogress = (event) => {
         // 총 전송량이 알려져 진행률을 계산할 수 있는지 확인
@@ -161,9 +258,19 @@ const transfer = (
 // 요청 경로 응답 본문 확인
 const body = async (response: Response): Promise<Record<string, unknown>> => {
     // 직렬화 자료 응답 파싱
-    const value: unknown = await response.json();
+    let value: unknown;
+    try {
+        value = await response.json();
+    } catch {
+        // 오류 응답의 비JSON 본문은 빈 객체로 반환해 상태 코드별 안내 유지
+        if (!response.ok) return {};
+        // 정상 응답의 잘못된 본문은 오류로 전달
+        throw new Error("invalid-response");
+    }
     // 응답 본문이 배열이나 빈 값이 아닌 객체인지 확인
     if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        // 오류 응답의 비객체 본문은 빈 객체로 반환
+        if (!response.ok) return {};
         // 서버 응답의 실패를 오류 경로로 전달
         throw new Error("invalid-response");
     }
@@ -241,6 +348,8 @@ export function UploadPanel({ onView }: UploadPanelProps = {}) {
     const [selection, setSelection] = React.useState<Selection | null>(null);
     // 파일 선택 오류 안내
     const [notice, noticeState] = React.useState("");
+    // 영상 이용 권한 확인 동의 상태
+    const [rights, setRights] = React.useState(false);
 
     // 진행률 갱신 중지
     const timerEnd = () => {
@@ -313,7 +422,20 @@ export function UploadPanel({ onView }: UploadPanelProps = {}) {
             // 상태 요청 경로 호출
             const response = await httpCall(`/api/uploads/${videoAssetId}`, { cache: "no-store" });
             // 서버 응답이 성공 조건과 기대 형식을 충족하는지 확인
-            if (!response.ok) throw new Error("status-failed");
+            if (!response.ok) {
+                // 화면이 남아 있을 때만 상태 조회 실패 안내 반영
+                if (alive.current) {
+                    noticeState(
+                        errorDetail(
+                            null,
+                            response.status,
+                            "분석 상태를 불러오지 못했습니다 · 잠시 후 다시 시도해 주세요"
+                        )
+                    );
+                    setPhase("error");
+                }
+                return;
+            }
             // 상태 본문 변환
             const next = (await response.json()) as MediaView;
             // 화면이 남아 있을 때만 후속 상태 갱신 허용
@@ -334,6 +456,16 @@ export function UploadPanel({ onView }: UploadPanelProps = {}) {
                 next.analysis?.stage === "FAILED" ||
                 Boolean(next.analysis?.failureCode)
             ) {
+                // 검증 거부와 처리 실패별 구체적 사유 안내 반영
+                const code =
+                    next.videoStatus === "REJECTED"
+                        ? next.validationErrorCode
+                        : next.analysis?.failureCode;
+                const fallback =
+                    next.videoStatus === "REJECTED"
+                        ? "영상 파일 검증에 통과하지 못했습니다 · 지원 형식과 파일 손상 여부를 확인해 주세요"
+                        : "영상 분석 처리 중 오류가 발생했습니다 · 다시 시도해 주세요";
+                noticeState(errorDetail(code, undefined, fallback));
                 // 실패 단계로 화면 상태 전환
                 setPhase("error");
                 // 현재 단계가 종료되어 추가 상태 조회 중단
@@ -372,7 +504,10 @@ export function UploadPanel({ onView }: UploadPanelProps = {}) {
             }, 800);
         } catch {
             // 화면이 남아 있을 때만 후속 상태 갱신 허용
-            if (alive.current) setPhase("error");
+            if (alive.current) {
+                noticeState("분석 상태를 불러오지 못했습니다 · 잠시 후 다시 시도해 주세요");
+                setPhase("error");
+            }
         }
     };
 
@@ -381,6 +516,16 @@ export function UploadPanel({ onView }: UploadPanelProps = {}) {
         // 업로드 검증과 후보 생성 완료까지 상태 자동 조회
         // 업로드 상태 초기화
         try {
+            // 이전 오류 안내 비움
+            noticeState("");
+            // 빈 파일 형식에 확장자 기반 기본 형식 적용
+            const contentType = mimeType(file);
+            if (!contentType) {
+                throw new UploadError(
+                    "UNSUPPORTED_CONTENT_TYPE",
+                    errorReasons.UNSUPPORTED_CONTENT_TYPE!
+                );
+            }
             // 진행률 초기화
             progress.current = 0;
             // 새 영상의 화면 진행률 초기화
@@ -393,8 +538,6 @@ export function UploadPanel({ onView }: UploadPanelProps = {}) {
             pollEnd();
             // 업로드 단계 전환
             setPhase("uploading");
-            // 진행률 갱신 시작
-            timerStart();
 
             // 업로드 의도 생성 요청
             const createdResponse = await fetch("/api/uploads", {
@@ -407,9 +550,9 @@ export function UploadPanel({ onView }: UploadPanelProps = {}) {
                     // 선택 영상의 바이트 크기 연결
                     expectedSizeBytes: file.size,
                     // 선택 영상의 미디어 형식 연결
-                    declaredContentType: file.type,
-                    // 업로드 이용 권한 확인 여부 연결
-                    rightsConfirmed: true
+                    declaredContentType: contentType,
+                    // 사용자가 명시적으로 확인한 이용 권한 상태 연결
+                    rightsConfirmed: rights
                 })
             });
             // 업로드 의도 응답 해석
@@ -421,23 +564,42 @@ export function UploadPanel({ onView }: UploadPanelProps = {}) {
                 typeof created.uploadUrl !== "string" ||
                 typeof created.uploadIntentId !== "string"
             ) {
-                // 서버 응답의 실패를 오류 경로로 전달
-                throw new Error("upload-grant-failed");
+                // 서버 거부 코드에 맞는 구체적 오류 안내 전달
+                const code = typeof created.kind === "string" ? created.kind : null;
+                throw new UploadError(
+                    code ?? "upload-grant-failed",
+                    errorDetail(
+                        code,
+                        createdResponse.status,
+                        "업로드 준비에 실패했습니다 · 다시 시도해 주세요"
+                    )
+                );
             }
 
-            // 저장소 파일 전송
-            await transfer(
-                created.uploadUrl,
-                file,
-                (next) => {
-                    // 전송 진행률을 타이머가 읽을 참조에 기록
-                    progress.current = next;
-                },
-                (active) => {
-                    // 화면 종료 시 취소할 현재 전송 요청 참조 저장
-                    request.current = active;
-                }
-            );
+            // 전송 구간 동안만 진행률 타이머 가동 후 완료 즉시 정리
+            try {
+                // 진행률 갱신 시작
+                timerStart();
+                // 저장소 파일 전송
+                await transfer(
+                    created.uploadUrl,
+                    file,
+                    contentType,
+                    (next) => {
+                        // 전송 진행률을 타이머가 읽을 참조에 기록
+                        progress.current = next;
+                    },
+                    (active) => {
+                        // 화면 종료 시 취소할 현재 전송 요청 참조 저장
+                        request.current = active;
+                    }
+                );
+            } finally {
+                // 전송 참조 초기화
+                request.current = null;
+                // 검증 진행률 전환 전 120ms 타이머 즉시 정리
+                timerEnd();
+            }
             // 전송 완료 반영
             progress.current = 100;
             // 화면 진행률을 완료 비율로 반영
@@ -458,8 +620,16 @@ export function UploadPanel({ onView }: UploadPanelProps = {}) {
                 !["COMPLETED", "REPLAYED"].includes(String(completed.kind)) ||
                 typeof completed.videoAssetId !== "string"
             ) {
-                // 서버 응답의 실패를 오류 경로로 전달
-                throw new Error("upload-complete-failed");
+                // 완료 거부 코드에 맞는 구체적 오류 안내 전달
+                const code = typeof completed.kind === "string" ? completed.kind : null;
+                throw new UploadError(
+                    code ?? "upload-complete-failed",
+                    errorDetail(
+                        code,
+                        completedResponse.status,
+                        "업로드 완료 확인에 실패했습니다 · 다시 시도해 주세요"
+                    )
+                );
             }
             // 검증 단계 전환
             setValue(5);
@@ -467,8 +637,15 @@ export function UploadPanel({ onView }: UploadPanelProps = {}) {
             setPhase("validating");
             // 분석 상태 조회 시작
             await polling(completed.videoAssetId);
-        } catch {
-            // 실패 단계 전환
+        } catch (error: unknown) {
+            // 구체적 오류 안내 반영과 실패 단계 전환
+            const detail =
+                error instanceof UploadError
+                    ? error.detail
+                    : error instanceof Error
+                      ? errorDetail(error.message, undefined, message.error)
+                      : message.error;
+            noticeState(detail);
             setPhase("error");
         } finally {
             // 전송 참조 초기화
@@ -530,8 +707,8 @@ export function UploadPanel({ onView }: UploadPanelProps = {}) {
             // 파일 선택 창을 연 뒤 이전 영상의 재전송 방지
             return;
         }
-        // 선택 상태는 업로드 시작
-        if (selection) void upload(selection.file);
+        // 선택 상태는 이용 권한 확인 뒤 업로드 시작
+        if (selection && rights) void upload(selection.file);
     };
 
     // 현재 상태에 맞는 영상 선택과 업로드 화면 반환
@@ -620,7 +797,7 @@ export function UploadPanel({ onView }: UploadPanelProps = {}) {
                                 {/* ·의 보조 문구 표시 */}
                                 <small>
                                     {size(selection.file.size)} ·{" "}
-                                    {selection.file.type || "영상 파일"}
+                                    {mimeType(selection.file) || "영상 파일"}
                                 </small>
                             </span>
                             {/* 영상 파일 선택의 입력 설명 표시 */}
@@ -682,12 +859,25 @@ export function UploadPanel({ onView }: UploadPanelProps = {}) {
                 type="button"
                 // 클릭 시 연결된 화면 동작 실행
                 onClick={action}
-                // 진행 상태와 선택 조건에 따라 입력 잠금
-                disabled={busy || (!selection && !finished)}
+                // 진행 상태와 파일 선택 및 이용 권한 확인 조건에 따라 입력 잠금
+                disabled={busy || (!finished && (!selection || !rights))}
             >
                 {/* ▷의 짧은 문구 표시 */}
                 <span aria-hidden="true">▷</span> {finished ? "다른 영상 분석" : "분석 시작"}
             </button>
+            {/* 저작권과 이용 권한 확인 및 처리 범위 고지 표시 */}
+            <label className="rights-consent">
+                <input
+                    type="checkbox"
+                    checked={rights}
+                    disabled={busy}
+                    onChange={(event) => setRights(event.currentTarget.checked)}
+                />
+                <span>
+                    업로드 영상의 이용 권한을 확인했으며 분석 처리에 동의합니다 (원본은 보관 기간 후
+                    삭제)
+                </span>
+            </label>
         </section>
     );
 }

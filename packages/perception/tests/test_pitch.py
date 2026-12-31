@@ -3,6 +3,7 @@ from copy import deepcopy
 from fractions import Fraction
 import gzip
 import json
+import math
 from types import SimpleNamespace
 import cv2
 import numpy as np
@@ -282,3 +283,189 @@ def test_pitch_propagation(monkeypatch, tmp_path) -> None:
         "kp_only",
         "propagated",
     ]
+
+# 센터서클 채널 51 좌표와 반지름 9점15미터 정합 확인
+def test_center_circle_channel_51() -> None:
+    center = _KEYPOINT_WORLD_M[50]
+    assert center == (52.5, 34.0)
+    assert _KEYPOINT_WORLD_M[51] == (61.65, 34.0)
+    # 센터서클 동서남북 네 기준점의 반지름이 모두 9점15미터인지 확인
+    for channel in (31, 34, 49, 51):
+        wx, wy = _KEYPOINT_WORLD_M[channel]
+        assert math.hypot(wx - center[0], wy - center[1]) == pytest.approx(9.15, abs=1e-6)
+
+# 비경기장 프레임 피치 추론 생략과 쿨다운 및 컷·미측정 시 이전 호모그래피 초기화 확인
+def test_pitch_guards_non_pitch_and_stale_homography(monkeypatch, tmp_path) -> None:
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"synthetic-video-payload")
+    h_w2i = syntheticHomography()
+    h_i2w = np.linalg.inv(h_w2i)
+    base_est = PitchEstimate(
+        i2w=tuple(tuple(float(v) for v in row) for row in h_i2w),
+        w2i=tuple(tuple(float(v) for v in row) for row in h_w2i),
+        reproj_error_px=1.9,
+        inlier_count=8,
+        source="kp_only",
+    )
+
+    # 프레임별 색상으로 컷 경계를 제어하는 모의 영상 판독기 선언
+    class SequenceReader:
+
+        # 표본 목록 보관
+        def __init__(self, samples) -> None:
+            self._samples = samples
+
+        # 문맥 진입 반환
+        def __enter__(self):
+            return self
+
+        # 문맥 종료 무연산
+        def __exit__(self, *_args):
+            return False
+
+        # 표본 순차 반복 반환
+        def __iter__(self):
+            return iter(self._samples)
+
+    # 표본 한 장 생성
+    def makeSample(index: int, rgb: np.ndarray) -> VideoSample:
+        return VideoSample(
+            decoded_index=index,
+            stream_index=0,
+            pts=index * 100,
+            time_base=Fraction(1, 1000),
+            origin_pts=0,
+            origin_time_base=Fraction(1, 1000),
+            timestamp_ms=index * 100,
+            rgb=rgb,
+        )
+
+    # 최소 출처를 제공하는 모의 모델 출처 생성
+    def fakeProv(filename: str) -> dict:
+        return {"model_id": "test/model", "revision": "v1", "files": {filename: "a" * 64}}
+
+    det = SimpleNamespace(provenance=fakeProv("model.safetensors"), predict=lambda _rgb: ())
+    role = SimpleNamespace(
+        provenance=fakeProv("yolo-football-player-detection.pt"),
+        transform=None,
+        predict=lambda _rgb: (),
+    )
+    pose = SimpleNamespace(provenance=fakeProv("model.safetensors"), predict=lambda _r, _d: ())
+
+    # 시나리오 1: 비경기장 프레임은 HRNet 호출 0회 확인
+    green = np.full((360, 640, 3), (30, 140, 30), dtype=np.uint8)
+    crowd = np.full((360, 640, 3), (180, 40, 40), dtype=np.uint8)
+    non_pitch_samples = [makeSample(i, crowd) for i in range(5)]
+    monkeypatch.setattr(operational, "VideoReader", lambda *_a, **_k: SequenceReader(non_pitch_samples))
+    non_pitch_calls = []
+    non_pitch_model = SimpleNamespace(
+        provenance=fakeProv("SV_kp"),
+        predict=lambda _rgb: (non_pitch_calls.append(1) or base_est),
+    )
+    non_pitch_cameras = [
+        {"state": "UNAVAILABLE", "reason": "NO_PREVIOUS_FRAME", "grassRatio": 0.05, "affine": None},
+        {"state": "UNAVAILABLE", "reason": "LOW_GRASS_COVERAGE", "affine": None},
+        {"state": "MEASURED", "reason": None, "grass_ratio": 0.12, "affine": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]},
+        {"state": "UNAVAILABLE", "reason": "LOW_GRASS_COVERAGE", "grassRatio": 0.0, "affine": None},
+        {"state": "UNAVAILABLE", "reason": "LOW_GRASS_COVERAGE", "grassRatio": 0.19, "affine": None},
+    ]
+    res_non_pitch = observations(
+        source,
+        tmp_path / "out-non-pitch",
+        ObserverModels(det, role, pose, pitch=non_pitch_model),
+        duration_ms=500,
+        sample_interval_ms=100,
+        frame_observer=lambda _rgb, _ctx, ts: non_pitch_cameras[ts // 100],
+    )
+    assert non_pitch_calls == []
+    non_pitch_frames = [
+        r for r in (json.loads(line) for line in gzip.open(res_non_pitch["artifact"]["path"], "rt", encoding="utf-8"))
+        if r.get("kind") == "FRAME"
+    ]
+    assert all("pitch" not in f for f in non_pitch_frames)
+
+    # 시나리오 2: 피치 추론 None 반환 시 500ms 쿨다운 준수 확인
+    cooldown_samples = [makeSample(i, green) for i in range(7)]
+    monkeypatch.setattr(operational, "VideoReader", lambda *_a, **_k: SequenceReader(cooldown_samples))
+    cooldown_calls = []
+    none_model = SimpleNamespace(
+        provenance=fakeProv("SV_kp"),
+        predict=lambda _rgb: (cooldown_calls.append(1) and None),
+    )
+    observations(
+        source,
+        tmp_path / "out-cooldown",
+        ObserverModels(det, role, pose, pitch=none_model),
+        duration_ms=700,
+        sample_interval_ms=100,
+        frame_observer=lambda _rgb, _ctx, ts: {
+            "state": "MEASURED",
+            "reason": None,
+            "grassRatio": 0.8,
+            "affine": [1.0, 0.0, 1.0, 0.0, 1.0, 0.0],
+        },
+    )
+    assert len(cooldown_calls) == 2
+
+    # 시나리오 3: 카메라 미측정 또는 컷 전환 또는 관측기 부재 시 이전 호모그래피 폐기 확인
+    cut_samples = [
+        makeSample(0, green),
+        makeSample(1, green),
+        makeSample(2, green),
+        makeSample(3, crowd),
+    ]
+    monkeypatch.setattr(operational, "VideoReader", lambda *_a, **_k: SequenceReader(cut_samples))
+    cut_calls = []
+    cut_model = SimpleNamespace(
+        provenance=fakeProv("SV_kp"),
+        predict=lambda _rgb: (cut_calls.append(1) or base_est),
+    )
+    cut_cameras = [
+        {"state": "MEASURED", "reason": None, "grassRatio": 0.8, "affine": [1.0, 0.0, 1.0, 0.0, 1.0, 0.0]},
+        {"state": "UNAVAILABLE", "reason": "UNRELIABLE_REGISTRATION", "grassRatio": 0.8, "affine": None},
+        {"state": "MEASURED", "reason": None, "grassRatio": 0.8, "affine": [1.0, 0.0, 1.0, 0.0, 1.0, 0.0]},
+        {"state": "UNAVAILABLE", "reason": "NO_PREVIOUS_FRAME", "grassRatio": 0.05, "affine": None},
+    ]
+    res_cut = observations(
+        source,
+        tmp_path / "out-cut",
+        ObserverModels(det, role, pose, pitch=cut_model),
+        duration_ms=400,
+        sample_interval_ms=100,
+        frame_observer=lambda _rgb, _ctx, ts: cut_cameras[ts // 100],
+    )
+    cut_frames = [
+        r for r in (json.loads(line) for line in gzip.open(res_cut["artifact"]["path"], "rt", encoding="utf-8"))
+        if r.get("kind") == "FRAME"
+    ]
+    assert "pitch" in cut_frames[0] and cut_frames[0]["pitch"]["source"] == "kp_only"
+    # 100ms 미측정에서 이전 호모그래피 폐기 확인
+    assert "pitch" not in cut_frames[1]
+    # 200ms는 이미 폐기되었고 500ms 미만이라 오염 재전파 없음 확인
+    assert "pitch" not in cut_frames[2]
+    # 300ms 컷 전환 후 비경기장 프레임은 이전 호모그래피 미재사용 확인
+    assert "pitch" not in cut_frames[3]
+    assert len(cut_calls) == 1
+
+    # 시나리오 4: frame_observer가 없을 때 중간 프레임에 이전 호모그래피 미복사 확인
+    no_cam_samples = [makeSample(i, green) for i in range(6)]
+    monkeypatch.setattr(operational, "VideoReader", lambda *_a, **_k: SequenceReader(no_cam_samples))
+    no_cam_calls = []
+    no_cam_model = SimpleNamespace(
+        provenance=fakeProv("SV_kp"),
+        predict=lambda _rgb: (no_cam_calls.append(1) or base_est),
+    )
+    res_no_cam = observations(
+        source,
+        tmp_path / "out-no-cam",
+        ObserverModels(det, role, pose, pitch=no_cam_model),
+        duration_ms=600,
+        sample_interval_ms=100,
+        frame_observer=None,
+    )
+    no_cam_frames = [
+        r for r in (json.loads(line) for line in gzip.open(res_no_cam["artifact"]["path"], "rt", encoding="utf-8"))
+        if r.get("kind") == "FRAME"
+    ]
+    assert ["pitch" in f for f in no_cam_frames] == [True, False, False, False, False, True]
+    assert len(no_cam_calls) == 2

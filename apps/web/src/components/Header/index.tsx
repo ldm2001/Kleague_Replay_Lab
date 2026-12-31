@@ -119,11 +119,17 @@ export function Header({ mode }: Props) {
                         {/* 검토 범위의 이동 링크 표시 */}
                         <a href="#cases">검토 범위</a>
                         {/* 판례 아카이브의 이동 링크 표시 */}
-                        <a href="/archive">판례 아카이브</a>
+                        <a className="site-nav-archive" href="/archive">
+                            판례 아카이브
+                        </a>
                     </nav>
                 </>
             ) : (
                 <div className="analysis-actions">
+                    {/* 판례 아카이브 이동 링크 표시 */}
+                    <a className="analysis-back" href="/archive">
+                        판례 아카이브
+                    </a>
                     {/* 홈 화면 복귀 링크 표시 */}
                     <a className="analysis-back" href="/">
                         홈으로

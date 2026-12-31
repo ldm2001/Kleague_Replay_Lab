@@ -14,20 +14,28 @@ from replay_video.infrastructure.audio import AudioScan, AudioScanStatus
 from replay_video.infrastructure.camera import CameraAdapter
 from replay_video.infrastructure.evidence import evidence
 from replay_video.infrastructure.interactions import enrichment
+from replay_video.infrastructure.hotspots import PitchHotspot
 from replay_video.infrastructure.perception import (
     EVIDENCE_REASON,
+    RESTART_KICK_REASON,
+    VAR_ORIGIN_REASON,
+    VAR_WAIT_REASON,
     WHISTLE_REASON,
     PerceptionAdapter,
     adaptation,
     cacheReset,
     cameraEnabled,
     candidateWindows,
+    hotspotCandidates,
     localScan,
+    penaltyPrecedingCandidates,
     roleCoremlEnabled,
     sampleIntervalMs,
+    varPrecedingCandidates,
     whistleCandidates,
     windowBudgetMs,
 )
+from replay_video.infrastructure.pitch import NON_PITCH_LABEL, PITCH_WIDE_LABEL
 from replay_video.worker import job
 
 # 시험용 관측 반환
@@ -981,3 +989,266 @@ def test_whistle_visual_support() -> None:
     assert by_anchor[0].start_ms <= 345_000 and by_anchor[0].end_ms >= 352_000
     assert by_anchor[1].index == 50
     assert WHISTLE_REASON in by_anchor[1].reasons and EVIDENCE_REASON in by_anchor[1].reasons
+
+# 오탐 휘슬이 대량 발생해도 티어 0 상한으로 낙상·득점·코너 후보가 아사되지 않음 확인
+def test_whistle_tier0_cap() -> None:
+    # 5초짜리 휘슬 30건(총 150초)과 낙상·득점·코너 후보를 120초 예산에 투입
+    whistles = [
+        {"id": f"w-{idx}", "kind": "WHISTLE", "startMs": 10_000 + idx * 15_000, "endMs": 10_500 + idx * 15_000}
+        for idx in range(30)
+    ]
+    fall = Candidate(
+        1,
+        "OTHER",
+        500_000,
+        506_000,
+        503_000,
+        0.8,
+        "MEDIUM",
+        ("PITCH_HOTSPOT", "PITCH_HOTSPOT_FALL"),
+        (1,),
+    )
+    goal = Candidate(
+        2,
+        "OTHER",
+        520_000,
+        545_000,
+        535_000,
+        0.5,
+        "MEDIUM",
+        ("broadcast_goal_graphic",),
+        (2,),
+        broadcast_cue={"kind": "GOAL_GRAPHIC", "startMs": 540_000},
+    )
+    corner = Candidate(
+        3,
+        "OTHER",
+        560_000,
+        572_000,
+        562_000,
+        0.4,
+        "MEDIUM",
+        ("corner_geometry_motion",),
+        (3,),
+        scene_event={"kind": "CORNER_KICK", "status": "OBSERVED"},
+    )
+    windows = candidateWindows(
+        (fall, goal, corner),
+        600_000,
+        max_total_ms=120_000,
+        audio_cues=whistles,
+    )
+    assert windows is not None
+    assert sum(end - start for start, end in windows) <= 120_000
+    # 낙상·득점·코너 세 후보 구간이 모두 예산 안에 포함됐는지 확인
+    assert any(start <= 503_000 <= end for start, end in windows)
+    assert any(start <= 535_000 <= end for start, end in windows)
+    assert any(start <= 562_000 <= end for start, end in windows)
+
+# 넓은 경기장이나 경합 후보와 겹치는 휘슬이 비경기장 단독 휘슬보다 우선 선별되는지 확인
+def test_whistle_pitch_overlap_priority() -> None:
+    shots = (
+        Shot(0, 0, 100_000, camera_angle=NON_PITCH_LABEL),
+        Shot(1, 100_033, 300_000, camera_angle=PITCH_WIDE_LABEL),
+    )
+    # 앞쪽 비경기장 오탐 휘슬 10건과 뒤쪽 경기장 경합 중첩 휘슬 1건
+    cues = [
+        {"id": f"studio-{idx}", "kind": "WHISTLE", "startMs": 5_000 + idx * 8_000, "endMs": 5_500 + idx * 8_000}
+        for idx in range(10)
+    ] + [
+        {"id": "pitch-whistle", "kind": "WHISTLE", "startMs": 150_000, "endMs": 150_500},
+    ]
+    fall = Candidate(
+        1,
+        "OTHER",
+        200_000,
+        206_000,
+        203_000,
+        0.8,
+        "MEDIUM",
+        ("PITCH_HOTSPOT", "PITCH_HOTSPOT_FALL"),
+        (1,),
+    )
+    goal = Candidate(
+        2,
+        "OTHER",
+        250_000,
+        275_000,
+        265_000,
+        0.5,
+        "MEDIUM",
+        ("broadcast_goal_graphic",),
+        (1,),
+        broadcast_cue={"kind": "GOAL_GRAPHIC", "startMs": 270_000},
+    )
+    windows = candidateWindows(
+        (fall, goal),
+        300_000,
+        max_total_ms=20_000,
+        audio_cues=cues,
+        shots=shots,
+    )
+    assert windows is not None
+    # 경기장 휘슬과 낙상과 득점이 모두 20초 예산에 들고 비경기장 휘슬은 밀려나는지 확인
+    assert any(start <= 150_000 <= end for start, end in windows)
+    assert any(start <= 203_000 <= end for start, end in windows)
+    assert any(start <= 265_000 <= end for start, end in windows)
+    assert not any(end <= 100_000 for _start, end in windows)
+
+# VAR 자막 중단 후보를 앞선 라이브 낙상 열점 또는 휘슬 샷으로 역추적하는지 확인
+def test_var_preceding_candidates_trace_origin() -> None:
+    shots = (
+        Shot(0, 690_000, 710_000, camera_angle=PITCH_WIDE_LABEL, is_replay=False),
+        Shot(1, 710_100, 720_000, camera_angle=NON_PITCH_LABEL),
+        Shot(2, 720_100, 732_000, camera_angle=PITCH_WIDE_LABEL, is_replay=False),
+    )
+    hotspot = Candidate(
+        1,
+        "OTHER",
+        703_000,
+        708_000,
+        705_000,
+        0.75,
+        "MEDIUM",
+        ("PITCH_HOTSPOT", "PITCH_HOTSPOT_FALL", "PITCH_HOTSPOT_CLASH"),
+        (0,),
+    )
+    var_wait = Candidate(
+        2,
+        "OTHER",
+        721_000,
+        731_000,
+        725_000,
+        0.9,
+        "HIGH",
+        ("BROADCAST_VAR_OVERLAY", EVIDENCE_REASON),
+        (2,),
+    )
+    cues = [{"id": "w1", "kind": "WHISTLE", "startMs": 709_500, "endMs": 709_800}]
+    traced = varPrecedingCandidates((hotspot, var_wait), cues, shots, 800_000)
+    by_idx = {item.index: item for item in traced}
+    assert "BROADCAST_VAR_OVERLAY" in by_idx[1].reasons
+    assert VAR_ORIGIN_REASON in by_idx[1].reasons
+    assert by_idx[1].end_ms >= 710_500
+    assert VAR_WAIT_REASON in by_idx[2].reasons
+
+    # 열점 없이 휘슬만 있는 경우도 새 원장면 후보 생성과 대기 화면 표지 부여 확인
+    traced_whistle = varPrecedingCandidates((var_wait,), cues, shots, 800_000)
+    origins = [item for item in traced_whistle if VAR_ORIGIN_REASON in item.reasons]
+    assert len(origins) == 1
+    assert origins[0].start_ms <= 709_500 <= origins[0].end_ms
+    assert VAR_WAIT_REASON in next(item for item in traced_whistle if item.index == 2).reasons
+
+# 근거 없는 리플레이 후보가 낙상 열점을 밀어내지 않고 0순위 예산이 60퍼센트 상한을 지키는지 확인
+def test_bare_replay_does_not_starve_fall_hotspots() -> None:
+    bare_replays = tuple(
+        Candidate(
+            idx,
+            "OTHER",
+            10_000 + idx * 25_000,
+            24_000 + idx * 25_000,
+            16_000 + idx * 25_000,
+            0.8,
+            "HIGH",
+            ("BROADCAST_REPLAY_ORIGIN", EVIDENCE_REASON),
+            (idx,),
+        )
+        for idx in range(3)
+    )
+    fall = Candidate(
+        10,
+        "OTHER",
+        150_000,
+        156_000,
+        153_000,
+        0.75,
+        "MEDIUM",
+        ("PITCH_HOTSPOT", "PITCH_HOTSPOT_FALL", "PITCH_HOTSPOT_CLASH"),
+        (10,),
+    )
+    windows = candidateWindows(
+        (*bare_replays, fall),
+        300_000,
+        padding_ms=0,
+        max_total_ms=30_000,
+    )
+    assert windows is not None
+    assert any(start <= 153_000 <= end for start, end in windows)
+
+# 14초 리플레이 원장면과 인접 낙상 열점이 18초 상한 안에서 병합되는지 확인
+def test_editorial_replay_merges_adjacent_fall_hotspot() -> None:
+    replay_origin = Candidate(
+        46,
+        "OTHER",
+        665_000,
+        679_000,
+        675_000,
+        0.8,
+        "HIGH",
+        ("BROADCAST_REPLAY_ORIGIN", EVIDENCE_REASON),
+        (10,),
+    )
+    hotspot = PitchHotspot(
+        shot_index=10,
+        start_ms=665_000,
+        end_ms=669_000,
+        peak_ms=667_000,
+        score=9.0,
+        max_energy=4.0,
+        falls=1,
+        ball_duels=0,
+        clashes=1,
+        reasons=("PITCH_HOTSPOT", "PITCH_HOTSPOT_FALL", "PITCH_HOTSPOT_CLASH"),
+    )
+    merged = hotspotCandidates((replay_origin,), (hotspot,), 800_000)
+    assert len(merged) == 1
+    assert "BROADCAST_REPLAY_ORIGIN" in merged[0].reasons
+    assert "PITCH_HOTSPOT_FALL" in merged[0].reasons
+
+# 긴 샷 중반 휘슬은 제외하고 직전 클로즈업 말미 재개 휘슬과 득점 차단·상한 3건 확인
+def test_penalty_preceding_filters_midplay_and_goal_cuts() -> None:
+    shots = (
+        Shot(0, 100_000, 110_000, camera_angle=PITCH_WIDE_LABEL, is_replay=False),
+        Shot(1, 110_100, 118_000, camera_angle=NON_PITCH_LABEL),
+        Shot(2, 118_100, 140_000, camera_angle=PITCH_WIDE_LABEL, is_replay=False),
+        Shot(3, 200_000, 210_000, camera_angle=PITCH_WIDE_LABEL, is_replay=False),
+        Shot(4, 210_100, 218_000, camera_angle=NON_PITCH_LABEL),
+        Shot(5, 218_100, 230_000, camera_angle=PITCH_WIDE_LABEL, is_replay=False),
+    )
+    # 128s는 샷 2 시작(118.1s) 뒤 9.9s이므로 재개 킥에서 제외
+    midplay_whistle = [{"id": "m1", "kind": "WHISTLE", "startMs": 128_000, "endMs": 128_400}]
+    assert penaltyPrecedingCandidates((), midplay_whistle, shots, 300_000) == ()
+
+    # 직전 클로즈업 말미 휘슬(217s)은 재개 킥 후보에 표지 부여하고 원장면 생성
+    restart_cand = Candidate(
+        9,
+        "OTHER",
+        218_000,
+        224_000,
+        220_000,
+        0.7,
+        "MEDIUM",
+        ("PITCH_HOTSPOT", "PITCH_HOTSPOT_FALL"),
+        (5,),
+    )
+    closeup_whistle = [{"id": "c1", "kind": "WHISTLE", "startMs": 217_000, "endMs": 217_300}]
+    traced = penaltyPrecedingCandidates((restart_cand,), closeup_whistle, shots, 300_000)
+    by_idx = {item.index: item for item in traced}
+    assert RESTART_KICK_REASON in by_idx[9].reasons
+    assert any("PENALTY_PRECEDING_PLAY" in item.reasons for item in traced)
+
+    # 득점 그래픽 인접 샷은 가짜 PK 원장면으로 역추적하지 않음
+    goal_cand = Candidate(
+        5,
+        "OTHER",
+        195_000,
+        212_000,
+        208_000,
+        0.8,
+        "HIGH",
+        ("broadcast_goal_graphic",),
+        (3,),
+        broadcast_cue={"kind": "GOAL_GRAPHIC", "startMs": 208_000},
+    )
+    blocked = penaltyPrecedingCandidates((goal_cand,), closeup_whistle, shots, 300_000)
+    assert all("PENALTY_PRECEDING_PLAY" not in item.reasons for item in blocked)

@@ -1222,3 +1222,48 @@ def test_coreml_fallback(monkeypatch, tmp_path):
     assert detector.provenance["precision"] == "float32"
     assert detector.provenance["inference"]["entrypoint"] == "DetectionModel.forward"
     assert "backend" not in detector.provenance["inference"]
+
+# 저신뢰 반정밀도 0크기 앵커 허용과 고신뢰 비양수 크기 거부 유지 확인
+def test_fp16_low_score_zero_box_ignored(monkeypatch, tmp_path):
+    output = predictions(
+        [
+            [10, 10, 0.0, 0.0, 0.01, 0, 0, 0],
+            [15, 15, -0.0, 0.0, 0, 0.10, 0, 0],
+            [320, 320, 40, 80, 0, 0, 0.9, 0],
+        ]
+    )
+    _, directory, _ = runtime(monkeypatch, tmp_path, output)
+    detector = roles.YoloRoleDetector(directory)
+    result = detector.predict(np.zeros((640, 640, 3), dtype=np.uint8))
+    assert len(result) == 1
+    assert result[0].role == "player"
+    assert result[0].score == pytest.approx(0.9)
+
+    # 신뢰도 기준 이상 앵커의 0크기는 여전히 거부 확인
+    bad_output = predictions([[320, 320, 0.0, 80, 0, 0, 0.9, 0]])
+    _, directory_bad, _ = runtime(monkeypatch, tmp_path / "bad", bad_output)
+    with pytest.raises(ValueError, match="ROLE_OUTPUT_INVALID"):
+        roles.YoloRoleDetector(directory_bad).predict(np.zeros((640, 640, 3), dtype=np.uint8))
+
+# 병렬 역할 추론에서 스레드별 입력 좌표 변환 상태 격리 확인
+def test_parallel_predict_transform_isolation(monkeypatch, tmp_path):
+    model, directory, _ = runtime(monkeypatch, tmp_path)
+    detector = roles.YoloRoleDetector(directory)
+    barrier = threading.Barrier(2)
+
+    # 두 스레드가 동시에 순전파에 진입하도록 동기화하는 대역 정의
+    def synced_forward(tensor):
+        barrier.wait(timeout=3.0)
+        return model.predictions, []
+
+    monkeypatch.setattr(model, "forward", synced_forward)
+
+    # 지정 해상도 추론 후 자신의 스레드 변환 너비 반환
+    def run_for_width(width: int) -> int:
+        detector.predict(np.zeros((100, width, 3), dtype=np.uint8))
+        return detector.transform["sourceWidth"]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(run_for_width, 200)
+        second = pool.submit(run_for_width, 320)
+        assert (first.result(timeout=5.0), second.result(timeout=5.0)) == (200, 320)

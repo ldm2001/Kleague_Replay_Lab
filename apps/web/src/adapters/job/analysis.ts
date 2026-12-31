@@ -354,7 +354,8 @@ function validReview(
     target: LeasedTarget,
     payload: AnalysisPayload,
     observation: Observation | undefined,
-    rule: AutomaticRuleContext | null
+    rule: AutomaticRuleContext | null,
+    phase1JobId?: string | null
 ): boolean {
     // 완료 평가가 있다면 승인된 고정 모델 출처가 모두 존재하는지 확인
     if (
@@ -385,7 +386,9 @@ function validReview(
             // 원본에 연결한 증거 자료 또는 접근 기능
             evidence: payload.evidence ?? [],
             // 경기 문맥에 맞춰 연결한 규정 자료
-            rule
+            rule,
+            // 2단계 보강에서 재사용을 허용한 1단계 완료 작업 식별자
+            phase1JobId: phase1JobId ?? null
         }) &&
         Buffer.byteLength(JSON.stringify(automatic), "utf8") <= MAX_PRIVATE_SUMMARY_BYTES
     );
@@ -533,7 +536,10 @@ export async function analysis(
             // 자동 평가가 포함된 경우 현재 경기 규정 문맥 조회
             const rule = automatic ? await ruleContext(transaction, target) : null;
             // 자동 평가가 포함된 경우 고정 모델 출처와 평가 계약 및 용량 재검사
-            if (automatic && !validReview(automatic, target, payload, observation, rule)) {
+            if (
+                automatic &&
+                !validReview(automatic, target, payload, observation, rule, phase1Context?.jobId)
+            ) {
                 // 자동 평가 저장 문맥의 부적합 결과 반환
                 return { kind: "INVALID_RESULT", reason: "CONTEXT" };
             }

@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json
 from pathlib import Path
+import subprocess
 import cv2
 import numpy as np
 import pytest
@@ -8,7 +9,7 @@ from replay_video.application.pipeline import pipeline
 from replay_video.application.ports import PipelinePorts
 from replay_video.domain.models import Candidate, Evidence, Shot, VideoMetadata
 from replay_video.infrastructure.ports import media
-from replay_video.infrastructure.probe import MediaError, videoMeta
+from replay_video.infrastructure.probe import MediaError, remoteMeta, videoMeta
 from replay_video.infrastructure.shots import shots
 from replay_video.infrastructure.candidates import candidates
 from replay_video.infrastructure.evidence import evidence
@@ -429,3 +430,74 @@ def test_evidence_cancellation(
         media(check_cancelled=cancel).evidence(source, tmp_path / "result", metadata, items)
     # 첫 후보의 프레임과 클립만 추출하고 두 번째 후보 추출 전에 멈췄는지 확인
     assert (calls, cancel.count) == (["FRAME", "CLIP"], 3)
+
+# 첨부 표지 그림 스트림을 제외하고 실제 영상 스트림을 선택하는지 확인
+def test_probe_attached_pic(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    source = tmp_path / "cover.mp4"
+    source.write_bytes(b"mp4")
+    payload = {
+        "streams": [
+            {
+                "index": 0,
+                "codec_type": "video",
+                "codec_name": "mjpeg",
+                "width": 300,
+                "height": 300,
+                "avg_frame_rate": "0/0",
+                "r_frame_rate": "90000/1",
+                "disposition": {"attached_pic": 1},
+            },
+            {
+                "index": 1,
+                "codec_type": "video",
+                "codec_name": "h264",
+                "width": 1920,
+                "height": 1080,
+                "avg_frame_rate": "30/1",
+                "r_frame_rate": "30/1",
+                "duration": "10.0",
+                "nb_frames": "300",
+                "disposition": {"attached_pic": 0},
+            },
+        ],
+        "format": {"duration": "10.0"},
+    }
+    monkeypatch.setattr(
+        "replay_video.infrastructure.probe.subprocess.run",
+        lambda *_args, **_kw: subprocess.CompletedProcess([], 0, json.dumps(payload), ""),
+    )
+    local = videoMeta(source)
+    remote = remoteMeta("https://example.test/cover.mp4", source)
+    assert (local.width, local.height, local.codec, local.fps) == (1920, 1080, "h264", 30.0)
+    assert remote is not None
+    assert (remote.width, remote.height, remote.codec, remote.fps) == (1920, 1080, "h264", 30.0)
+
+# 평균 프레임률이 영 분수일 때 실제 프레임률로 안전하게 폴백하는지 확인
+def test_probe_rate_fallback(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    source = tmp_path / "vfr.mp4"
+    source.write_bytes(b"mp4")
+    payload = {
+        "streams": [
+            {
+                "index": 0,
+                "codec_type": "video",
+                "codec_name": "h264",
+                "width": 1280,
+                "height": 720,
+                "avg_frame_rate": "0/0",
+                "r_frame_rate": "30000/1001",
+                "duration": "10.01",
+            }
+        ],
+        "format": {"duration": "10.01"},
+    }
+    monkeypatch.setattr(
+        "replay_video.infrastructure.probe.subprocess.run",
+        lambda *_args, **_kw: subprocess.CompletedProcess([], 0, json.dumps(payload), ""),
+    )
+    local = videoMeta(source)
+    remote = remoteMeta("https://example.test/vfr.mp4", source)
+    assert local.fps == pytest.approx(30000 / 1001)
+    assert local.frame_count == 300
+    assert remote is not None
+    assert remote.fps == pytest.approx(30000 / 1001)

@@ -18,6 +18,7 @@ import type {
 } from "@replay/shared-types";
 import { analysis } from "../../../test/fixtures/result";
 import { SceneView } from "./index";
+import { reviewStory, sceneShortLabel } from "./guide";
 import { automaticJudgment } from "../../../test/fixtures/automatic";
 
 // 화면 표시 전용 서버 응답 모형이며 실제 영상 출처 일치나 규정 평가를 검증하지 않음
@@ -1410,5 +1411,405 @@ describe("SceneView", () => {
         fireEvent.click(screen.getByRole("button", { name: /태클 검토 후보 02/ }));
         expect(card).toHaveTextContent("페널티박스 밖 (약 7.2m · 프리킥 위치)");
         expect(card).toHaveTextContent("지면 거리 약 0.8m");
+    });
+
+    it("narrates true chronology when whistle precedes close proximity in DUEL_CONTACT", () => {
+        // 휘슬(09:30)이 근접 구간(09:32~09:35)보다 먼저 발생한 안양 사례 모형 준비
+        const base = analysis(0);
+        const reviewAssist: ReviewAssistView = {
+            editionNotice: DUAL_EDITION_NOTICE,
+            matchedMatchKey: null,
+            ruleGuides: reviewRuleGuides(),
+            reviewScenes: [
+                {
+                    id: "whistle-before-duel",
+                    index: 1,
+                    kind: "DUEL_CONTACT",
+                    title: "근접 경합 검토 구간",
+                    summary: "휘슬 뒤 근접 구간",
+                    startMs: 568000,
+                    endMs: 577000,
+                    focusMs: 570000,
+                    whistleMs: 570000,
+                    cues: {
+                        startMs: 572000,
+                        endMs: 575000,
+                        durationMs: 3000,
+                        frameCount: 25,
+                        bodyOverlap: true,
+                        whistleMs: 570000,
+                        whistleCount: 1
+                    },
+                    recommendedTopics: ["FOUL_JUDGMENT", "RESTART_DECISION"],
+                    evidence: [{ evidenceId: "clip-anyang", kind: "CLIP" }]
+                }
+            ],
+            precedents: []
+        };
+        render(
+            <SceneView
+                analysis={{
+                    ...base,
+                    resultPolicy: "COMPLETED_ONLY",
+                    evaluatedCount: 0,
+                    judgmentStatus: "NOT_EVALUATED"
+                }}
+                assist={reviewAssist}
+            />
+        );
+
+        const card = screen.getByRole("region", { name: "미확정 검토 후보" });
+        expect(card).toHaveTextContent("주심 휘슬 뒤 근접 구간 포착");
+        expect(card).not.toHaveTextContent(/직전 .*경합 후/);
+        expect(card).not.toHaveTextContent(/직후 09:30에 주심 휘슬/);
+    });
+
+    it("describes ball deflection and close cues neutrally without broken Korean grammar", () => {
+        // 공 꺾임과 근접 단서가 함께 관측된 경합 장면 준비
+        const base = analysis(0);
+        const reviewAssist: ReviewAssistView = {
+            editionNotice: DUAL_EDITION_NOTICE,
+            matchedMatchKey: null,
+            ruleGuides: reviewRuleGuides(),
+            reviewScenes: [
+                {
+                    id: "deflect-no-fall",
+                    index: 1,
+                    kind: "DUEL_CONTACT",
+                    title: "근접 경합 검토 구간",
+                    summary: "공 꺾임 경합",
+                    startMs: 563000,
+                    endMs: 573000,
+                    focusMs: 569000,
+                    cues: {
+                        startMs: 563600,
+                        endMs: 569400,
+                        durationMs: 5800,
+                        frameCount: 31,
+                        bodyOverlap: true,
+                        ballNearby: true,
+                        ballDeflectDeg: 54
+                    },
+                    recommendedTopics: ["FOUL_JUDGMENT", "RESTART_DECISION"],
+                    evidence: [{ evidenceId: "clip-deflect", kind: "CLIP" }]
+                }
+            ],
+            precedents: []
+        };
+        render(
+            <SceneView
+                analysis={{
+                    ...base,
+                    resultPolicy: "COMPLETED_ONLY",
+                    evaluatedCount: 0,
+                    judgmentStatus: "NOT_EVALUATED"
+                }}
+                assist={reviewAssist}
+            />
+        );
+
+        const card = screen.getByRole("region", { name: "미확정 검토 후보" });
+        expect(card).not.toHaveTextContent("접촉와");
+        expect(card).not.toHaveTextContent("바뀐 직후");
+        expect(card).toHaveTextContent(/꺾임과 근접 단서가 함께 관측/);
+    });
+
+    it("omits no-whistle assertions when audio evidence is absent or incomplete", () => {
+        // 오디오가 보존되지 않은 영상 한계를 가진 분석과 휘슬 없는 잡기·고속 경합 장면 준비
+        const base = analysis(0);
+        const reviewAssist: ReviewAssistView = {
+            editionNotice: DUAL_EDITION_NOTICE,
+            matchedMatchKey: null,
+            ruleGuides: reviewRuleGuides(),
+            reviewScenes: [
+                {
+                    id: "silent-hold",
+                    index: 1,
+                    kind: "HOLDING_REVIEW",
+                    title: "잡기 검토 후보",
+                    summary: "잡기 후보",
+                    startMs: 10000,
+                    endMs: 16000,
+                    focusMs: 12000,
+                    cues: {
+                        startMs: 11000,
+                        endMs: 14000,
+                        durationMs: 3000,
+                        frameCount: 24,
+                        actionFrames: 12,
+                        actions: ["HOLDING"],
+                        bodyOverlap: true,
+                        handClose: true,
+                        fastMotion: true
+                    },
+                    recommendedTopics: ["FOUL_JUDGMENT"],
+                    evidence: [{ evidenceId: "clip-silent-1", kind: "CLIP" }]
+                },
+                {
+                    id: "silent-fast-duel",
+                    index: 2,
+                    kind: "DUEL_CONTACT",
+                    title: "근접 경합 후보",
+                    summary: "고속 공 경합",
+                    startMs: 30000,
+                    endMs: 36000,
+                    focusMs: 32000,
+                    cues: {
+                        startMs: 31000,
+                        endMs: 34000,
+                        durationMs: 3000,
+                        frameCount: 20,
+                        bodyOverlap: true,
+                        ballNearby: true,
+                        fastMotion: true
+                    },
+                    recommendedTopics: ["FOUL_JUDGMENT"],
+                    evidence: [{ evidenceId: "clip-silent-2", kind: "CLIP" }]
+                }
+            ],
+            precedents: []
+        };
+        render(
+            <SceneView
+                analysis={{
+                    ...base,
+                    resultPolicy: "COMPLETED_ONLY",
+                    evaluatedCount: 0,
+                    judgmentStatus: "NOT_EVALUATED",
+                    limitations: ["audio_evidence_incomplete"]
+                }}
+                assist={reviewAssist}
+            />
+        );
+
+        const card = screen.getByRole("region", { name: "미확정 검토 후보" });
+        expect(card).not.toHaveTextContent(/직후 휘슬 없음|휘슬 없이 속행|직후 휘슬이 없어/);
+
+        fireEvent.click(screen.getByRole("button", { name: "다음 장면" }));
+        expect(card).not.toHaveTextContent(/직후 휘슬 없음|휘슬 없이 속행|직후 휘슬이 없어/);
+    });
+
+    it("ignores ArrowLeft and ArrowRight when focused inside video element", () => {
+        // 재생기 포커스 중 좌우 화살표 키가 장면 전환에 가로채이지 않음 확인
+        const { container } = render(<SceneView analysis={analysis()} />);
+        expect(screen.getByText("01 / 03")).toBeInTheDocument();
+
+        const video = container.querySelector("video")!;
+        fireEvent.keyDown(video, { key: "ArrowRight" });
+        expect(screen.getByText("01 / 03")).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole("button", { name: "다음 장면" }));
+        expect(screen.getByText("02 / 03")).toBeInTheDocument();
+
+        const nextVideo = container.querySelector("video")!;
+        fireEvent.keyDown(nextVideo, { key: "ArrowLeft" });
+        expect(screen.getByText("02 / 03")).toBeInTheDocument();
+    });
+
+    it("avoids hardcoded competition article title on nearGoal duel contact guide", () => {
+        const base = analysis(1);
+        const reviewAssist: ReviewAssistView = {
+            editionNotice: DUAL_EDITION_NOTICE,
+            matchedMatchKey: null,
+            ruleGuides: reviewRuleGuides(),
+            reviewScenes: [
+                {
+                    id: "near-goal-duel",
+                    index: 1,
+                    kind: "DUEL_CONTACT",
+                    title: "득점 직전 경합 후보",
+                    summary: "문전 근접 장면",
+                    startMs: 10000,
+                    endMs: 16000,
+                    focusMs: 12000,
+                    cues: {
+                        startMs: 11000,
+                        endMs: 14000,
+                        durationMs: 3000,
+                        frameCount: 15,
+                        bodyOverlap: true,
+                        nearGoal: true
+                    },
+                    recommendedTopics: ["FOUL_JUDGMENT", "VAR_INTERVENTION"],
+                    evidence: [{ evidenceId: "clip-near-goal", kind: "CLIP" }]
+                }
+            ],
+            precedents: []
+        };
+        render(
+            <SceneView
+                analysis={{
+                    ...base,
+                    resultPolicy: "COMPLETED_ONLY",
+                    evaluatedCount: 0,
+                    judgmentStatus: "NOT_EVALUATED"
+                }}
+                assist={reviewAssist}
+            />
+        );
+        const card = screen.getByRole("region", { name: "미확정 검토 후보" });
+        expect(card).toHaveTextContent("득점 과정(APP) VAR 검토 범주");
+        expect(card).not.toHaveTextContent("K리그 대회요강 제25조");
+    });
+
+    it("renders human-first editorial cards for VAR overlay and penalty origin scenes", () => {
+        const base = analysis(2);
+        const reviewAssist: ReviewAssistView = {
+            editionNotice: DUAL_EDITION_NOTICE,
+            matchedMatchKey: null,
+            ruleGuides: reviewRuleGuides(),
+            reviewScenes: [
+                {
+                    id: "var-origin",
+                    index: 1,
+                    kind: "WHISTLE_STOP",
+                    title: "휘슬·중단 전후 구간",
+                    summary: "VAR 자막 역추적",
+                    startMs: 690_000,
+                    endMs: 702_000,
+                    focusMs: 698_000,
+                    cues: { varOverlay: true },
+                    recommendedTopics: ["VAR_INTERVENTION", "FOUL_JUDGMENT"],
+                    evidence: [{ evidenceId: "clip-var", kind: "CLIP" }]
+                },
+                {
+                    id: "pk-origin",
+                    index: 2,
+                    kind: "DUEL_CONTACT",
+                    title: "근접 경합 검토 구간",
+                    summary: "PK·중단 역추적",
+                    startMs: 545_000,
+                    endMs: 556_000,
+                    focusMs: 551_000,
+                    cues: { precedingPenalty: true },
+                    recommendedTopics: ["FOUL_JUDGMENT", "VAR_INTERVENTION"],
+                    evidence: [{ evidenceId: "clip-pk", kind: "CLIP" }]
+                }
+            ],
+            precedents: []
+        };
+        render(
+            <SceneView
+                analysis={{
+                    ...base,
+                    resultPolicy: "COMPLETED_ONLY",
+                    evaluatedCount: 0,
+                    judgmentStatus: "NOT_EVALUATED"
+                }}
+                assist={reviewAssist}
+            />
+        );
+        const card = screen.getByRole("region", { name: "미확정 검토 후보" });
+        expect(card).toHaveTextContent("페널티킥·중단 직전 라이브 구간");
+        fireEvent.click(screen.getByRole("button", { name: "다음 장면" }));
+        expect(card).toHaveTextContent("VAR 판독으로 이어진 라이브 장면");
+    });
+
+    it("differentiates editorial replayedOrigin headlines and explanations using observed cues", () => {
+        const boxWhistle = reviewStory({
+            id: "rep-box-w",
+            index: 1,
+            kind: "DUEL_CONTACT",
+            title: "근접 경합 검토 구간",
+            summary: "리플레이 원장면",
+            startMs: 404_000,
+            endMs: 425_000,
+            focusMs: 418_000,
+            whistleMs: 409_000,
+            cues: {
+                replayedOrigin: true,
+                penaltyArea: "INSIDE_BOX",
+                pitchDistanceM: 0.4,
+                whistleMs: 409_000,
+                whistleCount: 1,
+                startMs: 408_000,
+                endMs: 419_000
+            },
+            recommendedTopics: ["FOUL_JUDGMENT"],
+            evidence: [{ evidenceId: "c1", kind: "CLIP" }]
+        });
+        const outsideTilt = reviewStory({
+            id: "rep-out",
+            index: 2,
+            kind: "DUEL_CONTACT",
+            title: "근접 경합 검토 구간",
+            summary: "리플레이 원장면",
+            startMs: 150_000,
+            endMs: 163_000,
+            focusMs: 158_000,
+            cues: {
+                replayedOrigin: true,
+                penaltyArea: "OUTSIDE_BOX",
+                boxMarginM: 6.2,
+                pitchDistanceM: 0.7,
+                torsoTiltDeg: 36,
+                startMs: 155_000,
+                endMs: 159_000
+            },
+            recommendedTopics: ["FOUL_JUDGMENT"],
+            evidence: [{ evidenceId: "c2", kind: "CLIP" }]
+        });
+        expect(boxWhistle.headline).not.toBe(outsideTilt.headline);
+        expect(boxWhistle.why).not.toBe(outsideTilt.why);
+        expect(boxWhistle.headline).toContain("페널티박스 안");
+        expect(boxWhistle.headline).toContain("06:49");
+        expect(outsideTilt.headline).toContain("박스 밖 약 6.2m");
+        expect(outsideTilt.headline).toContain("충돌·넘어짐");
+    });
+
+    it("labels outside-box precedingPenalty scenes as long stoppage instead of PK", () => {
+        const outsideStop = reviewStory({
+            id: "stop-out",
+            index: 1,
+            kind: "WHISTLE_STOP",
+            title: "휘슬·중단 전후 구간",
+            summary: "장기 중단 역추적",
+            startMs: 563_000,
+            endMs: 574_000,
+            focusMs: 569_000,
+            cues: {
+                precedingPenalty: true,
+                penaltyArea: "OUTSIDE_BOX",
+                boxMarginM: 30.3,
+                pitchDistanceM: 2.3,
+                startMs: 563_000,
+                endMs: 569_000
+            },
+            recommendedTopics: ["FOUL_JUDGMENT"],
+            evidence: [{ evidenceId: "c3", kind: "CLIP" }]
+        });
+        expect(outsideStop.shortKind).toBe("장기 중단 원인");
+        expect(outsideStop.headline).toContain("장기 중단 직전 라이브 구간");
+        expect(outsideStop.headline).not.toContain("페널티킥");
+        expect(outsideStop.why).not.toContain("박스 안");
+    });
+
+    it("surfaces agreed crosscheck label, cue chip, and plain-language summary without asserting foul", () => {
+        const scene = {
+            id: "cc-offside",
+            index: 1,
+            kind: "WHISTLE_STOP" as const,
+            title: "휘슬·중단 전후 구간",
+            summary: "오프사이드 확인",
+            startMs: 340_000,
+            endMs: 352_000,
+            focusMs: 346_000,
+            cues: {
+                crossCheck: {
+                    verdict: "AGREE" as const,
+                    sceneType: "OFFSIDE_FLAG" as const,
+                    cues: ["ASSISTANT_FLAG" as const],
+                    summary: "부심이 깃발을 들어 경기가 멈춘 장면"
+                }
+            },
+            recommendedTopics: ["FOUL_JUDGMENT" as const],
+            evidence: [{ evidenceId: "c-cc", kind: "CLIP" as const }]
+        };
+        const story = reviewStory(scene);
+        expect(sceneShortLabel(scene)).toBe("오프사이드·깃발");
+        expect(story.shortKind).toBe("오프사이드·깃발");
+        expect(story.chips.some((chip) => chip.label === "부심 깃발")).toBe(true);
+        expect(story.why).toContain("부심이 깃발을 들어 경기가 멈춘 장면");
+        expect(story.boundary).toContain("확정");
     });
 });

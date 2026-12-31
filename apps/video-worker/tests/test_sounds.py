@@ -1,10 +1,12 @@
 from dataclasses import replace
 import hashlib
+from pathlib import Path
 import subprocess
 import pytest
 from replay_video.domain.audio import association
 from replay_video.domain.models import Candidate, Evidence
 from replay_video.infrastructure.audio import AudioCue, AudioScan, AudioScanStatus, audioCues
+import replay_video.infrastructure.sounds as sounds_module
 from replay_video.infrastructure.sounds import observations
 from test_audio import ffmpegTool
 
@@ -312,3 +314,31 @@ def test_corrupt_packets(tmp_path):
     assert result.reason == "DECODE_FAILED"
     # 관측 단서 목록이 빈 값으로 유지되는지 확인
     assert result.cues == ()
+
+# 음향 관측 중 원본이 변경되지 않으면 중복 전체 파일 해싱을 생략하는지 확인
+def test_observations_skips_second_hash(tmp_path, monkeypatch):
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"unchanged-audio-video")
+    expected_sha = hashlib.sha256(b"unchanged-audio-video").hexdigest()
+    hashed = []
+    real_sha = sounds_module.sha256
+
+    # 원본 파일 해시 호출 횟수 기록 대역
+    def spySha(path):
+        hashed.append(Path(path).resolve())
+        return real_sha(path)
+
+    monkeypatch.setattr(sounds_module, "sha256", spySha)
+    out = observations(source, duration_ms=10000, scan=lambda *a, **kw: scan())
+    assert out["observations"]["sourceSha256"] == expected_sha
+    assert hashed.count(source.resolve()) == 1
+    # 이미 계산된 원본 해시를 넘기면 원본 재해싱이 0회인지 확인
+    hashed.clear()
+    reused = observations(
+        source,
+        duration_ms=10000,
+        scan=lambda *a, **kw: scan(),
+        source_sha256=expected_sha,
+    )
+    assert reused["observations"]["sourceSha256"] == expected_sha
+    assert hashed.count(source.resolve()) == 0

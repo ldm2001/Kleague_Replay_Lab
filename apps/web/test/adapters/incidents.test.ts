@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { PgDialect } from "drizzle-orm/pg-core";
 import type { SQL } from "drizzle-orm";
-import { incidentRows } from "../../src/adapters/incidents";
+import { incidentQuery, incidentRows } from "../../src/adapters/incidents";
 import { declaredMatch, planContext, privateBatch } from "../fixtures/private";
 
 // 선언 경기와 같은 경기와 적용 규정 판본을 담은 잠금 조회 행
@@ -126,5 +126,91 @@ describe("private incident rows", () => {
         expect(database.queries.some((query) => query.sql.includes("insert into analysis_incident_records"))).toBe(
             false
         );
+    });
+
+    it("incidentQuery paginates distinct observations before 1:N record join", async () => {
+        // 실행된 질의 기록 목록
+        const queries: ReturnType<PgDialect["sqlToQuery"]>[] = [];
+        // 1:N 관측-사건 결합 결과 반환 모의 데이터베이스 준비
+        const joinedRows = [
+            { id: "00000000-0000-4000-8000-000000000001", record: { incidentId: "r1" } },
+            { id: "00000000-0000-4000-8000-000000000002", record: { incidentId: "r2a" } },
+            { id: "00000000-0000-4000-8000-000000000002", record: { incidentId: "r2b" } },
+            { id: "00000000-0000-4000-8000-000000000003", record: { incidentId: "r3" } }
+        ];
+        const db = {
+            db: {
+                transaction: async (operation: (tx: unknown) => unknown) =>
+                    operation({
+                        execute: async (statement: SQL) => {
+                            const query = new PgDialect().sqlToQuery(statement);
+                            queries.push(query);
+                            if (queries.length === 1) return [{ id: "analysis" }];
+                            return joinedRows;
+                        }
+                    })
+            }
+        } as unknown as Parameters<typeof incidentQuery>[0];
+
+        const page = await incidentQuery(
+            db,
+            {
+                analysisId: "11111111-1111-4111-8111-111111111111",
+                anonymousSessionId: "22222222-2222-4222-8222-222222222222",
+                after: null,
+                limit: 2
+            },
+            "2026-09-29T00:00:00.000Z"
+        );
+
+        // 별도 CTE로 관측 먼저 페이지네이션 후 레코드 후조인 SQL 확인
+        expect(queries[1]?.sql).toMatch(/with\s+paged\s+as/i);
+        expect(queries[1]?.sql).toMatch(/from\s+paged[\s\S]*left join analysis_incident_records/i);
+        // 2개 관측 경계에서 o2의 둘째 사건 r2b가 누락되지 않고 모두 반환됨 확인
+        expect(page).toEqual({
+            schemaVersion: "private-incidents-v1",
+            rows: joinedRows.slice(0, 3),
+            next: "00000000-0000-4000-8000-000000000002"
+        });
+    });
+
+    it("incidentQuery returns null cursor when all joined rows belong within limit observations", async () => {
+        // 관측 2건이 각각 2개 사건을 가져 총 4행이지만 다음 페이지가 없는 사례
+        const joinedRows = [
+            { id: "00000000-0000-4000-8000-000000000001", record: { incidentId: "r1a" } },
+            { id: "00000000-0000-4000-8000-000000000001", record: { incidentId: "r1b" } },
+            { id: "00000000-0000-4000-8000-000000000002", record: { incidentId: "r2a" } },
+            { id: "00000000-0000-4000-8000-000000000002", record: { incidentId: "r2b" } }
+        ];
+        let step = 0;
+        const db = {
+            db: {
+                transaction: async (operation: (tx: unknown) => unknown) =>
+                    operation({
+                        execute: async () => {
+                            step += 1;
+                            return step === 1 ? [{ id: "analysis" }] : joinedRows;
+                        }
+                    })
+            }
+        } as unknown as Parameters<typeof incidentQuery>[0];
+
+        const page = await incidentQuery(
+            db,
+            {
+                analysisId: "11111111-1111-4111-8111-111111111111",
+                anonymousSessionId: "22222222-2222-4222-8222-222222222222",
+                after: null,
+                limit: 2
+            },
+            "2026-09-29T00:00:00.000Z"
+        );
+
+        // 관측 수 이하일 때 모든 결합 행을 보존하고 다음 커서는 빈 값 반환 확인
+        expect(page).toEqual({
+            schemaVersion: "private-incidents-v1",
+            rows: joinedRows,
+            next: null
+        });
     });
 });

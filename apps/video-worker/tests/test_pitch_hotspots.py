@@ -11,15 +11,21 @@ from replay_video.infrastructure.evidence import evidence
 from replay_video.infrastructure.hotspots import (
     EnergySample,
     PitchHotspot,
+    bodiesSeparatedByGrass,
     frameEnergy,
     hotspotEpisodes,
+    pitchHotspots,
+    rawGrassMask,
 )
 from replay_video.infrastructure.perception import (
     EVIDENCE_REASON,
+    REPLAY_SKIP_REASON,
+    RESTART_KICK_REASON,
     PerceptionAdapter,
     candidateSpan,
     candidateWindows,
     hotspotCandidates,
+    penaltyPrecedingCandidates,
 )
 from replay_video.infrastructure.pitch import (
     NON_PITCH_LABEL,
@@ -443,3 +449,75 @@ def test_hotspot_clip_target(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
     # 열점 후보는 예산 소진과 무관하게 클립을 받고 일반 후보는 잔여 예산만 사용
     assert spot.index in clips
     assert plain.index not in clips
+
+# 두 선수 몸 사이 녹색 잔디 분리 필터와 낙상 비율 강화 확인
+def test_grass_separation_and_stricter_fall() -> None:
+    bgr = pitchFrame(320, 180)
+    green = rawGrassMask(bgr)
+    mask, _, pbbox = turfMask(bgr)
+    w, h = 640, 360
+    # 상자가 가까워도 몸 사이가 녹색 잔디 띠로 분리된 비접촉 쌍 제외
+    separated = [
+        FakeDet("person", (200, 190, 224, 250)),
+        FakeDet("person", (232, 190, 256, 250)),
+    ]
+    assert bodiesSeparatedByGrass(green, separated[0].box, separated[1].box, w, h) is True
+    e_sep, _, _, c_sep, _ = frameEnergy(
+        separated,
+        mask,
+        pbbox,
+        w,
+        h,
+        [(160.0, 190.0, 184.0, 250.0), (272.0, 190.0, 296.0, 250.0)],
+        raw_green=green,
+    )
+    assert c_sep == 0 and e_sep == 0.0
+
+    # 상자 세로/가로 비 1.05인 살짝 숙인 자세는 FALL 제외
+    bent_pass = [
+        FakeDet("person", (260, 185, 320, 248)),
+        FakeDet("person", (325, 190, 350, 248)),
+    ]
+    _, f_bent, _, _, _ = frameEnergy(bent_pass, mask, pbbox, w, h, None)
+    assert f_bent == 0
+
+# 리플레이 샷 제외와 장기 중단 뒤 PK 휘슬 역추적 및 Tier 0 예산 우선 배정 확인
+def test_replay_skip_penalty_backtrack_and_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    shots = (
+        Shot(0, 0, 10_000, camera_angle=PITCH_WIDE_LABEL, is_replay=False),
+        Shot(1, 10_000, 18_000, camera_angle=NON_PITCH_LABEL),
+        Shot(2, 18_000, 28_000, camera_angle=PITCH_WIDE_LABEL, is_replay=False),
+        Shot(3, 30_000, 40_000, camera_angle=PITCH_WIDE_LABEL, is_replay=True),
+    )
+    kick_cand = Candidate(1, "OTHER", 21_000, 25_000, 23_000, 0.7, "MEDIUM", ("WHISTLE_CUE",), (2,))
+    replay_cand = Candidate(2, "OTHER", 31_000, 37_000, 34_000, 0.9, "MEDIUM", (REPLAY_SKIP_REASON, "PITCH_HOTSPOT_FALL"), (3,))
+    var_cand = Candidate(3, "OTHER", 50_000, 62_000, 56_000, 0.75, "HIGH", ("BROADCAST_VAR_OVERLAY", EVIDENCE_REASON), (0,))
+    backtracked = penaltyPrecedingCandidates(
+        (kick_cand, replay_cand, var_cand),
+        [{"kind": "WHISTLE_LIKE_AUDIO", "startMs": 23_000, "endMs": 23_400}],
+        shots,
+        100_000,
+    )
+    tagged_kick = next(item for item in backtracked if item.index == 1)
+    assert RESTART_KICK_REASON in tagged_kick.reasons
+    origin = next(item for item in backtracked if "PENALTY_PRECEDING_PLAY" in item.reasons)
+    assert origin.start_ms == 0 and origin.end_ms == 10_000
+
+    # 25초 예산에서 VAR과 PK 원인이 리플레이 후보보다 먼저 선택되는지 확인
+    windows = candidateWindows(backtracked, 100_000, max_total_ms=25_000, padding_ms=0, shots=shots)
+    assert windows is not None
+    assert any(start <= 56_000 <= end for start, end in windows)
+    assert any(start <= 5_000 <= end for start, end in windows)
+    assert not any(start <= 34_000 <= end for start, end in windows)
+
+    # 리플레이 샷이 제외되고 비리플레이 샷만 열점 샘플러로 전달되는지 확인
+    seen_ranges: list[list[tuple[int, int, int]]] = []
+
+    def spySamples(_av, _hw, _src, _meta, ranges, *_args):
+        seen_ranges.append(list(ranges))
+        return iter(())
+
+    monkeypatch.setattr("replay_video.infrastructure.hotspots.optionalAv", lambda: (object(), None))
+    monkeypatch.setattr("replay_video.infrastructure.hotspots.avSamples", spySamples)
+    pitchHotspots(Path("dummy.mp4"), sampleMeta(45_000), (shots[0], shots[3]), Mock())
+    assert seen_ranges == [[(0, 10_000, 0)]]

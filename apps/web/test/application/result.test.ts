@@ -495,13 +495,9 @@ describe("analysis result", () => {
         for (const guide of published.reviewAssist!.ruleGuides) {
             expect(guide.editions.map((entry) => entry.edition)).toEqual(["2025-26", "2026-27"]);
         }
-        // 검토 보조 장면은 내부 점수나 과거 판정 없이 중립 정보와 증거만 포함하는지 확인
-        expect(published.reviewAssist?.reviewScenes).toHaveLength(1);
-        const scene = published.reviewAssist!.reviewScenes[0]!;
-        expect(scene.kind).toBe("CORNER_PATTERN");
-        expect(scene).not.toHaveProperty("signalScore");
-        expect(scene).not.toHaveProperty("judgment");
-        expect(scene).not.toHaveProperty("facts");
+        // 오표시가 잦은 코너킥 관찰 카드는 사용자 검토 장면에서 제외되고 내부 진단은 변경되지 않음 확인
+        expect(published.reviewAssist?.reviewScenes).toEqual([]);
+        expect(published.diagnostics).toBeUndefined();
     });
 
     it("neutral triage kinds without score leakage", () => {
@@ -557,16 +553,16 @@ describe("analysis result", () => {
             evaluatedCount: 0,
             judgmentStatus: "NOT_EVALUATED"
         });
-        // 검토 보조 장면 여섯 건의 중립 구분과 제목 확인
+        // 검토 보조 장면에서 코너킥 관찰을 제외한 다섯 건의 중립 구분과 제목 확인
         const scenes = published.reviewAssist!.reviewScenes;
         expect(scenes.map((item) => [item.kind, item.title])).toEqual([
             ["WHISTLE_STOP", "휘슬·중단 전후 구간"],
             ["DUEL_CONTACT", "근접 경합 검토 구간"],
             ["DUEL_CONTACT", "근접 경합 검토 구간"],
             ["DUEL_CONTACT", "근접 경합 검토 구간"],
-            ["CORNER_PATTERN", "코너킥 관찰 장면"],
             ["MOTION_REVIEW", "주요 경합·변화 구간"]
         ]);
+        expect(published.diagnostics).toBeUndefined();
         // 휘슬과 근접 경합 장면의 중립 요약 및 추천 규정 주제 확인
         expect(scenes[0]?.summary).toBe(
             "휘슬 또는 경기 중단 단서가 포착된 구간입니다. 자동 반칙 판정이 아니므로 영상을 보며 직접 확인하세요"
@@ -641,14 +637,13 @@ describe("analysis result", () => {
         expect(published.candidates).toEqual([]);
         const scenes = published.reviewAssist!.reviewScenes;
         expect(scenes).toHaveLength(12);
-        // 후반의 경합·휘슬·코너 구간이 일반 변화 구간보다 우선 선별되고 시각순 정렬됨 확인
+        // 후반의 경합·휘슬 구간이 일반 변화 구간보다 우선 선별되고 코너킥 관찰은 제외됨 확인
         expect(scenes.map((item) => item.startMs)).toEqual([
-            0, 1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 12000, 13000, 14000
+            0, 1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000, 12000, 13000
         ]);
-        expect(scenes.slice(9).map((item) => item.kind)).toEqual([
+        expect(scenes.slice(10).map((item) => item.kind)).toEqual([
             "DUEL_CONTACT",
-            "WHISTLE_STOP",
-            "CORNER_PATTERN"
+            "WHISTLE_STOP"
         ]);
     });
 
@@ -2186,5 +2181,537 @@ describe("analysis result", () => {
             .map((item) => item.id);
         // 4초보다 짧아도 유지된 장면에 완전히 포함된 후보는 제외하고 장면 밖 1초가 남는 후보는 유지 확인
         expect(duel).toEqual(["cand-wide", "cand-edge"]);
+    });
+
+    // 미등록 영상의 득점 그래픽만으로 리플레이 억제와 짧은 꼬리 겹침 제외 확인
+    it("filters unregistered goal replays and ignores tiny tail overlaps for nearGoal", () => {
+        const base = fixture(3);
+        const goalCue = {
+            kind: "GOAL_GRAPHIC" as const,
+            method: "broadcast-goal-glyphs-v1" as const,
+            startMs: 50_000,
+            endMs: 50_400,
+            evidenceTimestampsMs: [50_000, 50_400]
+        };
+        const candidates = [
+            {
+                ...base.candidates[0]!,
+                id: "cand-unreg-goal",
+                startMs: 30_000,
+                endMs: 52_000,
+                anchorMs: 49_000,
+                broadcastCue: goalCue,
+                reasons: ["broadcast_goal_graphic"]
+            },
+            {
+                ...base.candidates[1]!,
+                id: "cand-post-replay",
+                startMs: 55_000,
+                endMs: 63_000,
+                anchorMs: 58_000,
+                reasons: ["PITCH_HOTSPOT", "PITCH_HOTSPOT_FALL"]
+            },
+            {
+                ...base.candidates[2]!,
+                id: "cand-tail-overlap",
+                startMs: 22_000,
+                endMs: 32_000,
+                anchorMs: 25_000,
+                reasons: ["PITCH_HOTSPOT", "PITCH_HOTSPOT_BALL_DUEL"],
+                sceneMetric: {
+                    obsCount: 8,
+                    hypCount: 0,
+                    minMs: 23_000,
+                    maxMs: 26_000,
+                    minGap: 0,
+                    minWrist: 12,
+                    minElbow: 70,
+                    maxTilt: 24,
+                    maxSpeed: 210,
+                    minBallDist: 20,
+                    maxBallDeflect: null,
+                    closeContactFrames: 3,
+                    contactFallFrames: 0,
+                    contactMinMs: 23_000,
+                    contactMaxMs: 26_000
+                }
+            }
+        ];
+        const published = publicAnalysis(
+            {
+                ...base,
+                candidates,
+                diagnostics: {
+                    rawProposalCount: 3,
+                    invalidOutputCount: 0,
+                    recognizedEventCount: 1,
+                    supportedEventTypes: ["GOAL_GRAPHIC"],
+                    reasons: []
+                }
+            },
+            { scenes: true, goals: false }
+        );
+        const ids = published.reviewAssist!.reviewScenes.map((item) => item.id);
+        expect(ids).not.toContain("cand-post-replay");
+        const tail = published.reviewAssist!.reviewScenes.find(
+            (item) => item.id === "cand-tail-overlap"
+        );
+        expect(tail?.cues?.nearGoal).toBeUndefined();
+    });
+
+    // 접촉·낙상 근거 없는 휘슬 동반 열점이 경합이 아닌 휘슬 중단으로 분류되는지 확인
+    it("demotes zero-contact whistle hotspot to WHISTLE_STOP", () => {
+        const base = fixture(1);
+        const candidates = [
+            {
+                ...base.candidates[0]!,
+                id: "cand-whistle-hotspot",
+                startMs: 10_000,
+                endMs: 18_000,
+                anchorMs: 14_000,
+                whistleMs: 15_000,
+                whistleCount: 1,
+                reasons: ["PITCH_HOTSPOT", "WHISTLE_CUE"],
+                sceneMetric: {
+                    obsCount: 4,
+                    hypCount: 0,
+                    minMs: 11_000,
+                    maxMs: 13_000,
+                    minGap: 8,
+                    minWrist: 40,
+                    minElbow: 140,
+                    maxTilt: 10,
+                    maxSpeed: 120,
+                    minBallDist: 90,
+                    maxBallDeflect: null,
+                    closeContactFrames: 0,
+                    contactFallFrames: 0
+                }
+            }
+        ];
+        const published = publicAnalysis(
+            {
+                ...base,
+                candidates,
+                diagnostics: {
+                    rawProposalCount: 1,
+                    invalidOutputCount: 0,
+                    recognizedEventCount: 0,
+                    supportedEventTypes: ["CORNER_KICK"],
+                    reasons: []
+                }
+            },
+            true
+        );
+        expect(published.reviewAssist!.reviewScenes.map((item) => item.kind)).toEqual([
+            "WHISTLE_STOP"
+        ]);
+    });
+
+    it("hides replay-skip, demotes restart kick, and prioritizes editorial backtracked scenes", () => {
+        const base = fixture(4);
+        const candidates = [
+            {
+                ...base.candidates[0]!,
+                id: "cand-replay",
+                startMs: 5_000,
+                endMs: 11_000,
+                anchorMs: 8_000,
+                reasons: ["BROADCAST_REPLAY_SKIP", "PITCH_HOTSPOT_FALL"]
+            },
+            {
+                ...base.candidates[1]!,
+                id: "cand-restart-kick",
+                startMs: 20_000,
+                endMs: 26_000,
+                anchorMs: 23_000,
+                whistleMs: 23_000,
+                reasons: ["WHISTLE_CUE", "RESTART_KICK_WHISTLE"]
+            },
+            {
+                ...base.candidates[2]!,
+                id: "cand-penalty-origin",
+                startMs: 12_000,
+                endMs: 19_000,
+                anchorMs: 16_000,
+                reasons: ["PENALTY_PRECEDING_PLAY", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"]
+            },
+            {
+                ...base.candidates[3]!,
+                id: "cand-var",
+                startMs: 40_000,
+                endMs: 50_000,
+                anchorMs: 46_000,
+                reasons: ["BROADCAST_VAR_OVERLAY", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"]
+            }
+        ];
+        const published = publicAnalysis(
+            {
+                ...base,
+                candidates,
+                diagnostics: {
+                    rawProposalCount: 4,
+                    invalidOutputCount: 0,
+                    recognizedEventCount: 0,
+                    supportedEventTypes: ["CORNER_KICK"],
+                    reasons: []
+                }
+            },
+            true
+        );
+        const scenes = published.reviewAssist!.reviewScenes;
+        expect(scenes.map((item) => item.id)).toEqual(["cand-penalty-origin", "cand-var"]);
+        expect(scenes[0]?.cues?.precedingPenalty).toBe(true);
+        expect(scenes[1]?.cues?.varOverlay).toBe(true);
+    });
+
+    it("prioritizes corroborated replays and unobserved fall hotspots over bare replays", () => {
+        const base = fixture(4);
+        const template = base.candidates[0]!;
+        const bareReplays = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((idx) => ({
+            ...template,
+            id: `bare-${idx}`,
+            index: idx,
+            startMs: 10_000 + idx * 30_000,
+            endMs: 18_000 + idx * 30_000,
+            anchorMs: 14_000 + idx * 30_000,
+            reasons: ["BROADCAST_REPLAY_ORIGIN", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"]
+        }));
+        const fallHotspot = {
+            ...template,
+            id: "fall-hotspot",
+            index: 50,
+            startMs: 450_000,
+            endMs: 456_000,
+            anchorMs: 452_000,
+            reasons: [
+                "PITCH_HOTSPOT",
+                "PITCH_HOTSPOT_FALL",
+                "PITCH_HOTSPOT_CLASH",
+                "LOCAL_OBSERVER_EVIDENCE_REQUIRED"
+            ]
+        };
+        const varOrigin = {
+            ...template,
+            id: "var-origin",
+            index: 51,
+            startMs: 700_000,
+            endMs: 710_000,
+            anchorMs: 705_000,
+            reasons: ["BROADCAST_VAR_OVERLAY", "VAR_INCIDENT_ORIGIN", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"]
+        };
+        const varWait = {
+            ...template,
+            id: "var-wait",
+            index: 52,
+            startMs: 720_000,
+            endMs: 730_000,
+            anchorMs: 725_000,
+            reasons: ["BROADCAST_VAR_OVERLAY", "VAR_WAIT_SCREEN", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"]
+        };
+        const published = publicAnalysis(
+            {
+                ...base,
+                candidates: [...bareReplays, fallHotspot, varOrigin, varWait],
+                diagnostics: {
+                    rawProposalCount: 15,
+                    invalidOutputCount: 0,
+                    recognizedEventCount: 0,
+                    supportedEventTypes: ["CORNER_KICK"],
+                    reasons: []
+                }
+            },
+            true
+        );
+        const ids = published.reviewAssist!.reviewScenes.map((item) => item.id);
+        expect(ids).toContain("var-origin");
+        expect(ids).toContain("fall-hotspot");
+        expect(ids).not.toContain("var-wait");
+        expect(ids.length).toBe(12);
+    });
+
+    it("deduplicates overlapping contact cards with stale pre-contact whistle and hides full-time stoppage", () => {
+        const base = fixture(3);
+        const template = base.candidates[0]!;
+        const duelWithStaleWhistle = {
+            ...template,
+            id: "duel-stale",
+            index: 32,
+            startMs: 657_000,
+            endMs: 669_000,
+            anchorMs: 664_000,
+            whistleMs: 657_500,
+            reasons: [
+                "PITCH_HOTSPOT",
+                "PITCH_HOTSPOT_FALL",
+                "PITCH_HOTSPOT_BALL_DUEL",
+                "PITCH_HOTSPOT_CLASH",
+                "AUDIO_WHISTLE"
+            ],
+            contactMetric: {
+                closeContactFrames: 4,
+                contactFallFrames: 6,
+                contactMinMs: 666_000,
+                contactMaxMs: 668_000,
+                minPitchDistM: 0.5
+            },
+            sceneMetric: {
+                obsCount: 30,
+                hypCount: 0,
+                minMs: 666_000,
+                maxMs: 668_000,
+                minGap: 0,
+                minWrist: 10,
+                minElbow: 45,
+                maxTilt: 33,
+                maxSpeed: 120,
+                minBallDist: 50,
+                maxBallDeflect: null,
+                closeContactFrames: 4,
+                contactFallFrames: 6,
+                contactMinMs: 666_000,
+                contactMaxMs: 668_000
+            }
+        };
+        const replaySameContact = {
+            ...template,
+            id: "replay-same",
+            index: 46,
+            startMs: 665_000,
+            endMs: 679_000,
+            anchorMs: 675_000,
+            reasons: ["BROADCAST_REPLAY_ORIGIN", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"],
+            contactMetric: {
+                closeContactFrames: 6,
+                contactFallFrames: 17,
+                contactMinMs: 666_000,
+                contactMaxMs: 675_000,
+                minPitchDistM: 0.2
+            },
+            sceneMetric: {
+                obsCount: 99,
+                hypCount: 0,
+                minMs: 666_000,
+                maxMs: 675_000,
+                minGap: 0,
+                minWrist: 10,
+                minElbow: 45,
+                maxTilt: 37,
+                maxSpeed: 140,
+                minBallDist: 40,
+                maxBallDeflect: null,
+                closeContactFrames: 6,
+                contactFallFrames: 17,
+                contactMinMs: 666_000,
+                contactMaxMs: 675_000
+            }
+        };
+        const fullTimeStop = {
+            ...template,
+            id: "ft-stop",
+            index: 49,
+            startMs: 818_000,
+            endMs: 826_000,
+            anchorMs: 822_000,
+            whistleMs: 819_000,
+            reasons: ["BROADCAST_STOP_PATTERN", "RESTART_KICK_WHISTLE", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"]
+        };
+        const published = publicAnalysis(
+            {
+                ...base,
+                candidates: [duelWithStaleWhistle, replaySameContact, fullTimeStop],
+                scoreSource: {
+                    board: {
+                        method: "broadcast-scoreboard-v1",
+                        status: "OBSERVED",
+                        spans: [],
+                        changes: [],
+                        result: { startMs: 827_000, endMs: 833_000, sameAsLast: true }
+                    },
+                    goals: []
+                },
+                diagnostics: {
+                    rawProposalCount: 3,
+                    invalidOutputCount: 0,
+                    recognizedEventCount: 0,
+                    supportedEventTypes: ["CORNER_KICK"],
+                    reasons: []
+                }
+            },
+            true
+        );
+        const ids = published.reviewAssist!.reviewScenes.map((item) => item.id);
+        expect(ids).toEqual(["replay-same"]);
+    });
+
+    it("demotes empty bare editorial replays to MOTION_REVIEW while keeping corroborated replays", () => {
+        const base = fixture(2);
+        const template = base.candidates[0]!;
+        const emptyBare = {
+            ...template,
+            id: "empty-bare",
+            index: 1,
+            startMs: 250_000,
+            endMs: 257_000,
+            anchorMs: 253_000,
+            reasons: ["BROADCAST_REPLAY_ORIGIN", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"]
+        };
+        const corroborated = {
+            ...template,
+            id: "corrob-replay",
+            index: 2,
+            startMs: 400_000,
+            endMs: 412_000,
+            anchorMs: 406_000,
+            whistleMs: 409_000,
+            reasons: ["BROADCAST_REPLAY_ORIGIN", "WHISTLE_CUE", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"]
+        };
+        const published = publicAnalysis(
+            {
+                ...base,
+                candidates: [emptyBare, corroborated],
+                diagnostics: {
+                    rawProposalCount: 2,
+                    invalidOutputCount: 0,
+                    recognizedEventCount: 0,
+                    supportedEventTypes: ["CORNER_KICK"],
+                    reasons: []
+                }
+            },
+            true
+        );
+        const byId = new Map(
+            published.reviewAssist!.reviewScenes.map((item) => [item.id, item.kind])
+        );
+        expect(byId.get("empty-bare")).toBe("MOTION_REVIEW");
+        expect(byId.get("corrob-replay")).toBe("WHISTLE_STOP");
+    });
+
+    it("applies crosscheck filtering while protecting hard VAR facts and promoting agreed issues", () => {
+        const base = fixture(5);
+        const template = base.candidates[0]!;
+        const ordinaryPass = {
+            ...template,
+            id: "cc-drop-pass",
+            index: 1,
+            startMs: 50_000,
+            endMs: 58_000,
+            anchorMs: 54_000,
+            reasons: ["PITCH_HOTSPOT_BALL_DUEL", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"],
+            observation: {
+                schemaVersion: "scene-crosscheck-v1" as const,
+                model: "gemini-3.5-flash-lite",
+                verdict: "DISAGREE" as const,
+                sceneType: "ORDINARY_PLAY" as const,
+                cues: [],
+                confidence: 0.9,
+                summary: "평범한 중원 패스 장면",
+                timestamps: [52_000, 56_000]
+            }
+        };
+        const replayOnly = {
+            ...template,
+            id: "cc-drop-replay",
+            index: 2,
+            startMs: 90_000,
+            endMs: 98_000,
+            anchorMs: 94_000,
+            reasons: ["BROADCAST_REPLAY_ORIGIN", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"],
+            observation: {
+                schemaVersion: "scene-crosscheck-v1" as const,
+                model: "gemini-3.5-flash-lite",
+                verdict: "DISAGREE" as const,
+                sceneType: "REPLAY_ONLY" as const,
+                cues: [],
+                confidence: 0.85,
+                summary: "리플레이 화면만 반복됨",
+                timestamps: [92_000, 96_000]
+            }
+        };
+        const hardVar = {
+            ...template,
+            id: "cc-keep-var",
+            index: 3,
+            startMs: 130_000,
+            endMs: 140_000,
+            anchorMs: 135_000,
+            reasons: ["BROADCAST_VAR_OVERLAY", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"],
+            observation: {
+                schemaVersion: "scene-crosscheck-v1" as const,
+                model: "gemini-3.5-flash-lite",
+                verdict: "DISAGREE" as const,
+                sceneType: "ORDINARY_PLAY" as const,
+                cues: [],
+                confidence: 0.95,
+                summary: "라이브 화면 일부만 보임",
+                timestamps: [132_000, 138_000]
+            }
+        };
+        const agreedOffside = {
+            ...template,
+            id: "cc-promote-offside",
+            index: 4,
+            startMs: 180_000,
+            endMs: 190_000,
+            anchorMs: 185_000,
+            reasons: [],
+            observation: {
+                schemaVersion: "scene-crosscheck-v1" as const,
+                model: "gemini-3.5-flash-lite",
+                verdict: "AGREE" as const,
+                sceneType: "OFFSIDE_FLAG" as const,
+                cues: ["ASSISTANT_FLAG" as const],
+                confidence: 0.88,
+                summary: "부심이 깃발을 들고 경기가 멈춤",
+                timestamps: [182_000, 188_000]
+            }
+        };
+        const softDemote = {
+            ...template,
+            id: "cc-demote-soft",
+            index: 5,
+            startMs: 220_000,
+            endMs: 228_000,
+            anchorMs: 224_000,
+            whistleMs: 226_000,
+            reasons: ["WHISTLE_CUE", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"],
+            observation: {
+                schemaVersion: "scene-crosscheck-v1" as const,
+                model: "gemini-3.5-flash-lite",
+                verdict: "DISAGREE" as const,
+                sceneType: "ORDINARY_PLAY" as const,
+                cues: [],
+                confidence: 0.75,
+                summary: "큰 충돌은 보이지 않음",
+                timestamps: [222_000, 226_000]
+            }
+        };
+        const published = publicAnalysis(
+            {
+                ...base,
+                candidates: [ordinaryPass, replayOnly, hardVar, agreedOffside, softDemote],
+                diagnostics: {
+                    rawProposalCount: 5,
+                    invalidOutputCount: 0,
+                    recognizedEventCount: 0,
+                    supportedEventTypes: ["CORNER_KICK"],
+                    reasons: []
+                }
+            },
+            true
+        );
+        const scenes = published.reviewAssist!.reviewScenes;
+        const byId = new Map(scenes.map((item) => [item.id, item]));
+        expect(byId.has("cc-drop-pass")).toBe(false);
+        expect(byId.has("cc-drop-replay")).toBe(false);
+        expect(byId.has("cc-keep-var")).toBe(true);
+        expect(byId.get("cc-promote-offside")?.kind).toBe("WHISTLE_STOP");
+        expect(byId.get("cc-promote-offside")?.cues?.crossCheck).toEqual({
+            verdict: "AGREE",
+            sceneType: "OFFSIDE_FLAG",
+            cues: ["ASSISTANT_FLAG"],
+            summary: "부심이 깃발을 들고 경기가 멈춤"
+        });
+        expect(byId.get("cc-demote-soft")?.kind).toBe("MOTION_REVIEW");
     });
 });

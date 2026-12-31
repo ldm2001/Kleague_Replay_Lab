@@ -194,7 +194,28 @@ describe("perception contract", () => {
             "bad peak",
             (v: any) => {
                 // 개별값 음향 단서목록 중 선택 항목을 2개 항목 목록 값으로 설정
-                v.audio.cues[0].peakFrequenciesHz = [3_700, 4_500.1];
+                v.audio.cues[0].peakFrequenciesHz = [3_700, 4_600.1];
+            }
+        ],
+        [
+            "below band peak",
+            (v: any) => {
+                // 개별값 음향 단서목록 중 하한 미만 주파수 설정
+                v.audio.cues[0].peakFrequenciesHz = [2_399.9, 3_700];
+            }
+        ],
+        [
+            "empty peaks",
+            (v: any) => {
+                // 개별값 음향 단서목록 중 빈 주파수 목록 설정
+                v.audio.cues[0].peakFrequenciesHz = [];
+            }
+        ],
+        [
+            "too many peaks",
+            (v: any) => {
+                // 개별값 음향 단서목록 중 상한 초과 주파수 목록 설정
+                v.audio.cues[0].peakFrequenciesHz = [2_700, 3_100, 3_600, 4_100];
             }
         ],
         [
@@ -248,6 +269,17 @@ describe("perception contract", () => {
         mutate(value);
         // 인식실행자료 결과의 기대값 거짓 일치 확인
         expect(perceptionData(value)).toBe(false);
+    });
+
+    it("v2 broadband and warble audio peaks", () => {
+        // 광대역 2피크 단서 허용 확인
+        const broad = avPayload();
+        broad.audio.cues[0].peakFrequenciesHz = [2_760, 3_610];
+        expect(perceptionData(broad)).toBe(true);
+        // 단일 피크 트릴 휘슬 단서 허용 확인
+        const warble = avPayload();
+        warble.audio.cues[0].peakFrequenciesHz = [2_830];
+        expect(perceptionData(warble)).toBe(true);
     });
 
     it("audio failure PARTIAL status", () => {

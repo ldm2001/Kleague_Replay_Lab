@@ -73,6 +73,8 @@ export async function failure(
                 validation_error_code = ${payload.failureCode}
             from failed
             where video.id = failed.video_asset_id
+              and failed.job_type = 'VALIDATE_VIDEO'
+              and video.status = 'VALIDATING'
             returning video.id
           ), analysis as (
             update analyses as item
@@ -83,6 +85,15 @@ export async function failure(
             where item.id = failed.analysis_id
               and failed.job_type = 'ANALYZE_VIDEO'
               and item.status not in ('CANDIDATES_READY', 'COMPLETED', 'FAILED')
+            returning item.id
+          ), enrichment_failure as (
+            update analyses as item
+            set failure_code = ${payload.failureCode},
+                state_version = item.state_version + 1
+            from failed
+            where item.id = failed.analysis_id
+              and failed.job_type = 'ENRICH_PERCEPTION'
+              and item.status = 'CANDIDATES_READY'
             returning item.id
           ), failed_event as (
             insert into processing_job_events (

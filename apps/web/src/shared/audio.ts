@@ -234,10 +234,10 @@ export const audioData = (
             !safe(cue.frameCount) ||
             cue.frameCount < 2 ||
             !Array.isArray(cue.peakFrequenciesHz) ||
-            cue.peakFrequenciesHz.length < 2 ||
+            cue.peakFrequenciesHz.length < 1 ||
             cue.peakFrequenciesHz.length > 3 ||
             !cue.peakFrequenciesHz.every(
-                (peak) => finite(peak) && peak >= 3_500 && peak <= 4_500
+                (peak) => finite(peak) && peak >= 2_400 && peak <= 4_600
             ) ||
             (timeline.scannedStartMs !== null && cue.startMs < timeline.scannedStartMs) ||
             (timeline.scannedEndMs !== null && cue.endMs > timeline.scannedEndMs)

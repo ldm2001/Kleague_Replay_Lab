@@ -146,6 +146,59 @@ describe("automatic batch binding", () => {
             expect(automaticJudgments(modified, [binding], [binding], rule).size).toBe(0);
         }
     });
+    it("reused phase1 evidence path acceptance and rejection", () => {
+        // 완료 규정 연결 시험자료 준비
+        const { completed, rule, binding } = fixture();
+        const sha = binding.contentSha256;
+        const phase1Binding = {
+            ...binding,
+            objectKey: `evidence/analysis/phase1-job/2/${sha}/clip.mp4`
+        };
+        // phase1JobId 없으면 1단계 증거 경로 거절 확인
+        expect(validBatch(completed, { ...context, rule, evidence: [phase1Binding] })).toBe(false);
+        expect(
+            automaticJudgments(completed, [phase1Binding], [phase1Binding], rule).size
+        ).toBe(0);
+        // 일치하는 phase1JobId 제공 시 1단계 증거 경로 허용 확인
+        expect(
+            validBatch(completed, {
+                ...context,
+                rule,
+                evidence: [phase1Binding],
+                phase1JobId: "phase1-job"
+            })
+        ).toBe(true);
+        expect(
+            automaticJudgments(
+                completed,
+                [phase1Binding],
+                [phase1Binding],
+                rule,
+                "phase1-job"
+            ).get(0)?.evidenceIds
+        ).toEqual(["evidence"]);
+        // 잘못된 판본과 다른 작업과 경로 탈출은 phase1JobId가 있어도 거절 확인
+        for (const badKey of [
+            `evidence/analysis/phase1-job/0/${sha}/clip.mp4`,
+            `evidence/analysis/other-job/1/${sha}/clip.mp4`,
+            `evidence/analysis/phase1-job/1/${"b".repeat(64)}/clip.mp4`,
+            `evidence/analysis/phase1-job/1/${sha}/../clip.mp4`,
+            `evidence/analysis/phase1-job/1/${sha}/clip.txt`
+        ]) {
+            const bad = { ...phase1Binding, objectKey: badKey };
+            expect(
+                validBatch(completed, {
+                    ...context,
+                    rule,
+                    evidence: [bad],
+                    phase1JobId: "phase1-job"
+                })
+            ).toBe(false);
+            expect(
+                automaticJudgments(completed, [bad], [bad], rule, "phase1-job").size
+            ).toBe(0);
+        }
+    });
 });
 
 // 검증용 입력 모형 구성

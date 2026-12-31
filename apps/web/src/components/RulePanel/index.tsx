@@ -9,7 +9,7 @@ import type {
     ScopeNotAssessed
 } from "@replay/shared-types";
 import { clause, delegationNote, question } from "./model";
-import { goalStory } from "../SceneView/guide";
+import { audioAvailable, citationSummary, goalStory } from "../SceneView/guide";
 
 // 규정 필터 사유별 사용자 안내 문구 연결
 const filterReasons: Record<PipelineFilterReason, string> = {
@@ -364,7 +364,8 @@ export function RulePanel({
     }
     // 완료된 대회요강 범위 평가는 전체 파울 판단의 미완료 필터와 별도로 표시
     if (scope?.kind === "COMPETITION_VAR_SCOPE" && scope.status === "COMPLETED") {
-        // 이 득점 장면만의 실제 관찰 단서로 고유한 3단 설명 구성
+        // 이 득점 장면만의 실제 관찰 단서와 범위 인용으로 고유한 3단 설명 구성
+        const scopeClause = citationSummary(scope.citations);
         const story =
             scope.topic === "GOAL_RELATED"
                 ? goalStory(
@@ -374,7 +375,9 @@ export function RulePanel({
                       scope.season,
                       candidate.startMs,
                       candidate.endMs,
-                      candidate.scoreCue
+                      candidate.scoreCue,
+                      scope.citations,
+                      audioAvailable(analysis.limitations)
                   )
                 : null;
         // 완료된 대회요강 범위 분석 화면 구성
@@ -475,7 +478,9 @@ export function RulePanel({
                             <summary>
                                 <span>공식 근거 조항 · 상세 보기</span>
                                 <small>
-                                    {scope.competition} {scope.season} 제25조 1항
+                                    {scopeClause
+                                        ? `${scope.competition} ${scope.season} · ${scopeClause}`
+                                        : `${scope.competition} ${scope.season} 대회요강`}
                                 </small>
                             </summary>
                             <div className="scope-side">

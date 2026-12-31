@@ -86,26 +86,84 @@ const DOWN_B = sql`case
           then obs.observation->'participantB'->>'trackId'
         end`;
 
-// 최신 인식 실행이 찾은 휘슬의 시작 시각 질의 생성
+// 구간과 연속성 및 정렬된 두 추적 번호를 묶은 선수 쌍 식별 키
+const PAIR_KEY = sql`case
+          when obs.observation->'participantA'->>'trackId' is not null
+           and obs.observation->'participantB'->>'trackId' is not null
+          then concat(
+            coalesce(
+              obs.observation->'participantA'->>'segmentId',
+              obs.observation->'participantB'->>'segmentId',
+              ''
+            ),
+            ':',
+            coalesce(
+              obs.observation->'participantA'->>'continuityId',
+              obs.observation->'participantB'->>'continuityId',
+              ''
+            ),
+            ':',
+            least(
+              obs.observation->'participantA'->>'trackId',
+              obs.observation->'participantB'->>'trackId'
+            ),
+            ':',
+            greatest(
+              obs.observation->'participantA'->>'trackId',
+              obs.observation->'participantB'->>'trackId'
+            )
+          )
+        end`;
+
+// 최신 성공 인식 실행이 찾은 휘슬의 시작 시각 질의 생성
 export const whistleRows = (analysisId: string, now: string): SQL => sql`
         select (cue->>'startMs')::int as start_ms
         from (
-          select summary->'audio'->'cues' as cues
-          from analysis_perception_runs
-          where analysis_id = ${analysisId}
-            and expires_at > ${now}
-          order by created_at desc, id desc
+          select run.summary->'audio'->'cues' as cues
+          from analysis_perception_runs as run
+          join analyses as analysis on analysis.id = run.analysis_id
+          join video_assets as video on video.id = analysis.video_asset_id
+          join processing_jobs as job
+            on job.id = run.job_id
+           and job.analysis_id = run.analysis_id
+           and job.job_revision = run.job_revision
+           and job.status = 'SUCCEEDED'
+           and job.job_type in ('ANALYZE_VIDEO', 'ENRICH_PERCEPTION')
+          where run.analysis_id = ${analysisId}
+            and run.source_sha256 = analysis.source_fingerprint
+            and run.source_sha256 = video.content_sha256
+            and run.expires_at > ${now}
+          order by case when job.job_type = 'ENRICH_PERCEPTION' then 0 else 1 end,
+                   job.updated_at desc,
+                   run.job_revision desc,
+                   run.created_at desc,
+                   run.id desc
           limit 1
         ) as latest_run,
         jsonb_array_elements(coalesce(latest_run.cues, '[]'::jsonb)) as cue
         where cue->>'kind' is null or upper(cue->>'kind') like '%WHISTLE%'`;
 
-// 측정 행마다 시각과 표지와 접촉 조건만 남긴 요약 질의 생성
+// 최신 성공 작업 판본의 측정 행마다 시각과 표지와 쌍 키와 접촉 조건만 남긴 요약 질의 생성
 // 빈 객체 결합으로 압축을 한 번만 풀고 offset 0으로 조건마다 다시 푸는 계획을 막음
 export const measuredRows = (analysisId: string, now: string): SQL => sql`
         select obs.id,
                (obs.observation->>'startMs')::int as start_ms,
                (obs.observation->>'endMs')::int as end_ms,
+               coalesce(
+                 obs.observation->'participantA'->>'segmentId',
+                 obs.observation->'participantB'->>'segmentId',
+                 ''
+               ) as segment_id,
+               coalesce(
+                 obs.observation->'participantA'->>'continuityId',
+                 obs.observation->'participantB'->>'continuityId',
+                 ''
+               ) as continuity_id,
+               ${PAIR_KEY} as pair_key,
+               case
+                 when obs.observation->'actionType'->>'state' = 'HYPOTHESIS'
+                 then obs.observation->'actionType'->'reasons'->>0
+               end as action_reason,
                coalesce(obs.observation->'actionType'->'reasons' ? ${CARRIED_REASON}, false) as carried,
                ${UNPROVEN} as unproven,
                ${NEAR} as near,
@@ -120,7 +178,38 @@ export const measuredRows = (analysisId: string, now: string): SQL => sql`
         from (
           select source.id, source.observation || '{}'::jsonb as observation
           from analysis_incident_observations as source
+          join (
+            select job.id as job_id,
+                   job.job_revision,
+                   analysis.source_fingerprint,
+                   video.content_sha256
+            from processing_jobs as job
+            join analyses as analysis on analysis.id = job.analysis_id
+            join video_assets as video on video.id = analysis.video_asset_id
+            where job.analysis_id = ${analysisId}
+              and job.status = 'SUCCEEDED'
+              and job.job_type in ('ANALYZE_VIDEO', 'ENRICH_PERCEPTION')
+              and exists (
+                select 1
+                from analysis_incident_observations as check_obs
+                where check_obs.analysis_id = job.analysis_id
+                  and check_obs.job_id = job.id
+                  and check_obs.job_revision = job.job_revision
+                  and check_obs.source_sha256 = analysis.source_fingerprint
+                  and check_obs.source_sha256 = video.content_sha256
+                  and check_obs.expires_at > ${now}
+              )
+            order by case when job.job_type = 'ENRICH_PERCEPTION' then 0 else 1 end,
+                     job.updated_at desc,
+                     job.job_revision desc,
+                     job.id desc
+            limit 1
+          ) as latest_job
+            on source.job_id = latest_job.job_id
+           and source.job_revision = latest_job.job_revision
           where source.analysis_id = ${analysisId}
+            and source.source_sha256 = latest_job.source_fingerprint
+            and source.source_sha256 = latest_job.content_sha256
             and source.expires_at > ${now}
           offset 0
         ) as obs`;
@@ -139,27 +228,30 @@ const sampleScope: RowScope = (row) => sql`(
                   and not ${row}.unproven
                 )`;
 
-// 근접 뒤 1초 안에 인접 쌍의 상체 기울기가 뒤따른 근접 행 수 집계 생성
-export const fallFrames = (scope: RowScope): SQL => sql`count(*) filter (
-                  where obs.distance <= 1.2
-                    and exists (
-                      select 1
-                      from measured as fall
-                      where ${scope(sql.raw("fall"))}
-                        and fall.end_ms between obs.end_ms and obs.end_ms + 1000
-                        and fall.distance <= 2.5
-                        and fall.tilt >= 20.0
-                    )
+// 같은 선수 쌍의 뒤따른 1초 안 근접 기울기 존재 여부를 창 함수로 계산하는 조각 생성
+export const fallNear = (row: SQL): SQL => sql`bool_or(${row}.distance <= 2.5 and ${row}.tilt >= 20.0) over (
+                  partition by ${row}.pair_key
+                  order by ${row}.end_ms
+                  range between current row and 1000 following
                 )`;
 
+// 같은 선수 쌍의 근접 뒤 1초 안에 상체 기울기가 뒤따른 근접 행 수 집계
+export const FALL_FRAMES = sql`count(*) filter (
+                  where obs.distance <= 1.2
+                    and obs.pair_key is not null
+                    and obs.fall_near
+                )::int`;
+
 // 잡기 표지 행의 막힘과 뒤따른 넘어짐과 휘슬 및 그 쌍의 위치를 모은 지표 항목
-// 넘어짐은 이어 붙인 쌍도 포함해 잡힌 상대 본인의 기울기만 집계
+// 넘어짐은 이어 붙인 쌍도 포함하되 같은 구간과 연속성의 잡힌 상대 본인 기울기만 집계
 export const HOLD_METRIC = sql`'holdImpededFrames', count(*) filter (where obs.hold and obs.impeded)::int,
                 'holdFallFrames', (
                   select count(distinct fall.end_ms)::int
                   from measured as grip
                   join measured as fall
-                    on grip.held in (fall.down_a, fall.down_b)
+                    on grip.segment_id = fall.segment_id
+                   and grip.continuity_id = fall.continuity_id
+                   and grip.held in (fall.down_a, fall.down_b)
                    and fall.end_ms between grip.end_ms and grip.end_ms + 1000
                   where grip.hold
                     and ${directScope(sql.raw("grip"))}
@@ -182,11 +274,15 @@ export const HOLD_METRIC = sql`'holdImpededFrames', count(*) filter (where obs.h
 // 이어 붙인 쌍까지 더해 후보 구간의 접촉 시각과 거리를 다시 센 지표 질의
 export const CONTACT_METRIC = sql`(select jsonb_build_object(
                 'closeContactFrames', count(*) filter (where obs.near and obs.impact)::int,
-                'contactFallFrames', ${fallFrames(sampleScope)},
+                'contactFallFrames', ${FALL_FRAMES},
                 'contactMinMs', min(obs.end_ms) filter (where obs.near and obs.impact),
                 'contactMaxMs', max(obs.end_ms) filter (where obs.near and obs.impact),
                 'minPitchDistM', min(obs.distance)
               )
-              from measured as obs
-              where ${sampleScope(sql.raw("obs"))}
+              from (
+                select obs.end_ms, obs.near, obs.impact, obs.distance, obs.pair_key,
+                       ${fallNear(sql.raw("obs"))} as fall_near
+                from measured as obs
+                where ${sampleScope(sql.raw("obs"))}
+              ) as obs
               having count(*) > 0)`;

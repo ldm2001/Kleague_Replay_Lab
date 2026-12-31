@@ -22,7 +22,7 @@ class UploadRequest {
     open() {}
 
     // 검증용 요청 헤더 설정 구성
-    setRequestHeader() {}
+    setRequestHeader(_key?: string, _value?: string) {}
 
     // 검증용 전송 구성
     send() {
@@ -151,6 +151,8 @@ describe("UploadPanel", () => {
         // 화면 문구요소조회 결과의 화면 표시 확인
         expect(screen.getByText(/128 B/)).toBeInTheDocument();
 
+        // 영상 이용 권한 확인 뒤 분석 시작 클릭
+        fireEvent.click(screen.getByRole("checkbox", { name: /이용 권한/ }));
         // 화면의 분석 시작 요소에 사용자 클릭 이벤트 전달
         fireEvent.click(screen.getByRole("button", { name: "분석 시작" }));
 
@@ -170,6 +172,8 @@ describe("UploadPanel", () => {
         expect(uploaded).not.toHaveProperty("competition");
         // 응답본문 해석 반환값의 시즌 항목 없음 확인
         expect(uploaded).not.toHaveProperty("season");
+        // 명시적 이용 권한 확인 값 전달 확인
+        expect(uploaded.rightsConfirmed).toBe(true);
         // 화면의 후보 장면 01 요소의 화면에 표시되지 않음 확인
         expect(screen.queryByText("후보 장면 01")).not.toBeInTheDocument();
         // 통신함수의 호출 횟수 3 확인
@@ -225,7 +229,8 @@ describe("UploadPanel", () => {
         const file = new File([new Uint8Array(128)], "highlight.mp4", { type: "video/mp4" });
         // 영상 파일 선택
         fireEvent.change(screen.getByLabelText("영상 파일"), { target: { files: [file] } });
-        // 분석 시작 클릭
+        // 이용 권한 확인 후 분석 시작 클릭
+        fireEvent.click(screen.getByRole("checkbox", { name: /이용 권한/ }));
         fireEvent.click(screen.getByRole("button", { name: "분석 시작" }));
 
         // 재시도 뒤 최종 완료 단계 표시 확인
@@ -270,13 +275,16 @@ describe("UploadPanel", () => {
         const file = new File([new Uint8Array(128)], "highlight.mp4", { type: "video/mp4" });
         // 영상 파일 선택
         fireEvent.change(screen.getByLabelText("영상 파일"), { target: { files: [file] } });
-        // 분석 시작 클릭
+        // 이용 권한 확인 후 분석 시작 클릭
+        fireEvent.click(screen.getByRole("checkbox", { name: /이용 권한/ }));
         fireEvent.click(screen.getByRole("button", { name: "분석 시작" }));
 
         // 재시도 안내 표시 확인
         await waitFor(() =>
             expect(screen.getAllByText("업로드를 다시 시도해 주세요").length).toBeGreaterThan(0)
         );
+        // 완료 거부 사유의 구체적 오류 안내 표시 확인
+        expect(screen.getByRole("alert")).toHaveTextContent("파일 전송이 아직 확인되지 않았습니다");
         // 거부 응답을 다시 보내지 않았는지 확인
         expect(fetch).toHaveBeenCalledTimes(2);
     });
@@ -290,8 +298,9 @@ describe("UploadPanel", () => {
         expect(screen.getByRole("heading", { name: "경기 영상 업로드" })).toBeInTheDocument();
         // 화면 역할요소검색 결과의 화면에 표시되지 않음 확인
         expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
-        // 화면 역할요소검색 결과의 화면에 표시되지 않음 확인
-        expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+        // 분석 임계값 설정 체크박스가 없고 법적 이용 권한 확인 체크박스만 미선택 상태로 표시됨 확인
+        expect(screen.queryByRole("checkbox", { name: /확신도|임계값/ })).not.toBeInTheDocument();
+        expect(screen.getByRole("checkbox", { name: /이용 권한/ })).not.toBeChecked();
         // 화면의 분석 시작 요소의 비활성화 상태 확인
         expect(screen.getByRole("button", { name: "분석 시작" })).toBeDisabled();
     });
@@ -419,9 +428,10 @@ describe("UploadPanel", () => {
 
         // 업로드 화면 렌더링
         render(<UploadPanel />);
-        // 시험 영상 파일 선택 및 분석 시작
+        // 시험 영상 파일 선택 및 이용 권한 확인 후 분석 시작
         const file = new File([new Uint8Array(128)], "highlight.mp4", { type: "video/mp4" });
         fireEvent.change(screen.getByLabelText("영상 파일"), { target: { files: [file] } });
+        fireEvent.click(screen.getByRole("checkbox", { name: /이용 권한/ }));
         fireEvent.click(screen.getByRole("button", { name: "분석 시작" }));
 
         // 단계 문구와 통합 진행률 백분율 표시 확인
@@ -504,6 +514,7 @@ describe("UploadPanel", () => {
         render(<UploadPanel />);
         const file = new File([new Uint8Array(128)], "highlight.mp4", { type: "video/mp4" });
         fireEvent.change(screen.getByLabelText("영상 파일"), { target: { files: [file] } });
+        fireEvent.click(screen.getByRole("checkbox", { name: /이용 권한/ }));
         fireEvent.click(screen.getByRole("button", { name: "분석 시작" }));
 
         // 2단계 정밀 분석 문구와 통합 진행률 표시 확인
@@ -517,5 +528,178 @@ describe("UploadPanel", () => {
             timeout: 2500
         });
         expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "100");
+    });
+
+    // 전송 완료 뒤 120ms 타이머가 검증 진행률을 100으로 덮어쓰지 않음 확인
+    it("stops 120ms upload progress timer before validating phase", async () => {
+        // 가짜 타이머로 120ms 주기 경쟁 상태 재현
+        vi.useFakeTimers();
+        try {
+            // 영상 전송 대역 연결
+            vi.stubGlobal("XMLHttpRequest", UploadRequest);
+            // 상태 조회 응답을 대기 상태로 유지해 검증 단계 정체 시뮬레이션
+            const deferred: { resolve: ((response: Response) => void) | null } = { resolve: null };
+            vi.spyOn(globalThis, "fetch")
+                .mockResolvedValueOnce(
+                    new Response(
+                        JSON.stringify({
+                            kind: "CREATED",
+                            uploadIntentId: "22222222-2222-4222-8222-222222222222",
+                            uploadUrl: "http://minio.test/upload-token"
+                        }),
+                        { status: 201 }
+                    )
+                )
+                .mockResolvedValueOnce(
+                    new Response(
+                        JSON.stringify({
+                            kind: "COMPLETED",
+                            videoAssetId: "33333333-3333-4333-8333-333333333333"
+                        }),
+                        { status: 202 }
+                    )
+                )
+                .mockImplementationOnce(
+                    () =>
+                        new Promise<Response>((resolve) => {
+                            deferred.resolve = resolve;
+                        })
+                );
+
+            render(<UploadPanel />);
+            const file = new File([new Uint8Array(128)], "highlight.mp4", { type: "video/mp4" });
+            fireEvent.change(screen.getByLabelText("영상 파일"), { target: { files: [file] } });
+            const consent = screen.queryByRole("checkbox", { name: /이용 권한/ });
+            if (consent) fireEvent.click(consent);
+            fireEvent.click(screen.getByRole("button", { name: "분석 시작" }));
+
+            // 업로드와 완료 요청 마이크로태스크 소진 뒤 검증 단계 진입 확인
+            for (let step = 0; step < 30; step += 1) {
+                await Promise.resolve();
+            }
+            await vi.advanceTimersByTimeAsync(1);
+            expect(screen.getByText("영상 검증 중")).toBeInTheDocument();
+            expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "5");
+
+            // 120ms 주기를 여러 번 넘겨도 진행률이 100으로 되돌아가지 않음 확인
+            await vi.advanceTimersByTimeAsync(500);
+            expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "5");
+
+            // 대기 중인 상태 응답 정리
+            deferred.resolve?.(
+                new Response(
+                    JSON.stringify({
+                        videoAssetId: "33333333-3333-4333-8333-333333333333",
+                        videoStatus: "VALID",
+                        validationErrorCode: null,
+                        analysis: { status: "COMPLETED", progressPercent: 100 }
+                    }),
+                    { status: 200 }
+                )
+            );
+            for (let step = 0; step < 15; step += 1) {
+                await Promise.resolve();
+            }
+            await vi.advanceTimersByTimeAsync(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    // 빈 file.type 입력의 확장자 기반 MIME 폴백 확인
+    it.each([
+        ["clip.mp4", "video/mp4"],
+        ["CLIP.MOV", "video/quicktime"],
+        ["clip.webm", "video/webm"]
+    ] as const)("derives fallback MIME type for empty file.type (%s)", async (name, expected) => {
+        // 전송 헤더를 기록하는 대역 요청 클래스 정의
+        const headers: Array<[string, string]> = [];
+        class HeaderCaptureRequest extends UploadRequest {
+            override setRequestHeader(key: string, value: string) {
+                headers.push([key, value]);
+            }
+        }
+        vi.stubGlobal("XMLHttpRequest", HeaderCaptureRequest);
+        vi.spyOn(globalThis, "fetch")
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({
+                        kind: "CREATED",
+                        uploadIntentId: "22222222-2222-4222-8222-222222222222",
+                        uploadUrl: "http://minio.test/upload-token"
+                    }),
+                    { status: 201 }
+                )
+            )
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({
+                        kind: "COMPLETED",
+                        videoAssetId: "33333333-3333-4333-8333-333333333333"
+                    }),
+                    { status: 202 }
+                )
+            )
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({
+                        videoAssetId: "33333333-3333-4333-8333-333333333333",
+                        videoStatus: "VALID",
+                        validationErrorCode: null,
+                        analysis: { status: "COMPLETED", progressPercent: 100 }
+                    }),
+                    { status: 200 }
+                )
+            );
+
+        render(<UploadPanel />);
+        const file = new File([new Uint8Array(128)], name, { type: "" });
+        fireEvent.change(screen.getByLabelText("영상 파일"), { target: { files: [file] } });
+        const consent = screen.queryByRole("checkbox", { name: /이용 권한/ });
+        if (consent) fireEvent.click(consent);
+        fireEvent.click(screen.getByRole("button", { name: "분석 시작" }));
+
+        await waitFor(() => expect(screen.getByText("분석 완료")).toBeInTheDocument());
+        const uploaded = JSON.parse(String(vi.mocked(fetch).mock.calls[0]?.[1]?.body));
+        expect(uploaded.declaredContentType).toBe(expected);
+        expect(headers).toContainEqual(["Content-Type", expected]);
+    });
+
+    // API 오류 코드별 구체적 안내 문구 노출 확인
+    it.each([
+        ["INVALID_SIZE", 400, /허용 한도|크기/],
+        ["UNSUPPORTED_CONTENT_TYPE", 400, /지원하지 않는 영상 형식/],
+        ["SESSION_UNAVAILABLE", 401, /세션이 만료/]
+    ] as const)("surfaces actionable API error message for %s", async (kind, status, pattern) => {
+        vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+            new Response(JSON.stringify({ kind }), { status })
+        );
+
+        render(<UploadPanel />);
+        const file = new File([new Uint8Array(128)], "highlight.mp4", { type: "video/mp4" });
+        fireEvent.change(screen.getByLabelText("영상 파일"), { target: { files: [file] } });
+        const consent = screen.queryByRole("checkbox", { name: /이용 권한/ });
+        if (consent) fireEvent.click(consent);
+        fireEvent.click(screen.getByRole("button", { name: "분석 시작" }));
+
+        await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(pattern));
+    });
+
+    // 영상 이용 권한 확인 체크박스 미선택 시 업로드 차단과 명시적 동의 전달 확인
+    it("requires explicit rights confirmation before starting upload", () => {
+        const network = vi.spyOn(globalThis, "fetch");
+        render(<UploadPanel />);
+
+        const consent = screen.getByRole("checkbox", { name: /이용 권한/ });
+        expect(consent).not.toBeChecked();
+
+        const file = new File([new Uint8Array(128)], "highlight.mp4", { type: "video/mp4" });
+        fireEvent.change(screen.getByLabelText("영상 파일"), { target: { files: [file] } });
+        expect(screen.getByRole("button", { name: "분석 시작" })).toBeDisabled();
+
+        fireEvent.click(consent);
+        expect(consent).toBeChecked();
+        expect(screen.getByRole("button", { name: "분석 시작" })).toBeEnabled();
+        expect(network).not.toHaveBeenCalled();
     });
 });

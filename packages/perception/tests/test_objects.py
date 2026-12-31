@@ -11,6 +11,8 @@ from fixtures.scene import scene
 # 시험에 필요한 인식 구현과 자료 계약 읽음
 from replay_perception.observations import RoleHypothesis
 # 시험에 필요한 인식 구현과 자료 계약 읽음
+from replay_perception import objects
+# 시험에 필요한 인식 구현과 자료 계약 읽음
 from replay_perception.objects import OfficialObserver, heldObjects, pitchContext
 
 # 물체 관측 실행
@@ -313,3 +315,59 @@ def test_shared_shaft(monkeypatch):
     heldObjects(frame.sample.rgb, poses[0])
     # 호출 이력의 개수 값이 1인지 확인
     assert len(calls) == 1
+
+# 비심판 역할 사람에 대해 손 물체와 경기장 맥락 연산 생략 확인
+@pytest.mark.parametrize("role", ["player", "goalkeeper", None])
+def test_non_referee_skips_heavy_context(monkeypatch, role):
+    calls = []
+    monkeypatch.setattr(
+        objects,
+        "heldObjects",
+        lambda *_args, **_kwargs: calls.append("held") or (),
+    )
+    monkeypatch.setattr(
+        objects,
+        "pitchContext",
+        lambda *_args, **_kwargs: calls.append("pitch") or {"state": "UNKNOWN"},
+    )
+    frame, roles, poses = scene(role="player" if role is None else role)
+    if role is None:
+        roles = (RoleHypothesis(0, "UNMATCHED"),)
+    result = OfficialObserver().officials(frame, roles, poses)
+    assert len(result) == 1
+    assert result[0]["officialRole"] == "UNKNOWN"
+    assert result[0]["objects"] == []
+    assert result[0]["pitchContext"]["state"] == "UNKNOWN"
+    assert calls == []
+
+# 심판 역할 사람에 대해서만 손 물체와 경기장 맥락 연산 실행 확인
+def test_referee_runs_heavy_context(monkeypatch):
+    calls = []
+    real_held = heldObjects
+    real_pitch = pitchContext
+
+    # 손 물체 호출 기록 후 원본 실행
+    def held_spy(*args, **kwargs):
+        calls.append("held")
+        return real_held(*args, **kwargs)
+
+    # 경기장 맥락 호출 기록 후 원본 실행
+    def pitch_spy(*args, **kwargs):
+        calls.append("pitch")
+        return real_pitch(*args, **kwargs)
+
+    monkeypatch.setattr(objects, "heldObjects", held_spy)
+    monkeypatch.setattr(objects, "pitchContext", pitch_spy)
+    result = OfficialObserver().officials(*scene(role="referee"))
+    assert len(result) == 1
+    assert calls == ["held", "pitch"]
+
+# 사용자 지정 공백 상한에서 심판 지지 프레임 연속성 유지 확인
+def test_official_observer_configurable_max_gap():
+    observer = OfficialObserver(max_gap_ms=450)
+    results = [
+        observer.officials(*scene(ms, kind="none", boundary=False))[0]
+        for ms in (0, 300, 600)
+    ]
+    assert [item["supportFrameCount"] for item in results] == [1, 2, 3]
+    assert results[-1]["officialRole"] == "MAIN_CANDIDATE"

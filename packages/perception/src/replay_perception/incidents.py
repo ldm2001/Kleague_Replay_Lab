@@ -251,7 +251,12 @@ def roleIndex(
 class _Timeline:
 
     # 초기 상태·입력 계약 구성
-    def __init__(self) -> None:
+    def __init__(self, max_gap_ms: int = MAX_GAP_MS) -> None:
+        # 허용 공백 상한 밀리초 유효성 확인
+        if type(max_gap_ms) is not int or max_gap_ms <= 0:
+            raise ValueError("MAX_GAP_INVALID")
+        # 허용 공백 상한 밀리초 보관
+        self.max_gap_ms = max_gap_ms
         # 마지막 밀리초를 아직 없는 상태로 초기화
         self.last_ms: int | None = None
         # 마지막 시간을 아직 없는 상태로 초기화
@@ -286,7 +291,7 @@ class _Timeline:
         # 화면 구간이 바뀌거나 관측 공백이 길면 앞선 사건 후보와 연결하지 않도록 경계 확인
         boundary = self.continuity_id != frame.continuity_id or (
             self.last_time is not None
-            and relative_time - self.last_time > Fraction(MAX_GAP_MS, 1000)
+            and relative_time - self.last_time > Fraction(self.max_gap_ms, 1000)
         )
         # 마지막 밀리초·연속 구간 식별자·원본을 다음 항목으로 구성
         self.last_ms, self.continuity_id, self.source = (
@@ -304,9 +309,9 @@ class _Timeline:
 class InteractionTracker:
 
     # 초기 상태·입력 계약 구성
-    def __init__(self) -> None:
+    def __init__(self, *, max_gap_ms: int = MAX_GAP_MS) -> None:
         # 시간축에 시간축 처리 결과 저장
-        self._timeline = _Timeline()
+        self._timeline = _Timeline(max_gap_ms=max_gap_ms)
         # 활성을 모를 빈 자료 생성
         self._active: dict[tuple[str, str], dict[str, Any]] = {}
 
@@ -398,9 +403,9 @@ def recordTime(value: dict[str, Any]) -> Fraction:
 class IncidentLinker:
 
     # 초기 상태·입력 계약 구성
-    def __init__(self) -> None:
+    def __init__(self, *, max_gap_ms: int = MAX_GAP_MS) -> None:
         # 시간축에 시간축 처리 결과 저장
-        self._timeline = _Timeline()
+        self._timeline = _Timeline(max_gap_ms=max_gap_ms)
         # 최근을 모를 빈 자료 생성
         self._recent: dict[str, dict[str, Any]] = {}
 

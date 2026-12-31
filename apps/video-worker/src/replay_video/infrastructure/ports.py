@@ -9,6 +9,7 @@ from typing import Any, Callable
 from ..application.ports import PipelinePorts
 from ..domain.models import Candidate, Shot, VideoMetadata
 from .candidates import candidates
+from .editorial import annotateShots, editorialEvents
 from .evidence import evidence
 from .inspection import ScanResult, visualScan
 from .interactions import enrichment
@@ -43,6 +44,22 @@ class ScanSession:
         self._audio_future: Future[dict[str, Any]] | None = None
         self._audio_source: Path | None = None
 
+    # 백그라운드 음향 스레드 풀을 안전하게 종료하고 참조 정리
+    def close(self) -> None:
+        pool = self._audio_pool
+        self._audio_pool = None
+        self._audio_future = None
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    # 문맥 관리자 진입 시 세션 자신 반환
+    def __enter__(self) -> ScanSession:
+        return self
+
+    # 문맥 관리자 종료 시 예외 여부와 무관하게 배경 자원 정리
+    def __exit__(self, _exc_type, _exc_value, _traceback) -> None:
+        self.close()
+
     # 동일 원본 영상의 내용 해시를 작업당 1회만 계산해 공유
     def digest(self, source: Path) -> str:
         resolved = source.expanduser().resolve()
@@ -64,6 +81,7 @@ class ScanSession:
                 metadata.source,
                 duration_ms=metadata.duration_ms,
                 check_cancelled=self.check_cancelled,
+                source_sha256=self.digest(metadata.source),
             )
         return metadata
 
@@ -116,13 +134,14 @@ class ScanSession:
     ) -> tuple[Signal, ...]:
         return self.scan(source, metadata, sample_fps).signals
 
-    # 단일 시각 스캔의 잔디 비율로 샷별 경기장 촬영 각도 분류
+    # 단일 시각 스캔의 잔디 비율과 중계 편집 관측으로 샷 각도·리플레이 분류
     def shots(self, source: Path | str, metadata: VideoMetadata) -> tuple[Shot, ...]:
         scanned = self.scan(source, metadata, 2.0)
         raw = shots(source, metadata, sampler=self.signals)
         tagged = shotAngles(raw, scanned.turf_samples)
-        self._latest_shots = tagged
-        return tagged
+        annotated = annotateShots(tagged, scanned.editorial, scanned.scoreboard)
+        self._latest_shots = annotated
+        return annotated
 
     # 선행 단일 스캔의 추적 요약과 코너·득점 단서를 후보 목록에 연결
     def tracking(
@@ -141,8 +160,20 @@ class ScanSession:
                 json.dumps(scanned.summary, ensure_ascii=False, indent=2, allow_nan=False),
                 encoding="utf-8",
             )
+        events, replay_spans = editorialEvents(
+            self._latest_shots,
+            scanned.editorial,
+            scanned.scoreboard,
+            scanned.summary.get("broadcast_cues", ()),
+            metadata.duration_ms,
+        )
+        obs_summary = {
+            **scanned.summary,
+            "editorial_events": events,
+            "replay_spans": replay_spans,
+        }
         merged = observations(
-            candidate_list, metadata, scanned.summary, shots=self._latest_shots
+            candidate_list, metadata, obs_summary, shots=self._latest_shots
         )
         return pointSummaries(
             scanned.track_points,
@@ -161,9 +192,12 @@ class ScanSession:
                 return future.result()
             finally:
                 if pool is not None:
-                    pool.shutdown(wait=False)
+                    pool.shutdown(wait=False, cancel_futures=True)
         return source_audio_observations(
-            source, duration_ms=metadata.duration_ms, check_cancelled=self.check_cancelled
+            source,
+            duration_ms=metadata.duration_ms,
+            check_cancelled=self.check_cancelled,
+            source_sha256=self.digest(source),
         )
 
     # 선행 단일 스캔에서 함께 얻은 점수판 관측 반환
@@ -209,6 +243,39 @@ def operating(*, progress=None, check_cancelled=None) -> PipelinePorts:
     session = ScanSession(
         progress=progress, check_cancelled=check_cancelled, start_audio=True
     )
+    adapter = PerceptionAdapter(
+        progress=progress,
+        check_cancelled=check_cancelled,
+        audio_enabled=True,
+        audio_provider=session.audio,
+        trace_provider=session.trace,
+    )
+    last_teams: dict[str, dict[str, str] | None] = {"value": None}
+    last_artifact_sha: dict[str, str | None] = {"value": None}
+
+    # 관측 결과의 팀 표지와 검증 산출물 해시를 보관해 비공개 측정 확장에 전달
+    def perceive(source, root, metadata, candidate_list, shot_list):
+        observed = adapter(source, root, metadata, candidate_list, shot_list)
+        last_teams["value"] = observed.track_teams
+        last_artifact_sha["value"] = observed.verified_artifact_sha256
+        return observed
+
+    perceive.pipeline_version = adapter.pipeline_version
+
+    # 확장 측정 호출에 rich와 수집된 팀 표지 및 검증 산출물 해시를 일관되게 전달
+    def enrich(root, artifact, source_sha256, shot_list, evidence_list):
+        return enrichment(
+            root,
+            artifact,
+            source_sha256,
+            shot_list,
+            evidence_list,
+            check_cancelled=check_cancelled,
+            rich=True,
+            track_teams=last_teams["value"],
+            artifact_sha256=last_artifact_sha["value"],
+        )
+
     # 단일 스캔과 병렬 증거 및 승인 모델 관측을 연결한 운영 파이프라인 반환
     return PipelinePorts(
         probe=session.videoMeta,
@@ -222,15 +289,10 @@ def operating(*, progress=None, check_cancelled=None) -> PipelinePorts:
             workers=evidence_workers,
         ),
         tracking=session.tracking,
-        perception=PerceptionAdapter(
-            progress=progress,
-            check_cancelled=check_cancelled,
-            audio_enabled=True,
-            audio_provider=session.audio,
-            trace_provider=session.trace,
-        ),
-        private_observations=partial(enrichment, check_cancelled=check_cancelled),
+        perception=perceive,
+        private_observations=enrich,
         scoreboard=session.scoreboard,
+        close=session.close,
     )
 
 # 1단계 빠른 시각 단서와 증거 클립만 생성하는 운영 파이프라인 조립

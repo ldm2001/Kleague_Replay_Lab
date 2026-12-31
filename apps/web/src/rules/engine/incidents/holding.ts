@@ -45,6 +45,21 @@ const pending = (
 // 중복 값 제거
 const unique = <T>(values: readonly T[]): T[] => [...new Set(values)];
 
+// 규정 식별자 기준 중복 인용 제거
+const ruleCitations = (citations: readonly RuleCitation[]): RuleCitation[] => {
+    // 이미 포함한 규정 식별자 집합 생성
+    const seen = new Set<string>();
+    // 처음 등장한 규정 인용만 유지
+    return citations.filter((citation) => {
+        // 중복 규정 인용 제외
+        if (seen.has(citation.ruleId)) return false;
+        // 규정 식별자 기록
+        seen.add(citation.ruleId);
+        // 신규 규정 인용 유지
+        return true;
+    });
+};
+
 // 완료 결론 구성
 const completed = <T,>(
     value: T,
@@ -430,7 +445,7 @@ export const holdingVerdict = (
             beneficiaryTeamId: target.teamId
         },
         [...offenceReads, ...restartReads],
-        [...offenceCitations, ...restartCitations]
+        ruleCitations([...offenceCitations, ...restartCitations])
     );
     // 현재까지 계산한 결과 반환
     return result;

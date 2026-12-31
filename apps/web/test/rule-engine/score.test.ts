@@ -85,9 +85,9 @@ describe("goal score states", () => {
         // 한 번의 오름이나 같은 칸의 되돌림이 아닌 변화의 보류 확인
         expect(labels(board({ spans, changes }), goals)[0]).toEqual(UNSEEN);
     });
-    it.each([[1000, "KEPT"], [1001, "NOT_OBSERVED"], [0, "KEPT"], [-1, "NOT_OBSERVED"]])(
+    it.each([[1000, "KEPT"], [1001, "NOT_OBSERVED"], [0, "KEPT"], [-1, "KEPT"]])(
         "scoreboard gap of %i ms before the goal", (gap, state) => {
-            // 득점 표시 직전에 점수판이 사라진 간격의 경계 확인
+            // 득점 표시 직전 또는 겹쳐 이어진 점수판 간격 경계 확인
             const value = board({
                 spans: [span(0, 9800), span(13_000, 40_000 - gap), span(43_000, 60_000)],
                 changes: [change(13_500)],
@@ -95,6 +95,14 @@ describe("goal score states", () => {
             expect(labels(value, goals)[1]?.[0]).toBe(state);
         }
     );
+    it("unseen goal when scoreboard starts after goal graphic", () => {
+        // 득점 표시가 시작한 뒤에만 나타난 점수판은 직전 인계 근거로 불인정
+        const value = board({
+            spans: [span(0, 9800), span(40_001, 60_000)],
+            changes: [change(13_500)],
+        });
+        expect(labels(value, goals)[1]?.[0]).toBe("NOT_OBSERVED");
+    });
     it.each([[2000, "KEPT"], [1999, "NOT_OBSERVED"]])(
         "scoreboard shown for %i ms after the goal", (length, state) => {
             // 그대로인 점수를 판단하는 점수판 노출 시간의 경계 확인
@@ -227,7 +235,7 @@ describe("live screen evidence", () => {
         ["under half overlap", span(8800, 10_801), "PARTIAL"],
         ["no overlap", span(21_000, 25_000), "NONE"],
         ["touching edge", span(20_000, 25_000), "NONE"],
-        ["span just after a goal", span(16_000, 18_000), "NONE"],
+        ["span after protected edge", span(16_000, 18_000), "LIVE"],
         ["moment inside", span(5000, 5000), "LIVE"],
         ["moment outside", span(25_000, 25_000), "NONE"],
         ["two partial overlaps", span(8800, 31_000), "PARTIAL"],
@@ -239,9 +247,10 @@ describe("live screen evidence", () => {
         // 득점 표시 끝에서 5초를 넘겨 시작한 구간의 본방 인정 확인
         const late = board({ spans: [span(15_401, 20_000)] });
         expect(liveEvidence(late, [goals[0]!], span(16_000, 18_000))).toBe("LIVE");
-        // 득점 표시가 끝난 시각에 시작한 구간의 제외 확인
-        const early = board({ spans: [span(10_400, 20_000)] });
-        expect(liveEvidence(early, [goals[0]!], span(16_000, 18_000))).toBe("NONE");
+        // 득점 표시 직후 5초 보호 구간만 제외하고 뒤이은 본방 구간은 보존
+        const early = board({ spans: [span(10_400, 45_000)] });
+        expect(liveEvidence(early, [goals[0]!], span(11_000, 15_400))).toBe("NONE");
+        expect(liveEvidence(early, [goals[0]!], span(16_000, 40_000))).toBe("LIVE");
     });
     it("absent scoreboard", () => {
         // 점수판 관측이 없는 분석의 근거 보류 확인

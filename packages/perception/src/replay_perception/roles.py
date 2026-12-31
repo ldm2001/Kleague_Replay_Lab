@@ -16,8 +16,8 @@ import shutil
 import sys
 # 충돌하지 않는 임시 경로 생성 도구 읽음
 import tempfile
-# 가중치 읽기 전역 상태를 보호할 잠금 도구 읽음
-from threading import RLock
+# 가중치 읽기 전역 상태 잠금과 스레드별 변환 상태 저장 도구 읽음
+from threading import RLock, local
 # 실행 도구를 속성으로 묶을 자료형 읽음
 from types import SimpleNamespace
 # 입출력 자료형과 호출 규약 읽음
@@ -560,8 +560,8 @@ class YoloRoleDetector:
         self._runtime = runtime
         # 실행 장치에 실행 장치 저장
         self._device = device
-        # 마지막 좌표 변환을 아직 없는 상태로 초기화
-        self._last_transform: dict[str, Any] | None = None
+        # 마지막 좌표 변환의 스레드별 격리 저장소 초기화
+        self._thread_state = local()
         # 출처 정보를 다음 항목으로 구성
         library_versions = {
             # 텐서 실행 도구 필드 기록
@@ -666,8 +666,8 @@ class YoloRoleDetector:
     # 직전 역할 추론에서 사용한 좌표 변환 정보를 반환
     @property
     def transform(self) -> dict[str, Any] | None:
-        # 중첩 값까지 독립된 사본 반환
-        return deepcopy(self._last_transform)
+        # 현재 스레드의 마지막 좌표 변환을 중첩 값까지 독립된 사본으로 반환
+        return deepcopy(getattr(self._thread_state, "last_transform", None))
 
     # 단일 삼원색 입력을 정사각형 여백 배열과 좌표 변환 정보로 전처리
     def squareInput(self, rgb: np.ndarray) -> tuple[np.ndarray, dict[str, Any]]:
@@ -709,10 +709,9 @@ class YoloRoleDetector:
 
     # 모델 원시 예측 행을 원본 좌표계의 역할 검출 목록으로 변환
     def roles(self, rows: np.ndarray, transform: dict[str, Any]) -> tuple[RoleDetection, ...]:
-        # 유한하지 않거나 크기와 점수 범위가 잘못된 출력 거부
+        # 유한하지 않거나 점수 범위가 잘못된 출력 거부
         if (
             not np.isfinite(rows).all()
-            or np.any(rows[:, 2:4] <= 0)
             or np.any(rows[:, 4:] < 0)
             or np.any(rows[:, 4:] > 1)
         ):
@@ -727,6 +726,9 @@ class YoloRoleDetector:
         labels = rows[:, 4:].argmax(axis=1)
         selected = scores >= _CONFIDENCE
         rows, scores, labels = rows[selected], scores[selected], labels[selected]
+        # 반정밀도 저신뢰 앵커 언더플로를 피하기 위해 신뢰도 통과 행만 비양수 크기 거부
+        if np.any(rows[:, 2:4] <= 0):
+            raise ValueError("ROLE_OUTPUT_INVALID")
         # 중심과 크기 표기를 모서리 좌표로 변환
         boxes = np.concatenate(
             (rows[:, :2] - rows[:, 2:4] / 2, rows[:, :2] + rows[:, 2:4] / 2), axis=1
@@ -777,7 +779,7 @@ class YoloRoleDetector:
     def batch(
         self, rgbs: list[np.ndarray]
     ) -> list[tuple[tuple[RoleDetection, ...], dict[str, Any]]]:
-        self._last_transform = None
+        self._thread_state.last_transform = None
         if not rgbs:
             return []
         prepared = [self.squareInput(rgb) for rgb in rgbs]
@@ -787,7 +789,7 @@ class YoloRoleDetector:
                 (self.roles(self.coremlRows(chw), transform), transform)
                 for chw, transform in prepared
             ]
-            self._last_transform = decoded[-1][1]
+            self._thread_state.last_transform = decoded[-1][1]
             return decoded
         torch = self._runtime.torch
         batch_chw = np.stack([item[0] for item in prepared], axis=0)
@@ -812,19 +814,21 @@ class YoloRoleDetector:
         for index, (_chw, transform) in enumerate(prepared):
             rows = raw_np[index].T.astype(np.float64)
             decoded.append((self.roles(rows, transform), transform))
-        self._last_transform = decoded[-1][1]
+        self._thread_state.last_transform = decoded[-1][1]
         return decoded
 
-    # 고정된 로컬 모델로 현재 삼원색 표본의 관측을 추론
-    def predict(self, rgb: np.ndarray) -> tuple[RoleDetection, ...]:
-        # 마지막 좌표 변환을 아직 없는 상태로 초기화
-        self._last_transform = None
+    # 단일 표본의 역할 관측과 좌표 변환 사전을 함께 반환
+    def predictWithTransform(
+        self, rgb: np.ndarray
+    ) -> tuple[tuple[RoleDetection, ...], dict[str, Any]]:
+        # 현재 스레드의 마지막 좌표 변환 초기화
+        self._thread_state.last_transform = None
         chw, transform = self.squareInput(rgb)
         if self._coreml is not None:
             rows = self.coremlRows(chw)
             results = self.roles(rows, transform)
-            self._last_transform = transform
-            return results
+            self._thread_state.last_transform = transform
+            return results, deepcopy(transform)
         torch = self._runtime.torch
         # 영상의 채널 순서와 자료형을 맞추고 화소값을 영부터 일 사이로 변환
         tensor = (
@@ -853,7 +857,12 @@ class YoloRoleDetector:
         # 장치 텐서를 분리해 중앙 처리 장치로 옮기고 예측 위치별 행 배열로 변환
         rows = raw.detach().float().cpu().numpy()[0].T.astype(np.float64)
         results = self.roles(rows, transform)
-        self._last_transform = transform
+        self._thread_state.last_transform = transform
+        return results, deepcopy(transform)
+
+    # 고정된 로컬 모델로 현재 삼원색 표본의 관측을 추론
+    def predict(self, rgb: np.ndarray) -> tuple[RoleDetection, ...]:
+        results, _ = self.predictWithTransform(rgb)
         return results
 
 # 같은 레이블의 겹치는 검출 상자를 점수 순서로 정리

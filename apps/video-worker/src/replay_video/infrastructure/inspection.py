@@ -41,6 +41,8 @@ from .corners import CornerRecognizer
 from .broadcast import BroadcastCueRecognizer
 # 방송 점수판 관측기 가져옴
 from .scoreboard import ScoreboardReader
+# 중계 편집·리플레이·VAR 자막 관측기 가져옴
+from .editorial import EditorialObserver
 # 고속 잔디 비율 계산 함수 가져옴
 from .pitch import turfRatio
 
@@ -60,6 +62,8 @@ class ScanResult:
     turf_samples: tuple[tuple[int, float], ...] = ()
     # 득점 판정이 아닌 방송 점수판 관측 보존
     scoreboard: dict[str, Any] | None = None
+    # 리플레이와 VAR 자막 및 중단 패턴용 중계 편집 요약 보존
+    editorial: dict[str, Any] | None = None
 
 # 밝은 원형 후보를 직렬화 사전으로 변환
 def candidateDict(candidate: BallCandidate | None) -> dict[str, float] | None:
@@ -674,6 +678,7 @@ def visualScan(
     broadcast = BroadcastCueRecognizer()
     broadcast_cues: list[dict[str, object]] = []
     scoreboard = ScoreboardReader()
+    editorial = EditorialObserver()
     track_points: list[TrackPoint] = []
     turf_samples: list[tuple[int, float]] = []
     decoded_frames = 0
@@ -795,6 +800,15 @@ def visualScan(
                 if broadcast_cue is not None:
                     broadcast_cues.append(broadcast_cue)
                 scoreboard.frame(image, timestamp_ms)
+                editorial.frame(
+                    image,
+                    small,
+                    current_gray,
+                    timestamp_ms,
+                    continuity_id,
+                    context.grass_ratio,
+                    cut,
+                )
                 if motion.candidate is not None:
                     ball_tracked_samples += 1
                 if motion.motion_onset_ms is not None:
@@ -877,4 +891,5 @@ def visualScan(
         tuple(track_points),
         tuple(turf_samples),
         scoreboard.observation(len(broadcast_cues)),
+        editorial.summary(),
     )

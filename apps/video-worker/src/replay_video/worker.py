@@ -51,11 +51,26 @@ def enrichment(
     *,
     progress: Callable[[str, int, str], None] | None = None,
     check_cancelled: Callable[[], None] | None = None,
+    max_runtime_seconds: float | None = None,
+    use_default_budget: bool = False,
 ) -> PipelineResult:
     # 검증 경로의 모델 의존성 적재를 막는 지연 가져오기
     from .infrastructure.enrich import enrichment as enricher
+    from .infrastructure.perception import enrichRuntimeLimitSeconds
+    limit = (
+        enrichRuntimeLimitSeconds()
+        if max_runtime_seconds is None and use_default_budget
+        else max_runtime_seconds
+    )
     # 1단계 문맥 기반 2단계 보강 실행 결과 반환
-    return enricher(source, output, context, progress=progress, check_cancelled=check_cancelled)
+    return enricher(
+        source,
+        output,
+        context,
+        progress=progress,
+        check_cancelled=check_cancelled,
+        max_runtime_seconds=limit,
+    )
 
 # 문자열 입력 확인
 def text(value: object) -> str:
@@ -162,7 +177,12 @@ def job(
             raise JobError("job-enrichment-context-invalid")
         # 1단계 스캔 결과를 재사용해 승인 모델·음향 관측 실행
         result = enrichment(
-            source, output, context, progress=progress, check_cancelled=check_cancelled
+            source,
+            output,
+            context,
+            progress=progress,
+            check_cancelled=check_cancelled,
+            use_default_budget=True,
         )
         # 보강 결과 반환
         return JobResult(

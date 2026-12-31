@@ -90,9 +90,18 @@ def videoMeta(source: Path | str) -> VideoMetadata:
     if not isinstance(streams, list):
         # 사용 가능한 영상 스트림이 없는 원본 거부
         raise MediaError("video-stream-missing")
-    # 영상 스트림 선택
+    # 표지 그림을 제외한 첫 실제 영상 스트림 선택
     stream = next(
-        (item for item in streams if isinstance(item, dict) and item.get("codec_type") == "video"),
+        (
+            item
+            for item in streams
+            if isinstance(item, dict)
+            and item.get("codec_type") == "video"
+            and not (
+                isinstance(item.get("disposition"), dict)
+                and item["disposition"].get("attached_pic") == 1
+            )
+        ),
         None,
     )
     # 선택된 영상 스트림의 존재와 자료형 확인
@@ -105,7 +114,7 @@ def videoMeta(source: Path | str) -> VideoMetadata:
     # 영상 높이 변환
     height = int(number(stream.get("height")))
     # 프레임 속도 변환
-    frame_rate = fps(stream.get("avg_frame_rate") or stream.get("r_frame_rate"))
+    frame_rate = fps(stream.get("avg_frame_rate")) or fps(stream.get("r_frame_rate"))
     # 포맷 정보 선택
     format_payload = payload.get("format") if isinstance(payload.get("format"), dict) else {}
     # 재생 시간 계산
@@ -164,7 +173,16 @@ def remoteMeta(url: str, source_label: Path) -> VideoMetadata | None:
     if not isinstance(streams, list):
         return None
     stream = next(
-        (item for item in streams if isinstance(item, dict) and item.get("codec_type") == "video"),
+        (
+            item
+            for item in streams
+            if isinstance(item, dict)
+            and item.get("codec_type") == "video"
+            and not (
+                isinstance(item.get("disposition"), dict)
+                and item["disposition"].get("attached_pic") == 1
+            )
+        ),
         None,
     )
     if not isinstance(stream, dict):
@@ -172,7 +190,7 @@ def remoteMeta(url: str, source_label: Path) -> VideoMetadata | None:
     # 해상도와 프레임률과 길이와 프레임 수 계산
     width = int(number(stream.get("width")))
     height = int(number(stream.get("height")))
-    frame_rate = fps(stream.get("avg_frame_rate") or stream.get("r_frame_rate"))
+    frame_rate = fps(stream.get("avg_frame_rate")) or fps(stream.get("r_frame_rate"))
     format_payload = payload.get("format") if isinstance(payload.get("format"), dict) else {}
     duration = number(stream.get("duration"), number(format_payload.get("duration")))
     frame_count = int(number(stream.get("nb_frames"), duration * frame_rate))

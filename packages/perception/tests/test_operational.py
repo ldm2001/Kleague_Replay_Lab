@@ -4,6 +4,8 @@ import hashlib
 import json
 # 시험 파일 경로 도구 읽음
 from pathlib import Path
+# 스레드 식별과 동기화 확인 도구 읽음
+import threading
 # 가벼운 모의 객체 생성 도구 읽음
 from types import SimpleNamespace
 # 예외 기대와 반복 사례 검증 도구 읽음
@@ -838,3 +840,186 @@ def test_carry_stop(tmp_path, monkeypatch, place, reason):
     assert reason in result["summary"]["reasons"]
     # 중단된 표본을 이월 실패로 기록하지 않았는지 확인
     assert all(row["carryStatus"]["state"] != "FAILED" for row in frames)
+
+# 백그라운드 디코드 큐의 단일 스레드 자원 소유와 조기 종료 비차단 확인
+def test_sample_queue_single_thread_and_early_exit():
+    # 진입과 반복과 종료 스레드 식별자 수집 공간
+    events: list[tuple[str, int]] = []
+    # 조기 종료 후 생산자 종료 완료 확인 신호
+    exited = threading.Event()
+    # 큐가 가득 찼을 때 생산자가 종료 신호를 받도록 제어할 신호
+    allow_eof = threading.Event()
+
+    # 문맥 진입과 반복과 종료 스레드를 기록하는 모의 판독기 선언
+    class TrackedReader:
+
+        # 문맥 진입 스레드 기록
+        def __enter__(self):
+            events.append(("enter", threading.get_ident()))
+            return self
+
+        # 표본 생성 스레드 기록
+        def __iter__(self):
+            events.append(("iter", threading.get_ident()))
+            yield "sample-0"
+            yield "sample-1"
+            allow_eof.wait(timeout=2.0)
+
+        # 문맥 종료 스레드 기록과 완료 신호 설정
+        def __exit__(self, *_args):
+            events.append(("exit", threading.get_ident()))
+            exited.set()
+            return False
+
+    opened = []
+    gen = operational.sampleQueue(TrackedReader(), buffer_size=1, on_open=lambda: opened.append(True))
+    first = next(gen)
+    assert first == "sample-0"
+    assert opened == [True]
+    # 큐가 가득 찬 상태에서 조기 종료해도 생산자가 교착 없이 단일 스레드에서 정리 확인
+    allow_eof.set()
+    gen.close()
+    assert exited.wait(timeout=2.0)
+    # 진입·반복·종료가 모두 메인 스레드가 아닌 동일한 생산자 스레드에서 실행됨 확인
+    main_tid = threading.get_ident()
+    assert [name for name, _ in events] == ["enter", "iter", "exit"]
+    producer_tids = {tid for _, tid in events}
+    assert len(producer_tids) == 1
+    assert main_tid not in producer_tids
+
+# 생산자 오류와 파일 끝 송신이 큐 포화 조기 종료 시 교착하지 않음 확인
+def test_sample_queue_error_no_deadlock_when_full():
+    # 생산자 종료 완료 신호
+    exited = threading.Event()
+
+    # 첫 표본을 채운 뒤 예외를 던지는 모의 판독기 선언
+    class FailingReader:
+
+        # 문맥 진입 반환
+        def __enter__(self):
+            return self
+
+        # 큐 포화 상태에서 예외 발생
+        def __iter__(self):
+            yield "s0"
+            yield "s1"
+            raise RuntimeError("DECODE_BOOM")
+
+        # 문맥 종료 기록
+        def __exit__(self, *_args):
+            exited.set()
+            return False
+
+    gen = operational.sampleQueue(FailingReader(), buffer_size=1)
+    assert next(gen) == "s0"
+    # 소비자 조기 종료 시 생산자가 오류 송신에서 영구 대기하지 않고 종료 확인
+    gen.close()
+    assert exited.wait(timeout=2.0)
+
+# 선택 피치 모델 출처 검증과 보조 모델 요약 기록 및 기존 3모델 호환 확인
+def test_auxiliary_pitch_provenance(tmp_path):
+    source = tmp_path / "source.mkv"
+    video(source, "0.2")
+    base = bundle(empty=True)
+    # 피치 미사용 시 기존 3모델만 유지하고 보조 모델 키 생략 확인
+    without_pitch = operational.observations(
+        source, tmp_path / "no-pitch", base, duration_ms=200
+    )
+    assert [item["component"] for item in without_pitch["models"]] == ["detector", "role", "pose"]
+    assert "auxiliaryModels" not in without_pitch
+
+    # 피치 모델 제공 시 3모델 계약 유지와 보조 모델 출처 검증 및 기록 확인
+    pitch_prov = {
+        "model_id": "mguti97/PnLCalib",
+        "revision": "v1.0.0",
+        "files": {
+            "SV_kp": "7ea78fa76aaf94976a8eca428d6e3c59697a93430cba1a4603e20284b61f5113",
+            "SV_lines": "d72f4ed71734a2e3df9fa084f666e9b8adaef21bf69bac8952d6d3f970ff7455",
+        },
+    }
+    pitch_model = SimpleNamespace(provenance=pitch_prov, predict=lambda _rgb: None)
+    with_pitch = operational.observations(
+        source,
+        tmp_path / "with-pitch",
+        operational.ObserverModels(base.detector, base.role, base.pose, pitch=pitch_model),
+        duration_ms=200,
+    )
+    assert [item["component"] for item in with_pitch["models"]] == ["detector", "role", "pose"]
+    assert with_pitch["auxiliaryModels"] == [
+        {
+            "component": "pitch",
+            "modelId": "mguti97/PnLCalib",
+            "revision": "v1.0.0",
+            "filesSha256": dict(pitch_prov["files"]),
+        }
+    ]
+    assert json.loads((tmp_path / "with-pitch" / "summary.json").read_text()) == with_pitch
+
+    # 잘못된 피치 출처는 실행 전 거부 확인
+    for bad_prov in (
+        {"model_id": "", "revision": "v1.0.0", "files": {"SV_kp": "a" * 64}},
+        {"model_id": "mguti97/PnLCalib", "revision": "", "files": {"SV_kp": "a" * 64}},
+        {"model_id": "mguti97/PnLCalib", "revision": "v1.0.0", "files": {}},
+        {"model_id": "mguti97/PnLCalib", "revision": "v1.0.0", "files": {"SV_kp": "not-a-hash"}},
+        {"model_id": "mguti97/PnLCalib", "revision": "v1.0.0", "files": {"OTHER": "a" * 64}},
+    ):
+        bad_pitch = SimpleNamespace(provenance=bad_prov, predict=lambda _rgb: None)
+        with pytest.raises(ValueError, match="MODEL_PROVENANCE_INVALID"):
+            operational.observations(
+                source,
+                tmp_path / f"bad-pitch-{id(bad_prov)}",
+                operational.ObserverModels(base.detector, base.role, base.pose, pitch=bad_pitch),
+                duration_ms=200,
+            )
+
+# 250ms 초과 표본 간격에서도 상호작용 추적기 연속성 유지 확인
+def test_wide_sample_interval_preserves_interaction_continuity(tmp_path):
+    source = tmp_path / "wide.mkv"
+    video(source, "1.0", "10")
+    models = duo(((0, 1),) * 4)
+    result = operational.observations(
+        source,
+        tmp_path / "wide-out",
+        models,
+        duration_ms=900,
+        sample_interval_ms=300,
+    )
+    frames = [row for row in records(result) if row["kind"] == "FRAME"]
+    assert [row["frame"]["timestampMs"] for row in frames] == [0, 300, 600]
+    # 300ms 간격에서도 두 선수의 근접 상호작용이 매 프레임 초기화되지 않고 누적 확인
+    assert frames[1]["interactions"][0]["supportFrameCount"] == 1
+    assert frames[2]["interactions"][0]["supportFrameCount"] == 2
+    assert frames[2]["interactions"][0]["id"] == frames[1]["interactions"][0]["id"]
+
+# 선택 실행 시간 상한 검증과 초과 시 부분 완료 기록 확인
+def test_runtime_limit_parameter(tmp_path, monkeypatch):
+    source = tmp_path / "limit.mkv"
+    video(source, "0.5", "10")
+    models = bundle(empty=True)
+    for bad in (0, -1, float("nan"), float("inf"), True):
+        with pytest.raises(ValueError, match="RUNTIME_LIMIT_INVALID"):
+            operational.observations(
+                source,
+                tmp_path / f"bad-{type(bad).__name__}-{id(bad)}",
+                models,
+                duration_ms=500,
+                max_runtime_seconds=bad,
+            )
+    clock = [10.0]
+
+    # 호출마다 경과 시간을 전진시키는 단조 시계 대역
+    def tick():
+        value = clock[0]
+        clock[0] += 5.0
+        return value
+
+    monkeypatch.setattr(operational.time, "perf_counter", tick)
+    result = operational.observations(
+        source,
+        tmp_path / "timed-out",
+        models,
+        duration_ms=500,
+        max_runtime_seconds=2.0,
+    )
+    assert result["processingStatus"] == "PARTIAL"
+    assert "OBSERVATION_RUNTIME_LIMIT" in result["summary"]["reasons"]

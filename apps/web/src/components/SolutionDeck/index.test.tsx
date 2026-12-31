@@ -32,5 +32,9 @@ describe("SolutionDeck", () => {
         expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
         // 시험자료 조회 요소 식별자 결과의 지정 표시 상태 클래스 적용 확인
         expect(document.getElementById("solution-panel")).toHaveClass("is-active");
+        // 날짜 기반 판본 추정 문구 제거와 검증된 대회 기준 안내 확인
+        const panel = document.getElementById("solution-panel")!;
+        expect(panel).not.toHaveTextContent(/경기 날짜|업로드 날짜/);
+        expect(panel).toHaveTextContent(/검증된 대회/);
     });
 });

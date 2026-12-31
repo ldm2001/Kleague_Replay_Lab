@@ -83,6 +83,8 @@ class Candidate:
     scene_event: dict[str, object] | None = None
     # 방송 그래픽의 관찰 단서이며 경기 사건이나 규정 판정을 확정 제외
     broadcast_cue: dict[str, object] | None = None
+    # 사후 교차 대조 관찰 결과이며 반칙이나 오심 판정으로 사용 제외
+    observation: dict[str, object] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +119,8 @@ class PerceptionOutput:
     perception: dict[str, object]
     # 추적 조각별 유니폼 팀 표지 사전 보존
     track_teams: Mapping[str, str] | None = None
+    # 동일 실행 로컬 관측기가 생성해 검증을 마친 산출물 해시 보존
+    verified_artifact_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

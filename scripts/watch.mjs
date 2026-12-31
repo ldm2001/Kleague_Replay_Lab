@@ -1,4 +1,17 @@
-import { realpathSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+    closeSync,
+    mkdirSync,
+    openSync,
+    readFileSync,
+    readSync,
+    realpathSync,
+    renameSync,
+    statSync,
+    unlinkSync,
+    writeFileSync
+} from "node:fs";
+import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // 사용법 문구
@@ -69,8 +82,97 @@ const ROW = /^(\d{1,15})\|(\d{1,15})\|(-|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)$/
 // 사용법 오류
 class Fault extends Error {}
 
-// 실제 표준 출력과 표준 오류를 쓰는 실행 환경
-const real = {
+// 실행 오류에서 문자열 출력 추출
+function text(value) {
+    if (typeof value === "string") return value;
+    return Buffer.isBuffer(value) ? value.toString("utf8") : "";
+}
+
+// 실제 명령 실행과 파일 접근과 표준 출력을 쓰는 실행 환경
+export const real = {
+    // 셸 없이 인자 배열로 외부 명령 실행
+    run(file, args, limit) {
+        try {
+            // 정상 종료 표준 출력 수집
+            const out = execFileSync(file, args, {
+                encoding: "utf8",
+                timeout: limit,
+                stdio: ["ignore", "pipe", "pipe"],
+                windowsHide: true
+            });
+            return { code: 0, out, err: "" };
+        } catch (error) {
+            // 신호 종료와 시간 초과와 실행 불가는 종료 코드 없음 반환
+            if (
+                typeof error?.status === "number" &&
+                !error.signal &&
+                error.code !== "ETIMEDOUT"
+            ) {
+                return { code: error.status, out: text(error.stdout), err: text(error.stderr) };
+            }
+            return { code: null, out: "", err: "" };
+        }
+    },
+    // 파일 식별 번호와 바이트 크기 조회
+    stat(path) {
+        try {
+            // 경로 메타데이터 조회
+            const info = statSync(path);
+            return { inode: info.ino, size: info.size };
+        } catch {
+            return null;
+        }
+    },
+    // UTF-8 파일 전체 읽음
+    read(path) {
+        try {
+            return readFileSync(path, "utf8");
+        } catch {
+            return null;
+        }
+    },
+    // 바이트 범위 부분 읽음
+    part(path, start, end) {
+        // 읽을 바이트 길이 계산
+        const length = Math.max(0, end - start);
+        if (length === 0) return new Uint8Array(0);
+        // 파일 기술자 열기와 반복 읽기
+        const fd = openSync(path, "r");
+        try {
+            const buffer = Buffer.allocUnsafe(length);
+            let filled = 0;
+            while (filled < length) {
+                const count = readSync(fd, buffer, filled, length - filled, start + filled);
+                if (count === 0) break;
+                filled += count;
+            }
+            return new Uint8Array(buffer.buffer, buffer.byteOffset, filled);
+        } finally {
+            closeSync(fd);
+        }
+    },
+    // 임시 파일 생성 뒤 원자 교체로 저장
+    save(path, content) {
+        // 상위 폴더 생성 보장
+        mkdirSync(dirname(path), { recursive: true });
+        // 같은 폴더의 임시 파일 경로 생성
+        const temp = `${path}.tmp.${process.pid}.${Date.now()}`;
+        try {
+            writeFileSync(temp, content, "utf8");
+            renameSync(temp, path);
+        } catch (error) {
+            try {
+                unlinkSync(temp);
+            } catch {
+                // 임시 파일 정리 실패 무시
+            }
+            throw error;
+        }
+    },
+    // 현재 호스트 시각 반환
+    now() {
+        return new Date();
+    },
     // 표준 출력 한 줄 기록
     print(line) {
         process.stdout.write(`${line}\n`);

@@ -120,22 +120,38 @@ export async function incidentQuery(
         `);
         if (!(owner as unknown as unknown[]).length) return null;
         const rows = await transaction.execute(sql`
-            select o.id, o.job_id, o.job_revision, o.observation, o.reasons,
+            with paged as (
+                select o.id, o.job_id, o.job_revision, o.observation, o.reasons
+                from analysis_incident_observations o
+                join analyses as analysis on analysis.id = o.analysis_id
+                join video_assets as video on video.id = analysis.video_asset_id
+                join anonymous_sessions as session on session.id = analysis.anonymous_session_id
+                join processing_jobs j on j.id = o.job_id
+                where ${owned} and j.status = 'SUCCEEDED'
+                  and j.job_revision = o.job_revision and o.source_sha256 = analysis.source_fingerprint
+                  and o.source_sha256 = video.content_sha256 and o.expires_at > ${now}
+                  and (${input.after}::uuid is null or o.id > ${input.after}::uuid)
+                order by o.id
+                limit ${input.limit + 1}
+            )
+            select paged.id, paged.job_id, paged.job_revision, paged.observation, paged.reasons,
                 r.record, r.lineage, r.admitted_fact_ids, r.evaluations
-            from analysis_incident_observations o
-            join analyses as analysis on analysis.id = o.analysis_id
-            join video_assets as video on video.id = analysis.video_asset_id
-            join anonymous_sessions as session on session.id = analysis.anonymous_session_id
-            join processing_jobs j on j.id = o.job_id
-            left join analysis_incident_records r on r.observation_id = o.id
-            where ${owned} and j.status = 'SUCCEEDED'
-              and j.job_revision = o.job_revision and o.source_sha256 = analysis.source_fingerprint
-              and o.source_sha256 = video.content_sha256 and o.expires_at > ${now}
-              and (${input.after}::uuid is null or o.id > ${input.after}::uuid)
-            order by o.id limit ${input.limit + 1}
+            from paged
+            left join analysis_incident_records r on r.observation_id = paged.id
+            order by paged.id, r.id
         `);
         const items = rows as unknown as Array<Record<string, unknown> & { id: string }>;
-        return { schemaVersion: "private-incidents-v1", rows: items.slice(0, input.limit),
-            next: items.length > input.limit ? items[input.limit - 1]!.id : null };
+        // 고유 관측 식별자 순서를 보존해 1대N 레코드 경계 누락 방지
+        const observationIds: string[] = [];
+        for (const item of items) {
+            if (observationIds.at(-1) !== item.id) observationIds.push(item.id);
+        }
+        const hasMore = observationIds.length > input.limit;
+        const pageIds = new Set(observationIds.slice(0, input.limit));
+        return {
+            schemaVersion: "private-incidents-v1",
+            rows: items.filter((item) => pageIds.has(item.id)),
+            next: hasMore ? observationIds[input.limit - 1]! : null
+        };
     }, CONSISTENT_READ);
 }

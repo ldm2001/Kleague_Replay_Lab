@@ -213,6 +213,18 @@ def test_goal_absence():
     assert observed["reason"] == "LAYOUT_UNVERIFIED"
     assert observed["diagnostics"]["presentSamples"] == 150
 
+# 득점 표시가 없어도 검증된 점수 변화나 결과 표시가 있으면 관측 인정 확인
+def test_goal_zero_self_verified():
+    changed = footage((45, {}), (120, shown()), (45, {}), (120, shown("1")), (45, {})).observation(0)
+    assert changed["status"] == "OBSERVED"
+    assert changed["changes"] == [{"atMs": moment(210), "cell": "LEFT", "restores": False}]
+    ended = footage((45, {}), (120, shown()), (30, {}), (60, {"result": ("0", "0")}), (30, {})).observation(0)
+    assert ended["status"] == "OBSERVED"
+    assert ended["result"] is not None
+    unstable = footage((45, {}), *restless(150, "LEFT"), (45, {})).observation(0)
+    assert unstable["status"] == "NOT_OBSERVED"
+    assert unstable["reason"] == "CELL_UNSTABLE"
+
 # 구간과 변화와 표본 상한 초과의 미관측 확인
 @pytest.mark.parametrize(
     ("name", "limit", "value"),

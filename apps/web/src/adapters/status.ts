@@ -25,7 +25,8 @@ import type { AutomaticReviewBatch, PerceptionRun, Scoreboard } from "@replay/sh
 import {
     CONTACT_METRIC,
     directScope,
-    fallFrames,
+    FALL_FRAMES,
+    fallNear,
     HOLD_METRIC,
     measuredRows,
     whistleRows
@@ -369,7 +370,10 @@ export class StatusStore implements StatusPort, ResultPort, EvidencePort, Latest
              to_jsonb(analysis) -> 'scoreboard' as scoreboard,
              coalesce(job.stage::text, 'QUEUED') as stage,
              coalesce(job.progress_percent, 0) as progress_percent,
-             analysis.failure_code,
+             coalesce(
+               analysis.failure_code,
+               case when job.status = 'FAILED' then job.failure_code end
+             ) as failure_code,
              analysis.limitations,
              rule.competition,
              rule.season,
@@ -383,14 +387,20 @@ export class StatusStore implements StatusPort, ResultPort, EvidencePort, Latest
         and ${liveAnalysis(command.now)}
       left join competition_rule_versions as rule on rule.id = analysis.applied_rule_version_id
       left join lateral (
-        select job_type, status, stage, progress_percent
+        select job_type, status, stage, progress_percent, failure_code
         from processing_jobs
         where analysis_id = analysis.id
           and (
-            (analysis.status = 'CANDIDATES_READY' and job_type = 'ENRICH_PERCEPTION')
+            (analysis.status = 'CANDIDATES_READY' and job_type in ('ENRICH_PERCEPTION', 'ANALYZE_VIDEO'))
             or (analysis.status <> 'CANDIDATES_READY' and job_type = 'ANALYZE_VIDEO')
           )
-        order by created_at desc, id desc
+        order by
+          case
+            when analysis.status = 'CANDIDATES_READY' and job_type = 'ENRICH_PERCEPTION' then 0
+            else 1
+          end,
+          created_at desc,
+          id desc
         limit 1
       ) as job on true
       where video.id = ${command.videoAssetId}
@@ -456,46 +466,22 @@ export class StatusStore implements StatusPort, ResultPort, EvidencePort, Latest
                        'startMs', shot.start_ms, 'endMs', shot.end_ms) order by shot.shot_index)
               from shots as shot where shot.analysis_id = candidate.analysis_id
                 and shot.end_ms >= candidate.start_ms and shot.start_ms <= candidate.end_ms) as linked_shots,
-             coalesce((select jsonb_agg(distinct obs.observation->'actionType'->'reasons'->>0)
-                       from analysis_incident_observations as obs
-                       where obs.analysis_id = candidate.analysis_id
-                         and obs.observation->'actionType'->>'state' = 'HYPOTHESIS'
-                         and obs.observation->'actionType'->'reasons'->>0 is not null
-                         and (obs.observation->>'endMs')::int >= cue_scope.obs_start_ms
-                         and (obs.observation->>'startMs')::int <= cue_scope.obs_end_ms
-                         and obs.expires_at > ${command.now}), '[]'::jsonb) as episode_reasons,
-             (select min((obs.observation->>'startMs')::int)
-              from analysis_incident_observations as obs
-              where obs.analysis_id = candidate.analysis_id
-                and obs.observation->'actionType'->>'state' = 'HYPOTHESIS'
-                and obs.observation->'actionType'->'reasons'->>0 is not null
-                and (obs.observation->>'endMs')::int >= cue_scope.obs_start_ms
-                and (obs.observation->>'startMs')::int <= cue_scope.obs_end_ms
-                and obs.expires_at > ${command.now}) as episode_focus_ms,
-             (select min((cue->>'startMs')::int)
-              from (
-                select summary->'audio'->'cues' as cues
-                from analysis_perception_runs
-                where analysis_id = candidate.analysis_id
-                  and expires_at > ${command.now}
-                order by created_at desc, id desc
-                limit 1
-              ) as latest_run,
-              jsonb_array_elements(coalesce(latest_run.cues, '[]'::jsonb)) as cue
-              where (cue->>'kind' is null or upper(cue->>'kind') like '%WHISTLE%')
-                and (cue->>'startMs')::int between cue_scope.whistle_start_ms and cue_scope.whistle_end_ms) as whistle_ms,
+             coalesce((select jsonb_agg(distinct obs.action_reason)
+                       from measured as obs
+                       where obs.action_reason is not null
+                         and obs.end_ms >= cue_scope.obs_start_ms
+                         and obs.start_ms <= cue_scope.obs_end_ms), '[]'::jsonb) as episode_reasons,
+             (select min(obs.start_ms)
+              from measured as obs
+              where obs.action_reason is not null
+                and obs.end_ms >= cue_scope.obs_start_ms
+                and obs.start_ms <= cue_scope.obs_end_ms) as episode_focus_ms,
+             (select min(whistle.start_ms)
+              from whistle
+              where whistle.start_ms between cue_scope.whistle_start_ms and cue_scope.whistle_end_ms) as whistle_ms,
              (select count(*)::int
-              from (
-                select summary->'audio'->'cues' as cues
-                from analysis_perception_runs
-                where analysis_id = candidate.analysis_id
-                  and expires_at > ${command.now}
-                order by created_at desc, id desc
-                limit 1
-              ) as latest_run,
-              jsonb_array_elements(coalesce(latest_run.cues, '[]'::jsonb)) as cue
-              where (cue->>'kind' is null or upper(cue->>'kind') like '%WHISTLE%')
-                and (cue->>'startMs')::int between cue_scope.whistle_start_ms and cue_scope.whistle_end_ms) as whistle_count,
+              from whistle
+              where whistle.start_ms between cue_scope.whistle_start_ms and cue_scope.whistle_end_ms) as whistle_count,
              (select jsonb_build_object(
                 'obsCount', count(*)::int,
                 'hypCount', count(*) filter (where obs.observation->'actionType'->>'state' = 'HYPOTHESIS')::int,
@@ -571,10 +557,12 @@ export class StatusStore implements StatusPort, ResultPort, EvidencePort, Latest
                             (obs.observation->'measurements'->'aLeftWristToBTorso'->>'value')::double precision,
                             (obs.observation->'measurements'->'aRightWristToBTorso'->>'value')::double precision
                           )
-                          else least(
+                          when obs.observation->'direction'->>'value' = 'B_TO_A'
+                          then least(
                             (obs.observation->'measurements'->'bLeftWristToATorso'->>'value')::double precision,
                             (obs.observation->'measurements'->'bRightWristToATorso'->>'value')::double precision
                           )
+                          else null
                         end) / nullif(((obs.observation->'measurements'->'aBoxHeight'->>'value')::double precision
                             + (obs.observation->'measurements'->'bBoxHeight'->>'value')::double precision) / 2.0, 0) <= 0.16
                     and (obs.observation->'measurements'->'boxGap'->>'value')::double precision
@@ -592,10 +580,12 @@ export class StatusStore implements StatusPort, ResultPort, EvidencePort, Latest
                              (obs.observation->'measurements'->'participantBCompensatedSpeed'->>'value')::double precision,
                              (obs.observation->'measurements'->'participantBSpeed'->>'value')::double precision
                            )
-                           else coalesce(
+                           when obs.observation->'direction'->>'value' = 'B_TO_A'
+                           then coalesce(
                              (obs.observation->'measurements'->'participantACompensatedSpeed'->>'value')::double precision,
                              (obs.observation->'measurements'->'participantASpeed'->>'value')::double precision
                            )
+                           else null
                          end) / nullif(((obs.observation->'measurements'->'aBoxHeight'->>'value')::double precision
                              + (obs.observation->'measurements'->'bBoxHeight'->>'value')::double precision) / 2.0, 0)
                   end
@@ -634,10 +624,12 @@ export class StatusStore implements StatusPort, ResultPort, EvidencePort, Latest
                             (obs.observation->'measurements'->'aLeftWristToBTorso'->>'value')::double precision,
                             (obs.observation->'measurements'->'aRightWristToBTorso'->>'value')::double precision
                           )
-                          else least(
+                          when obs.observation->'direction'->>'value' = 'B_TO_A'
+                          then least(
                             (obs.observation->'measurements'->'bLeftWristToATorso'->>'value')::double precision,
                             (obs.observation->'measurements'->'bRightWristToATorso'->>'value')::double precision
                           )
+                          else null
                         end) / nullif(((obs.observation->'measurements'->'aBoxHeight'->>'value')::double precision
                             + (obs.observation->'measurements'->'bBoxHeight'->>'value')::double precision) / 2.0, 0) <= 0.18
                     and (obs.observation->'measurements'->'boxGap'->>'value')::double precision
@@ -649,10 +641,12 @@ export class StatusStore implements StatusPort, ResultPort, EvidencePort, Latest
                             (obs.observation->'measurements'->'aLeftElbowAngle'->>'value')::double precision,
                             (obs.observation->'measurements'->'aRightElbowAngle'->>'value')::double precision
                           )
-                          else greatest(
+                          when obs.observation->'direction'->>'value' = 'B_TO_A'
+                          then greatest(
                             (obs.observation->'measurements'->'bLeftElbowAngle'->>'value')::double precision,
                             (obs.observation->'measurements'->'bRightElbowAngle'->>'value')::double precision
                           )
+                          else null
                         end) >= 125
                 )::int,
                 'hypDirCount', count(distinct obs.observation->'direction'->>'value') filter (
@@ -703,13 +697,14 @@ export class StatusStore implements StatusPort, ResultPort, EvidencePort, Latest
                     then (obs.observation->'measurements'->'penaltyBoxMarginM'->>'value')::double precision
                   end
                 ),
-                'contactFallFrames', ${fallFrames(directScope)},
+                'contactFallFrames', ${FALL_FRAMES},
                 ${HOLD_METRIC}
               )
               from (
                 select source.observation || '{}'::jsonb as observation, measured.end_ms,
                        measured.near, measured.impact, measured.distance, measured.tilt,
-                       measured.hold, measured.impeded
+                       measured.hold, measured.impeded, measured.pair_key,
+                       ${fallNear(sql.raw("measured"))} as fall_near
                 from measured
                 join analysis_incident_observations as source on source.id = measured.id
                 where ${directScope(sql.raw("measured"))}

@@ -1,5 +1,6 @@
 from __future__ import annotations
 import errno
+import os
 from pathlib import Path
 from functools import partial
 import hashlib
@@ -10,8 +11,8 @@ from threading import Event, Thread
 from types import SimpleNamespace
 import pytest
 from test_pipeline import fixture
-from replay_video.runner import Pulse, cycle, fault, loop
-from replay_video.http import HttpError, Rejection, Transient
+from replay_video.runner import Pulse, cycle, fault, loop, sourceFile
+from replay_video.http import Api, HttpError, Rejection, Transient
 from replay_video.infrastructure.ports import media
 from replay_video.worker import job as real_job
 
@@ -1313,3 +1314,41 @@ def test_resource_fault(
     # 오류 종류와 번호만 기록하고 로컬 파일 경로는 남기지 않음 확인
     assert f"worker-failure code=WORKER_RESOURCE_ERROR type={name} errno={number}" in caplog.text
     assert "/tmp/secret-path" not in caplog.text
+
+# 원본 캐시와 작업 폴더가 다른 마운트일 때 EXDEV에서 원자 복사로 안전 폴백 확인
+def test_source_cache_exdev(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    downloads: list[str] = []
+
+    # 실제 Api 하위 클래스로 캐시 경로 활성화
+    class CacheApi(Api):
+
+        # 네트워크 없이 원본 바이트를 대상 경로에 기록
+        def media(self, url: str, target: Path, *, check_cancelled=None) -> None:
+            downloads.append(url)
+            target.write_bytes(b"cached-video-payload")
+
+    cache_dir = tmp_path / "cache-mount"
+    work_root = tmp_path / "work-mount"
+    work_root.mkdir()
+    monkeypatch.setenv("WORKER_SOURCE_CACHE", "1")
+    monkeypatch.setenv("WORKER_SOURCE_CACHE_DIR", str(cache_dir))
+
+    # 하드링크 호출마다 다른 장치 간 링크 오류 발생
+    def exdevLink(_src, _dst):
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    monkeypatch.setattr("replay_video.runner.os.link", exdevLink)
+    api = CacheApi("http://api.test", "token", "worker-1")
+    item = {"objectKey": "uploads/match-1/video.mp4"}
+    first_target = work_root / "job1.mp4"
+    second_target = work_root / "job2.mp4"
+    # 첫 호출 캐시 미스와 두 번째 호출 캐시 히트 모두 EXDEV 복사 폴백 성공 확인
+    sourceFile(api, item, "http://storage.test/video.mp4", first_target, work_root, None)
+    sourceFile(api, item, "http://storage.test/video.mp4", second_target, work_root, None)
+    assert first_target.read_bytes() == b"cached-video-payload"
+    assert second_target.read_bytes() == b"cached-video-payload"
+    assert downloads == ["http://storage.test/video.mp4"]
+    assert not list(work_root.glob(".*.tmp"))

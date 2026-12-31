@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1] / "src" / "replay_video"
 # 추정기 대역을 끼울 어댑터 모듈의 이름 경로 정의
 TARGET = "replay_video.infrastructure.camera.frameContext"
 # 어댑터 기록의 키 순서 정의
-KEYS = ["state", "reason", "fromTimestampMs", "affine", "inlierRatio", "residual"]
+KEYS = ["state", "reason", "fromTimestampMs", "affine", "inlierRatio", "residual", "grassRatio"]
 # 어댑터 기록에 허용하는 측정 불가 사유 정의
 REASONS = {
     "NO_PREVIOUS_FRAME",
@@ -97,7 +97,7 @@ def adapterRecords(frames):
 # 호출 인자를 모으면서 실제 추정기를 그대로 부르는 대역 반환
 def callSpy(calls):
     # 넘겨받은 두 화면을 기록하고 실제 추정 결과 반환
-    def proxy(frame, previous=None):
+    def proxy(frame, previous=None, **_kwargs):
         # 현재 화면과 이전 화면을 호출 순서대로 기록
         calls.append((frame, previous))
         # 실제 추정기의 결과를 그대로 반환
@@ -106,7 +106,7 @@ def callSpy(calls):
     return proxy
 
 # 이전 화면이 있을 때만 고정 변환을 돌려주는 추정기 대역
-def fixedContext(frame, previous=None):
+def fixedContext(frame, previous=None, **_kwargs):
     # 이전 화면 없는 호출인지 확인
     if previous is None:
         # 분석 크기만 담은 측정 불가 결과 반환
@@ -284,14 +284,13 @@ def test_adapter_initial():
     # 키와 어휘와 값 형식 확인
     recordSchema(record)
     # 이전 화면이 없어 측정하지 못한 기록인지 확인
-    assert record == {
-        "state": "UNAVAILABLE",
-        "reason": "NO_PREVIOUS_FRAME",
-        "fromTimestampMs": None,
-        "affine": None,
-        "inlierRatio": None,
-        "residual": None,
-    }
+    assert record["state"] == "UNAVAILABLE"
+    assert record["reason"] == "NO_PREVIOUS_FRAME"
+    assert record["fromTimestampMs"] is None
+    assert record["affine"] is None
+    assert record["inlierRatio"] is None
+    assert record["residual"] is None
+    assert record["grassRatio"] >= 0.2
     # 추정기가 돌려준 분석 크기를 보관하는지 확인
     assert adapter.analysis == (320, 180)
 
@@ -315,8 +314,8 @@ def test_adapter_shift():
     assert (a, b, c, d) == pytest.approx((1, 0, 0, 1), abs=0.02)
     # 추정기의 일치 비율을 그대로 담는지 확인
     assert second["inlierRatio"] >= 0.65
-    # 추정기의 잔차를 그대로 담는지 확인
-    assert second["residual"] < 0.02
+    # 기본 경로는 잔차 계산 생략
+    assert second["residual"] is None
 
 # 어댑터 대상 · 분석 좌표 변환의 원본 픽셀 환산 확인
 def test_adapter_rescaling(monkeypatch):
@@ -374,7 +373,7 @@ def test_adapter_error(monkeypatch):
     # 이전 화면 전달 여부를 모을 목록 초기화
     calls = []
     # 둘째 호출에서만 OpenCV 오류를 내는 추정기 대역
-    def errorStub(frame, previous=None):
+    def errorStub(frame, previous=None, **_kwargs):
         # 이전 화면을 넘겨받았는지 기록
         calls.append(previous is not None)
         # 둘째 호출인지 확인
@@ -399,6 +398,7 @@ def test_adapter_error(monkeypatch):
         "affine": None,
         "inlierRatio": None,
         "residual": None,
+        "grassRatio": None,
     }
     # 오류 뒤에도 이전 화면을 교체해 다음 표본이 오류 표본과 짝지어지는지 확인
     assert (after["state"], after["fromTimestampMs"]) == ("MEASURED", 1100)
@@ -408,7 +408,7 @@ def test_adapter_error(monkeypatch):
 # 어댑터 대상 · 이전 화면 없는 표본의 OpenCV 오류 기록 확인
 def test_initial_error(monkeypatch):
     # 항상 OpenCV 오류를 내는 추정기 대역
-    def errorStub(frame, previous=None):
+    def errorStub(frame, previous=None, **_kwargs):
         # OpenCV 내부 오류 재현
         raise cv2.error("forced")
     # 오류를 내는 추정기 대역 연결
@@ -572,3 +572,74 @@ def test_adapter_provenance():
     assert provenance["sourceFilesSha256"] == expected
     # 출처 정보의 키가 계약과 일치하는지 확인
     assert list(provenance) == ["method", "opencv", "sourceFilesSha256"]
+
+# 어댑터 대상 · 선분과 잔차 생략 및 이전 마스크·회색조·KLT 캐싱과 비연속 초기화 확인
+def test_adapter_caching_and_reset(monkeypatch):
+    seen = []
+
+    # 호출 인자와 캐시 상태를 기록하며 실제 추정기 호출
+    def spyContext(frame, previous=None, **kwargs):
+        seen.append(
+            {
+                "previous": previous,
+                "compute_lines": kwargs.get("compute_lines"),
+                "compute_residual": kwargs.get("compute_residual"),
+                "current_field": kwargs.get("current_field"),
+                "current_gray": kwargs.get("current_gray"),
+                "previous_grass": kwargs.get("previous_grass"),
+                "previous_gray": kwargs.get("previous_gray"),
+                "klt_age_before": (
+                    kwargs["klt_state"].get("age")
+                    if isinstance(kwargs.get("klt_state"), dict)
+                    else None
+                ),
+            }
+        )
+        return frameContext(frame, previous, **kwargs)
+
+    monkeypatch.setattr(TARGET, spyContext)
+    frame0 = pitch()
+    frame1 = shiftedFrame(frame0, 4, 2)
+    frame2 = shiftedFrame(frame1, 4, 2)
+    frame3 = shiftedFrame(frame2, 4, 2)
+    frame4 = shiftedFrame(frame3, 4, 2)
+    adapter = CameraAdapter()
+    r0 = adapter.update(frame0, 0, 1000)
+    r1 = adapter.update(frame1, 0, 1100)
+    r2 = adapter.update(frame2, 0, 1200)
+    # 비연속 시각 점프 시 KLT 상태 초기화 확인
+    r3 = adapter.update(frame3, 0, 2200)
+    # 컷 전환 시 이전 프레임과 KLT 상태 초기화 확인
+    r4 = adapter.update(frame4, 1, 2300)
+    recordSchema(r0, r1, r2, r3, r4)
+    assert all(item["compute_lines"] is False for item in seen)
+    assert all(item["compute_residual"] is False for item in seen)
+    # 둘째 표본이 직전 잔디 마스크와 회색조 배열을 재사용하는지 확인
+    assert seen[1]["previous_grass"] is seen[0]["current_field"][0]
+    assert seen[1]["previous_gray"] is seen[0]["current_gray"]
+    # 연속 셋째 표본에서 KLT 캐시가 재사용되는지 확인
+    assert seen[2]["klt_age_before"] == 1
+    # 비연속 점프 표본과 컷 전환 표본에서 KLT 상태가 초기화됐는지 확인
+    assert seen[3]["klt_age_before"] is None
+    assert seen[4]["previous"] is None
+    assert seen[4]["klt_age_before"] is None
+    # 잔차 계산 옵션을 명시하면 잔차 수치를 그대로 산출하는지 확인
+    with_residual = CameraAdapter(compute_residual=True)
+    with_residual.update(frame0, 0, 1000)
+    measured = with_residual.update(frame1, 0, 1100)
+    assert measured["state"] == "MEASURED"
+    assert measured["residual"] is not None and measured["residual"] < 0.02
+
+# 비경기장 첫 프레임 잔디 비율 전달과 비경기장 판정 연동 확인
+def test_first_frame_grass_ratio_reports_non_pitch():
+    grey = np.full((180, 320, 3), 128, dtype=np.uint8)
+    first_non_pitch = CameraAdapter().update(grey, 0, 0)
+    first_pitch = CameraAdapter().update(pitch(), 0, 0)
+    recordSchema(first_non_pitch, first_pitch)
+    assert first_non_pitch["reason"] == "NO_PREVIOUS_FRAME"
+    assert 0.0 <= first_non_pitch["grassRatio"] < 0.2
+    assert first_pitch["reason"] == "NO_PREVIOUS_FRAME"
+    assert first_pitch["grassRatio"] >= 0.2
+    perception = pytest.importorskip("replay_perception.operational")
+    assert perception.nonPitchCamera(first_non_pitch) is True
+    assert perception.nonPitchCamera(first_pitch) is False

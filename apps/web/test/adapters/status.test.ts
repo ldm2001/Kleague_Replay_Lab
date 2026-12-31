@@ -785,4 +785,70 @@ describe("StatusStore", () => {
             }
         });
     });
+
+    it("candidate query isolates latest succeeded revision and reuses CTEs", async () => {
+        // 실행된 질의 문자열 수집 목록
+        const queries: string[] = [];
+        const queue = [...rows];
+        const repository = new StatusStore({
+            db: dbRows(async (statement: SQL) => {
+                queries.push(new PgDialect().sqlToQuery(statement).sql);
+                return queue.shift() ?? [];
+            })
+        } as never);
+
+        await repository.status(statusCommand);
+
+        // 영상 상태 질의의 보강 작업 부재 시 1단계 폴백과 실패 코드 결합 확인
+        const mediaQuery = queries[0]!;
+        expect(mediaQuery).toContain("job_type in ('ENRICH_PERCEPTION', 'ANALYZE_VIDEO')");
+        expect(mediaQuery).toContain("case when job.status = 'FAILED' then job.failure_code end");
+
+        // 후보 질의의 최신 성공 작업 판본과 원본 해시 필터 및 CTE 재사용 확인
+        const candidateQuery = queries[1]!;
+        expect(candidateQuery).toContain("job.status = 'SUCCEEDED'");
+        expect(candidateQuery).toContain("source.job_revision = latest_job.job_revision");
+        expect(candidateQuery).toContain("run.source_sha256 = analysis.source_fingerprint");
+        expect(candidateQuery).toContain("run.source_sha256 = video.content_sha256");
+        // 휘슬 CTE만 읽어 analysis_perception_runs 중복 스캔 제거 확인
+        expect(candidateQuery.match(/from analysis_perception_runs/g) ?? []).toHaveLength(1);
+        // 에피소드 사유와 핵심 시각이 measured CTE를 재사용함 확인
+        expect(candidateQuery).toContain("from measured as obs");
+        expect(candidateQuery).not.toContain("from analysis_incident_observations as obs");
+    });
+
+    it("candidate query isolates pair keys hold track scopes and explicit directions", async () => {
+        // 실행된 질의 문자열 수집 목록
+        const queries: string[] = [];
+        const queue = [...rows];
+        const repository = new StatusStore({
+            db: dbRows(async (statement: SQL) => {
+                queries.push(new PgDialect().sqlToQuery(statement).sql);
+                return queue.shift() ?? [];
+            })
+        } as never);
+
+        await repository.status(statusCommand);
+
+        const candidateQuery = queries[1]!;
+        // 선수 쌍 단위 격리와 창 함수 기반 뒤따른 넘어짐 계산 확인
+        expect(candidateQuery).toContain("as pair_key");
+        expect(candidateQuery).toContain("partition by");
+        expect(candidateQuery).toContain("pair_key");
+        expect(candidateQuery).not.toContain("from measured as fall\n");
+        // 잡기 넘어짐 조인의 구간 및 연속성 및 추적 번호 3축 일치 확인
+        expect(candidateQuery).toContain("grip.segment_id = fall.segment_id");
+        expect(candidateQuery).toContain("grip.continuity_id = fall.continuity_id");
+        // 방향 미확인 값이 B_TO_A 분기로 오귀속되지 않도록 명시적 분기 확인
+        expect(candidateQuery).toContain("when obs.observation->'direction'->>'value' = 'B_TO_A'");
+        expect(candidateQuery).not.toMatch(
+            /direction'->>'value' = 'A_TO_B'[\s\S]*?else least\(/
+        );
+        expect(candidateQuery).not.toMatch(
+            /direction'->>'value' = 'A_TO_B'[\s\S]*?else coalesce\(/
+        );
+        expect(candidateQuery).not.toMatch(
+            /direction'->>'value' = 'A_TO_B'[\s\S]*?else greatest\(/
+        );
+    });
 });
