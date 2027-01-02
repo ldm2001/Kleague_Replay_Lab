@@ -2714,4 +2714,537 @@ describe("analysis result", () => {
         });
         expect(byId.get("cc-demote-soft")?.kind).toBe("MOTION_REVIEW");
     });
+
+    it("gates bare sweep candidates on second-pass AGREE and blocks celebration-only disallowed promotion", () => {
+        const base = fixture(4);
+        const template = base.candidates[0]!;
+        const sweepAgreed = {
+            ...template,
+            id: "sweep-ok",
+            index: 1,
+            startMs: 40_000,
+            endMs: 52_000,
+            anchorMs: 46_000,
+            reasons: ["SWEEP_CONTROVERSY_ORIGIN", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"],
+            observation: {
+                schemaVersion: "scene-crosscheck-v1" as const,
+                model: "gemini-3.5-flash-lite",
+                verdict: "AGREE" as const,
+                sceneType: "HANDBALL_APPEAL" as const,
+                cues: ["HANDBALL_GESTURE" as const],
+                confidence: 0.88,
+                summary: "박스 안 돌파 뒤 핸드볼 어필 제스처",
+                timestamps: [44_000, 50_000]
+            }
+        };
+        const sweepDisagreed = {
+            ...template,
+            id: "sweep-drop-disagree",
+            index: 2,
+            startMs: 80_000,
+            endMs: 92_000,
+            anchorMs: 86_000,
+            reasons: ["SWEEP_CONTROVERSY_ORIGIN", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"],
+            observation: {
+                schemaVersion: "scene-crosscheck-v1" as const,
+                model: "gemini-3.5-flash-lite",
+                verdict: "UNCERTAIN" as const,
+                sceneType: "UNCLEAR" as const,
+                cues: [],
+                confidence: 0.4,
+                summary: "판단 불가",
+                timestamps: [84_000]
+            }
+        };
+        const sweepUnchecked = {
+            ...template,
+            id: "sweep-drop-null",
+            index: 3,
+            startMs: 120_000,
+            endMs: 132_000,
+            anchorMs: 126_000,
+            reasons: ["SWEEP_CONTROVERSY_ORIGIN", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"]
+        };
+        const fakeDisallowed = {
+            ...template,
+            id: "goal-celebration-only",
+            index: 4,
+            startMs: 160_000,
+            endMs: 172_000,
+            anchorMs: 166_000,
+            reasons: [],
+            observation: {
+                schemaVersion: "scene-crosscheck-v1" as const,
+                model: "gemini-3.5-flash-lite",
+                verdict: "AGREE" as const,
+                sceneType: "GOAL_DISALLOWED_SUSPECT" as const,
+                cues: ["GOAL_CELEBRATION" as const],
+                confidence: 0.85,
+                summary: "득점 후 세리머니 장면",
+                timestamps: [164_000, 170_000]
+            }
+        };
+        const published = publicAnalysis(
+            {
+                ...base,
+                candidates: [sweepAgreed, sweepDisagreed, sweepUnchecked, fakeDisallowed],
+                diagnostics: {
+                    rawProposalCount: 4,
+                    invalidOutputCount: 0,
+                    recognizedEventCount: 0,
+                    supportedEventTypes: ["CORNER_KICK"],
+                    reasons: []
+                }
+            },
+            true
+        );
+        const byId = new Map(published.reviewAssist!.reviewScenes.map((item) => [item.id, item]));
+        expect(byId.has("sweep-ok")).toBe(true);
+        expect(byId.get("sweep-ok")?.kind).toBe("DUEL_CONTACT");
+        expect(byId.has("sweep-drop-disagree")).toBe(false);
+        expect(byId.has("sweep-drop-null")).toBe(false);
+        expect(byId.get("goal-celebration-only")?.kind).toBe("MOTION_REVIEW");
+    });
+
+    it("guards contradictory AGREE noise responses and merges bare aftermath continuations", () => {
+        const base = fixture(6);
+        const template = base.candidates[0]!;
+        const weakNoise = {
+            ...template,
+            id: "cc-agree-goal-weak",
+            index: 1,
+            startMs: 858_000,
+            endMs: 865_000,
+            anchorMs: 861_000,
+            reasons: ["PITCH_HOTSPOT", "PITCH_HOTSPOT_FALL", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"],
+            observation: {
+                schemaVersion: "scene-crosscheck-v1" as const,
+                model: "gemini-3.5-flash-lite",
+                verdict: "AGREE" as const,
+                sceneType: "GOAL_NORMAL" as const,
+                cues: ["GOAL_CELEBRATION" as const],
+                confidence: 0.95,
+                summary: "득점 후 세리머니 장면",
+                timestamps: [860_000]
+            }
+        };
+        const strongLocal = {
+            ...template,
+            id: "cc-agree-goal-strong",
+            index: 2,
+            startMs: 1_462_000,
+            endMs: 1_477_000,
+            anchorMs: 1_470_000,
+            reasons: [
+                "BROADCAST_REPLAY_ORIGIN",
+                "PITCH_HOTSPOT",
+                "PITCH_HOTSPOT_FALL",
+                "SWEEP_CONTROVERSY_ORIGIN",
+                "LOCAL_OBSERVER_EVIDENCE_REQUIRED"
+            ],
+            observation: {
+                schemaVersion: "scene-crosscheck-v1" as const,
+                model: "gemini-3.5-flash-lite",
+                verdict: "AGREE" as const,
+                sceneType: "GOAL_NORMAL" as const,
+                cues: ["GOAL_CELEBRATION" as const],
+                confidence: 0.92,
+                summary: "골 성공 이후 득점 상황과 벤치 반응",
+                timestamps: [1_465_000]
+            }
+        };
+        const leadProtest = {
+            ...template,
+            id: "aftermath-lead",
+            index: 3,
+            startMs: 337_000,
+            endMs: 349_400,
+            anchorMs: 344_000,
+            whistleMs: 345_000,
+            reasons: ["BROADCAST_REPLAY_ORIGIN", "WHISTLE_CUE", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"],
+            observation: {
+                schemaVersion: "scene-crosscheck-v1" as const,
+                model: "gemini-3.5-flash-lite",
+                verdict: "AGREE" as const,
+                sceneType: "GOAL_DISALLOWED_SUSPECT" as const,
+                cues: ["PLAYER_PROTEST" as const, "REFEREE_WHISTLE_OR_STOP" as const],
+                confidence: 0.9,
+                summary: "경합 후 선수 항의",
+                timestamps: [340_000]
+            }
+        };
+        const tailOne = {
+            ...template,
+            id: "aftermath-tail-1",
+            index: 4,
+            startMs: 348_000,
+            endMs: 363_847,
+            anchorMs: 356_000,
+            whistleMs: 362_200,
+            reasons: ["SWEEP_CONTROVERSY_ORIGIN", "LOCAL_OBSERVER_EVIDENCE_REQUIRED", "AUDIO_WHISTLE"],
+            observation: {
+                schemaVersion: "scene-crosscheck-v1" as const,
+                model: "gemini-3.5-flash-lite",
+                verdict: "AGREE" as const,
+                sceneType: "PROTEST_CONFRONTATION" as const,
+                cues: ["PLAYER_PROTEST" as const],
+                confidence: 0.92,
+                summary: "주심 주변 항의",
+                timestamps: [355_000]
+            }
+        };
+        const tailTwo = {
+            ...template,
+            id: "aftermath-tail-2",
+            index: 5,
+            startMs: 363_864,
+            endMs: 375_000,
+            anchorMs: 369_000,
+            whistleMs: 363_100,
+            reasons: ["SWEEP_CONTROVERSY_ORIGIN", "LOCAL_OBSERVER_EVIDENCE_REQUIRED", "AUDIO_WHISTLE"],
+            observation: {
+                schemaVersion: "scene-crosscheck-v1" as const,
+                model: "gemini-3.5-flash-lite",
+                verdict: "AGREE" as const,
+                sceneType: "PROTEST_CONFRONTATION" as const,
+                cues: ["PLAYER_PROTEST" as const],
+                confidence: 0.9,
+                summary: "선수 진정 및 세트피스 준비",
+                timestamps: [368_000]
+            }
+        };
+        const separateStop = {
+            ...template,
+            id: "separate-stop-incident",
+            index: 6,
+            startMs: 375_500,
+            endMs: 384_000,
+            anchorMs: 379_000,
+            reasons: ["BROADCAST_STOP_PATTERN", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"],
+            observation: {
+                schemaVersion: "scene-crosscheck-v1" as const,
+                model: "gemini-3.5-flash-lite",
+                verdict: "AGREE" as const,
+                sceneType: "PROTEST_CONFRONTATION" as const,
+                cues: ["PLAYER_PROTEST" as const],
+                confidence: 0.9,
+                summary: "별도 중단 장면",
+                timestamps: [378_000]
+            }
+        };
+        const published = publicAnalysis(
+            {
+                ...base,
+                candidates: [weakNoise, strongLocal, leadProtest, tailOne, tailTwo, separateStop],
+                diagnostics: {
+                    rawProposalCount: 6,
+                    invalidOutputCount: 0,
+                    recognizedEventCount: 0,
+                    supportedEventTypes: ["CORNER_KICK"],
+                    reasons: []
+                }
+            },
+            true
+        );
+        const byId = new Map(published.reviewAssist!.reviewScenes.map((item) => [item.id, item]));
+        expect(byId.has("cc-agree-goal-weak")).toBe(false);
+        expect(byId.has("cc-agree-goal-strong")).toBe(true);
+        expect(byId.get("cc-agree-goal-strong")?.cues?.crossCheck).toBeUndefined();
+        expect(byId.has("aftermath-lead")).toBe(true);
+        expect(byId.has("aftermath-tail-1")).toBe(false);
+        expect(byId.has("aftermath-tail-2")).toBe(false);
+        expect(byId.has("separate-stop-incident")).toBe(true);
+    });
+
+    it("keeps corroborated editorial replay-origin with unobserved fall ahead of plain whistle stop", () => {
+        const base = fixture(13);
+        const template = base.candidates[0]!;
+        const editorialFall = {
+            ...template,
+            id: "editorial-fall-keep",
+            index: 1,
+            startMs: 1_462_000,
+            endMs: 1_477_000,
+            anchorMs: 1_470_000,
+            whistleMs: 1_476_800,
+            reasons: [
+                "BROADCAST_REPLAY_ORIGIN",
+                "PITCH_HOTSPOT",
+                "PITCH_HOTSPOT_FALL",
+                "PITCH_HOTSPOT_CLASH",
+                "LOCAL_OBSERVER_EVIDENCE_REQUIRED",
+                "AUDIO_WHISTLE"
+            ]
+        };
+        const plainWhistles = Array.from({ length: 12 }, (_, idx) => ({
+            ...template,
+            id: `plain-whistle-${idx}`,
+            index: idx + 2,
+            startMs: (idx + 1) * 50_000,
+            endMs: (idx + 1) * 50_000 + 8_000,
+            anchorMs: (idx + 1) * 50_000 + 4_000,
+            whistleMs: (idx + 1) * 50_000 + 5_000,
+            reasons: ["WHISTLE_CUE", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"]
+        }));
+        const published = publicAnalysis(
+            {
+                ...base,
+                candidates: [editorialFall, ...plainWhistles],
+                diagnostics: {
+                    rawProposalCount: 13,
+                    invalidOutputCount: 0,
+                    recognizedEventCount: 0,
+                    supportedEventTypes: ["CORNER_KICK"],
+                    reasons: []
+                }
+            },
+            true
+        );
+        const ids = published.reviewAssist!.reviewScenes.map((item) => item.id);
+        expect(ids).toHaveLength(12);
+        expect(ids).toContain("editorial-fall-keep");
+    });
+
+    it("inherits valid agreed crossCheck from absorbed card when lead has contradictory noise", () => {
+        const base = fixture(2);
+        const template = base.candidates[0]!;
+        const leadContradictory = {
+            ...template,
+            id: "lead-43",
+            index: 1,
+            startMs: 1_462_000,
+            endMs: 1_486_468,
+            anchorMs: 1_474_000,
+            reasons: [
+                "BROADCAST_REPLAY_ORIGIN",
+                "PITCH_HOTSPOT",
+                "PITCH_HOTSPOT_FALL",
+                "SWEEP_CONTROVERSY_ORIGIN",
+                "LOCAL_OBSERVER_EVIDENCE_REQUIRED"
+            ],
+            observation: {
+                schemaVersion: "scene-crosscheck-v1" as const,
+                model: "gemini-3.5-flash-lite",
+                verdict: "AGREE" as const,
+                sceneType: "GOAL_NORMAL" as const,
+                cues: ["GOAL_CELEBRATION" as const],
+                confidence: 0.95,
+                summary: "골 이후 선수들이 세리머니를 펼침",
+                timestamps: [1_465_000]
+            }
+        };
+        const absorbedCard = {
+            ...template,
+            id: "absorbed-50",
+            index: 2,
+            startMs: 1_477_976,
+            endMs: 1_486_468,
+            anchorMs: 1_482_000,
+            reasons: ["BROADCAST_STOP_PATTERN", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"],
+            observation: {
+                schemaVersion: "scene-crosscheck-v1" as const,
+                model: "gemini-3.5-flash-lite",
+                verdict: "AGREE" as const,
+                sceneType: "CARD_SEVERITY_REVIEW" as const,
+                cues: ["REFEREE_WHISTLE_OR_STOP" as const, "CARD_SHOWN" as const],
+                confidence: 0.95,
+                summary: "주심이 휘슬을 불고 카드를 꺼내며 판정을 내리는 모습",
+                timestamps: [1_480_000]
+            }
+        };
+        const published = publicAnalysis(
+            {
+                ...base,
+                candidates: [leadContradictory, absorbedCard],
+                diagnostics: {
+                    rawProposalCount: 2,
+                    invalidOutputCount: 0,
+                    recognizedEventCount: 0,
+                    supportedEventTypes: ["CORNER_KICK"],
+                    reasons: []
+                }
+            },
+            true
+        );
+        const scenes = published.reviewAssist!.reviewScenes;
+        expect(scenes).toHaveLength(1);
+        expect(scenes[0]?.id).toBe("lead-43");
+        expect(scenes[0]?.cues?.crossCheck?.sceneType).toBe("CARD_SEVERITY_REVIEW");
+        expect(scenes[0]?.cues?.crossCheck?.summary).toContain("카드를 꺼내며");
+    });
+
+    it("demotes DISAGREE with issue sceneType and empty cues", () => {
+        const base = fixture(1);
+        const template = base.candidates[0]!;
+        const candidate = {
+            ...template,
+            id: "disagree-empty",
+            index: 1,
+            startMs: 100_000,
+            endMs: 112_000,
+            anchorMs: 105_000,
+            reasons: ["BROADCAST_REPLAY_ORIGIN", "PITCH_HOTSPOT_BALL_DUEL"],
+            observation: {
+                schemaVersion: "scene-crosscheck-v1" as const,
+                model: "gemini-3.5-flash-lite",
+                verdict: "DISAGREE" as const,
+                sceneType: "PENALTY_NON_CALL" as const,
+                cues: [] as const,
+                confidence: 0.8,
+                summary: "평이하게 진행되는 장면",
+                timestamps: [104_000]
+            }
+        };
+        const published = publicAnalysis(
+            {
+                ...base,
+                candidates: [candidate],
+                diagnostics: {
+                    rawProposalCount: 1,
+                    invalidOutputCount: 0,
+                    recognizedEventCount: 0,
+                    supportedEventTypes: ["CORNER_KICK"],
+                    reasons: []
+                }
+            },
+            true
+        );
+        expect(published.reviewAssist!.reviewScenes[0]?.kind).toBe("MOTION_REVIEW");
+    });
+
+    it("promotes 0.65 agreed sweep and routes contact controversies to DUEL_CONTACT", () => {
+        const base = fixture(1);
+        const template = base.candidates[0]!;
+        const handballSweep = {
+            ...template,
+            id: "sweep-handball",
+            index: 1,
+            startMs: 200_000,
+            endMs: 212_000,
+            anchorMs: 205_000,
+            reasons: ["SWEEP_CONTROVERSY_ORIGIN", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"],
+            observation: {
+                schemaVersion: "scene-crosscheck-v1" as const,
+                model: "gemini-3.5-flash-lite",
+                verdict: "AGREE" as const,
+                sceneType: "HANDBALL_APPEAL" as const,
+                cues: ["HANDBALL_GESTURE" as const],
+                confidence: 0.65,
+                summary: "선수가 핸드볼을 어필함",
+                timestamps: [204_000]
+            }
+        };
+        const published = publicAnalysis(
+            {
+                ...base,
+                candidates: [handballSweep],
+                diagnostics: {
+                    rawProposalCount: 1,
+                    invalidOutputCount: 0,
+                    recognizedEventCount: 0,
+                    supportedEventTypes: ["CORNER_KICK"],
+                    reasons: []
+                }
+            },
+            true
+        );
+        expect(published.reviewAssist!.reviewScenes).toHaveLength(1);
+        expect(published.reviewAssist!.reviewScenes[0]?.kind).toBe("DUEL_CONTACT");
+    });
+
+    it("surfaces BROADCAST_SCORE_REVERT as GOAL_REVIEW without GOAL_GRAPHIC", () => {
+        const base = fixture(1);
+        const template = base.candidates[0]!;
+        const revertCand = {
+            ...template,
+            id: "revert-cand",
+            index: 1,
+            startMs: 1_315_000,
+            endMs: 1_334_000,
+            anchorMs: 1_325_000,
+            reasons: ["BROADCAST_SCORE_REVERT", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"]
+        };
+        const published = publicAnalysis(
+            {
+                ...base,
+                candidates: [revertCand],
+                scoreSource: {
+                    board: {
+                        method: "broadcast-scoreboard-v1",
+                        status: "OBSERVED",
+                        spans: [{ startMs: 1_250_000, endMs: 1_380_000 }],
+                        changes: [
+                            { atMs: 1_330_663, cell: "LEFT", restores: false },
+                            { atMs: 1_371_704, cell: "LEFT", restores: true }
+                        ],
+                        result: null
+                    },
+                    goals: []
+                },
+                diagnostics: {
+                    rawProposalCount: 1,
+                    invalidOutputCount: 0,
+                    recognizedEventCount: 0,
+                    supportedEventTypes: ["CORNER_KICK"],
+                    reasons: []
+                }
+            },
+            true
+        );
+        const scene = published.reviewAssist!.reviewScenes[0];
+        expect(scene?.kind).toBe("GOAL_REVIEW");
+        expect(scene?.scoreCue).toEqual({
+            state: "REVERTED",
+            basis: "SCORE_BUG",
+            atMs: 1_371_704
+        });
+    });
+
+    it("uses isolated holding whistleMs for focusMs", () => {
+        const base = fixture(1);
+        const template = base.candidates[0]!;
+        const holdingCand = {
+            ...template,
+            id: "holding-whistle",
+            index: 1,
+            startMs: 10_000,
+            endMs: 25_000,
+            anchorMs: 18_000,
+            whistleMs: 11_000,
+            reasons: ["HOLDING_EPISODE_DETECTED", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"],
+            sceneMetric: {
+                obsCount: 5,
+                hypCount: 3,
+                minMs: 14_000,
+                maxMs: 16_000,
+                minGap: null,
+                minWrist: null,
+                minElbow: null,
+                maxTilt: null,
+                maxSpeed: null,
+                minBallDist: null,
+                maxBallDeflect: null,
+                hypMinMs: 14_000,
+                hypMaxMs: 16_000,
+                holdWhistleMs: 19_000
+            }
+        };
+        const published = publicAnalysis(
+            {
+                ...base,
+                candidates: [holdingCand],
+                diagnostics: {
+                    rawProposalCount: 1,
+                    invalidOutputCount: 0,
+                    recognizedEventCount: 0,
+                    supportedEventTypes: ["CORNER_KICK"],
+                    reasons: []
+                }
+            },
+            true
+        );
+        const scene = published.reviewAssist!.reviewScenes[0];
+        expect(scene?.kind).toBe("HOLDING_REVIEW");
+        expect(scene?.focusMs).toBe(17_500);
+    });
 });

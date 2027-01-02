@@ -55,5 +55,16 @@ describe("영상 관찰 계약", () => {
         expect(crossCheckData({ ...value, confidence: 1.5 })).toBe(false);
         expect(crossCheckData({ ...value, summary: "   " })).toBe(false);
         expect(crossCheckData({ ...value, timestamps: [] })).toBe(false);
+        expect(
+            crossCheckData({
+                ...value,
+                sceneType: "FACE_STRIKE_OR_INJURY",
+                cues: ["FACE_OR_HEAD_HIT", "HANDBALL_GESTURE", "YELLOW_CARD_ONLY"]
+            })
+        ).toBe(true);
+        expect(crossCheckData({ ...value, sceneType: "HANDBALL_APPEAL" })).toBe(true);
+        expect(crossCheckData({ ...value, sceneType: "PENALTY_NON_CALL" })).toBe(true);
+        expect(crossCheckData({ ...value, sceneType: "CARD_SEVERITY_REVIEW" })).toBe(true);
+        expect(crossCheckData({ ...value, sceneType: "DELAY_OR_DISSENT_CARD" })).toBe(true);
     });
 });

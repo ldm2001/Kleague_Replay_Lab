@@ -2,414 +2,32 @@
 
 // 화면 구성에 필요한 기능과 공유 자료 형식 읽음
 import * as React from "react";
-import type { AnalysisView, CandidateView } from "@replay/application";
-import type {
-    ReviewAssistView,
-    ReviewSceneKind,
-    ReviewSceneView
-} from "@replay/shared-types";
+import type { AnalysisView } from "@replay/application";
+import type { ReviewAssistView, ReviewSceneView } from "@replay/shared-types";
 import { AssistPanel } from "../AssistPanel";
 import { RulePanel } from "../RulePanel";
 import { clause } from "../RulePanel/model";
 import { range, time } from "../SceneList/model";
+import { audioAvailable, reviewStory, type SceneStory } from "./guide";
 import {
-    audioAvailable,
-    goalState,
-    reviewStory,
-    sceneShortLabel,
-    SCORE_NAMES,
-    type SceneStory
-} from "./guide";
-
-// 통합 타임라인 상단 분류 필터 구분 정의
-type TimelineCategory = "PROBLEM" | "INCIDENT" | "STOP" | "GOAL";
-
-// 장면별 타임라인 분류 버킷 구분 정의
-type SceneBucket = Exclude<TimelineCategory, "PROBLEM">;
-
-// 상단 분류 필터 칩 한 건의 자료 구조 정의
-type CategoryPill = Readonly<{
-    // 필터 식별자
-    id: TimelineCategory;
-    // 화면에 표시할 짧은 분류 이름
-    label: string;
-    // 해당 분류에 속한 장면 수
-    count: number;
-    // 기본 문제 장면과 구분되는 참고용 보조 필터 여부
-    secondary?: boolean;
-}>;
-
-// 완료 후보와 미확정 검토 후보를 함께 담는 통합 타임라인 항목 정의
-type TimelineEntry =
-    | Readonly<{
-          // 항목 고유 키
-          key: string;
-          // 출처 구분
-          source: "candidate";
-          // 완료 또는 공개 후보 원자료
-          candidate: CandidateView;
-          // 원본 기준 시작 시각
-          startMs: number;
-          // 원본 기준 종료 시각
-          endMs: number;
-          // 동일 시각 보조 정렬 순번
-          order: number;
-          // 상단 필터 분류 버킷
-          bucket: SceneBucket;
-          // 사건 우선 초기 선택 대상 여부
-          incident: boolean;
-          // 반칙·휘슬 단서가 없는 단순 득점 VAR 참고 장면 여부
-          cleanGoal: boolean;
-          // 좌측 행에 표시할 짧은 유형 이름
-          shortKind: string;
-          // 캡션과 접근성 표기에 사용할 전체 이름
-          fullLabel: string;
-          // 완료 분석과 검토 후보를 구분하는 짧은 상태 표기
-          statusTag: string;
-          // 상태 표기의 강조 구분
-          statusTone: "completed" | "review";
-      }>
-    | Readonly<{
-          // 항목 고유 키
-          key: string;
-          // 출처 구분
-          source: "review";
-          // 미확정 검토 후보 원자료
-          scene: ReviewSceneView;
-          // 원본 기준 시작 시각
-          startMs: number;
-          // 원본 기준 종료 시각
-          endMs: number;
-          // 동일 시각 보조 정렬 순번
-          order: number;
-          // 상단 필터 분류 버킷
-          bucket: SceneBucket;
-          // 사건 우선 초기 선택 대상 여부
-          incident: boolean;
-          // 반칙·휘슬 단서가 없는 단순 득점 VAR 참고 장면 여부
-          cleanGoal: false;
-          // 좌측 행에 표시할 짧은 유형 이름
-          shortKind: string;
-          // 캡션과 접근성 표기에 사용할 전체 이름
-          fullLabel: string;
-          // 완료 분석과 검토 후보를 구분하는 짧은 상태 표기
-          statusTag: string;
-          // 상태 표기의 강조 구분
-          statusTone: "review";
-      }>;
-
-// IFAB 재생 속도 확인 선택지 목록 정의
-const SPEED_OPTIONS = [
-    { rate: 1, label: "1x" },
-    { rate: 0.5, label: "0.5x" },
-    { rate: 0.25, label: "0.25x" }
-] as const;
-
-// 사건 우선 초기 선택에 포함하는 반칙·경합·휘슬 검토 후보 구분 집합 정의
-const INCIDENT_REVIEW_KINDS: ReadonlySet<ReviewSceneKind> = new Set([
-    "HOLDING_REVIEW",
-    "PUSHING_REVIEW",
-    "TACKLE_REVIEW",
-    "HANDBALL_REVIEW",
-    "GOAL_REVIEW",
-    "DUEL_CONTACT",
-    "WHISTLE_STOP"
-]);
-
-// 휘슬·중단 분류 필터에 속하는 검토 후보 구분 집합 정의
-const STOP_REVIEW_KINDS: ReadonlySet<ReviewSceneKind> = new Set([
-    "WHISTLE_STOP",
-    "CORNER_PATTERN"
-]);
-
-// 장면 증거 선택
-const media = (candidate: CandidateView, kind: "FRAME" | "CLIP") =>
-    candidate.evidence?.find(
-        (item) =>
-            item.kind === kind &&
-            (kind !== "CLIP" ||
-                !candidate.automaticJudgment ||
-                candidate.automaticJudgment.evidenceIds.includes(item.evidenceId))
-    ) ?? null;
-
-// 검토 후보 증거 선택
-const reviewMedia = (scene: ReviewSceneView, kind: "FRAME" | "CLIP") =>
-    scene.evidence.find((item) => item.kind === kind) ?? null;
-
-// 증거 주소 생성
-const source = (analysisId: string, evidenceId: string) =>
-    `/api/analyses/${analysisId}/evidence/${evidenceId}`;
-
-// 단순 화면 변화를 제외하고 실제 반칙·경합·휘슬·코너 후보만 선별
-const focusedScenes = (scenes: readonly ReviewSceneView[]): readonly ReviewSceneView[] =>
-    scenes.filter((item) => item.kind !== "MOTION_REVIEW");
-
-// 공개 후보 한 건을 통합 타임라인 항목으로 변환
-const candidateEntry = (
-    candidate: CandidateView,
-    order: number,
-    goalCues: ReviewAssistView["goalCues"]
-): TimelineEntry => {
-    const scope = candidate.varScopeEvaluation;
-    const automaticCompleted = candidate.automaticJudgment?.status === "COMPLETED";
-    const incidentCompleted =
-        candidate.incidentEvaluations?.some((item) => item.conclusions.length > 0) ?? false;
-    const scopeCompleted =
-        scope?.kind === "COMPETITION_VAR_SCOPE" && scope.status === "COMPLETED";
-    const goalScopeCompleted = scopeCompleted && scope.topic === "GOAL_RELATED";
-    const goal = goalState(candidate, goalCues?.[candidate.id]);
-    const cleanGoal = goal === "PLAIN";
-    const issueGoal = goal === "ISSUE";
-    // 점수 관찰이 있는 득점은 관찰 상태를 짧은 이름으로 사용
-    const goalLabel = candidate.scoreCue
-        ? SCORE_NAMES[candidate.scoreCue.state]
-        : issueGoal
-          ? "득점 직전 이슈"
-          : "득점 VAR";
-    const cornerObserved =
-        candidate.sceneEvent?.kind === "CORNER_KICK" && candidate.sceneEvent.status === "OBSERVED";
-    const fullLabel = automaticCompleted
-        ? "밀기 평가 장면"
-        : incidentCompleted
-          ? "반칙 평가 장면"
-          : goalScopeCompleted
-            ? "득점 관련 장면"
-            : cornerObserved
-              ? "코너킥 장면"
-              : "후보 장면";
-    const shortKind = automaticCompleted
-        ? "밀기 평가"
-        : incidentCompleted
-          ? "반칙 평가"
-          : goalScopeCompleted
-            ? goalLabel
-            : cornerObserved
-              ? "코너킥"
-              : "후보 장면";
-    const statusTag =
-        automaticCompleted || incidentCompleted
-            ? "규정 평가 완료"
-            : scopeCompleted
-              ? "VAR 범위 완료"
-              : cornerObserved
-                ? "관찰 장면"
-                : "분석 후보";
-    const statusTone =
-        automaticCompleted || incidentCompleted || scopeCompleted ? "completed" : "review";
-    const bucket: SceneBucket =
-        automaticCompleted || incidentCompleted || issueGoal
-            ? "INCIDENT"
-            : cleanGoal
-              ? "GOAL"
-              : cornerObserved
-                ? "STOP"
-                : "INCIDENT";
-    return {
-        key: `candidate:${candidate.id}`,
-        source: "candidate",
-        candidate,
-        startMs: candidate.startMs,
-        endMs: candidate.endMs,
-        order,
-        bucket,
-        incident: automaticCompleted || incidentCompleted || issueGoal,
-        cleanGoal,
-        shortKind,
-        fullLabel,
-        statusTag,
-        statusTone
-    };
-};
-
-// 미확정 검토 후보 한 건을 통합 타임라인 항목으로 변환
-const reviewEntry = (scene: ReviewSceneView, order: number): TimelineEntry => ({
-    key: `review:${scene.id}`,
-    source: "review",
-    scene,
-    startMs: scene.startMs,
-    endMs: scene.endMs,
-    order,
-    bucket: STOP_REVIEW_KINDS.has(scene.kind) ? "STOP" : "INCIDENT",
-    incident: INCIDENT_REVIEW_KINDS.has(scene.kind),
-    cleanGoal: false,
-    shortKind: sceneShortLabel(scene),
-    fullLabel: scene.title,
-    statusTag: "검토 후보",
-    statusTone: "review"
-});
-
-// 통합 타임라인의 시작 시각 오름차순과 사건 우선 정렬 비교
-const timelineOrder = (first: TimelineEntry, second: TimelineEntry): number => {
-    if (first.startMs !== second.startMs) {
-        return first.startMs - second.startMs;
-    }
-    if (first.incident !== second.incident) {
-        return first.incident ? -1 : 1;
-    }
-    if (first.source !== second.source) {
-        return first.source === "review" ? -1 : 1;
-    }
-    return first.endMs - second.endMs || first.order - second.order;
-};
-
-// 완료 후보와 미확정 검토 후보를 시간순 단일 타임라인으로 구성
-const timelineList = (
-    candidates: readonly CandidateView[],
-    scenes: readonly ReviewSceneView[],
-    goalCues: ReviewAssistView["goalCues"],
-    hideCleanGoals: boolean
-): readonly TimelineEntry[] => {
-    const candidateEntries = candidates
-        .map((item, idx) => candidateEntry(item, idx, goalCues))
-        .filter((item) => !(hideCleanGoals && item.cleanGoal));
-    const entries: TimelineEntry[] = [
-        ...candidateEntries,
-        ...scenes.map((item, idx) => reviewEntry(item, candidates.length + idx))
-    ];
-    return entries.sort(timelineOrder);
-};
-
-// 반칙·경합·휘슬 등 실제 문제 사건 존재 여부 확인
-const hasProblemIncidents = (entries: readonly TimelineEntry[]): boolean =>
-    entries.some((item) => item.incident);
-
-// 문제 장면 존재 여부에 따라 기본 활성 분류 결정
-const defaultCategory = (entries: readonly TimelineEntry[]): TimelineCategory =>
-    entries.some((item) => !item.cleanGoal) ? "PROBLEM" : "GOAL";
-
-// 활성 분류에 해당하는 타임라인 항목 목록 필터링
-const categoryEntries = (
-    entries: readonly TimelineEntry[],
-    category: TimelineCategory
-): readonly TimelineEntry[] => {
-    if (category === "PROBLEM") {
-        // 반칙·충돌·휘슬 사건이 존재할 때만 단순 정상 득점을 기본 목록에서 분리
-        if (!hasProblemIncidents(entries)) {
-            return entries;
-        }
-        const problems = entries.filter((item) => !item.cleanGoal);
-        return problems.length > 0 ? problems : entries;
-    }
-    return entries.filter((item) => item.bucket === category);
-};
-
-// 문제 장면과 참고용 득점 범위를 구분하는 상단 분류 필터 칩 목록 생성
-const categoryPills = (entries: readonly TimelineEntry[]): readonly CategoryPill[] => {
-    const separateGoals = hasProblemIncidents(entries);
-    const problemCount = separateGoals
-        ? entries.filter((item) => !item.cleanGoal).length
-        : entries.length;
-    const incidentCount = entries.filter(
-        (item) => (!separateGoals || !item.cleanGoal) && item.bucket === "INCIDENT"
-    ).length;
-    const stopCount = entries.filter(
-        (item) => (!separateGoals || !item.cleanGoal) && item.bucket === "STOP"
-    ).length;
-    const goalCount = entries.filter((item) => item.cleanGoal).length;
-    if (problemCount === 0) {
-        return [];
-    }
-    const splitProblems = incidentCount > 0 && stopCount > 0;
-    if (!splitProblems && (!separateGoals || goalCount === 0)) {
-        return [];
-    }
-    const pills: CategoryPill[] = [{ id: "PROBLEM", label: "문제 장면", count: problemCount }];
-    if (splitProblems) {
-        pills.push({ id: "INCIDENT", label: "반칙·경합", count: incidentCount });
-        pills.push({ id: "STOP", label: "휘슬·중단", count: stopCount });
-    }
-    if (goalCount > 0) {
-        pills.push({
-            id: "GOAL",
-            label: separateGoals ? "득점 참고" : "득점·VAR",
-            count: goalCount,
-            secondary: separateGoals
-        });
-    }
-    return pills;
-};
-
-// 사건 우선 규칙으로 최초 선택할 타임라인 항목 키 계산
-const initialKey = (entries: readonly TimelineEntry[], analysis: AnalysisView): string | null => {
-    if (entries.length === 0) {
-        return null;
-    }
-    // 반칙·충돌·휘슬 검토 후보 또는 완료 반칙 평가가 있으면 시간순 첫 사건 선택
-    const firstIncident = entries.find((entry) => entry.incident);
-    if (firstIncident) {
-        return firstIncident.key;
-    }
-    // 완료된 득점 관련 VAR 범위 평가 우선 선택
-    const firstScope = entries.find(
-        (entry) =>
-            entry.source === "candidate" &&
-            entry.candidate.varScopeEvaluation?.kind === "COMPETITION_VAR_SCOPE" &&
-            entry.candidate.varScopeEvaluation.status === "COMPLETED"
-    );
-    if (firstScope) {
-        return firstScope.key;
-    }
-    // 인식된 코너킥 장면 우선 선택
-    const firstCorner = entries.find((entry) =>
-        entry.source === "candidate"
-            ? analysis.diagnostics
-                ? entry.candidate.sceneEvent?.kind === "CORNER_KICK" &&
-                  entry.candidate.sceneEvent.status === "OBSERVED"
-                : entry.candidate.filter?.situation === "CORNER_KICK" &&
-                  (entry.candidate.filter.status === "OBSERVED" ||
-                      entry.candidate.filter.status === "APPLICABLE")
-            : entry.scene.kind === "CORNER_PATTERN"
-    );
-    if (firstCorner) {
-        return firstCorner.key;
-    }
-    // 기본 첫 장면 반환
-    return entries[0]!.key;
-};
-
-// 좌측 타임라인 한 행의 시각 범위와 장면별 실측 차이 표기 생성
-const rowNote = (entry: TimelineEntry): string => {
-    const span = `${time(entry.startMs)}~${time(entry.endMs)}`;
-    // 점수 관찰이 있는 장면은 점수를 확인한 화면 시각을 우선 표기
-    const score = entry.source === "review" ? entry.scene.scoreCue : entry.candidate.scoreCue;
-    if (score) {
-        return `${span} · 점수 확인 ${time(score.atMs)}`;
-    }
-    if (entry.source === "review") {
-        const cues = entry.scene.cues;
-        const area =
-            cues?.penaltyArea === "INSIDE_BOX"
-                ? "박스 안(PK)"
-                : cues?.penaltyArea === "BOX_LINE"
-                  ? "박스 경계"
-                  : cues?.penaltyArea === "OUTSIDE_BOX"
-                    ? "박스 밖"
-                    : null;
-        const wMs = typeof cues?.whistleMs === "number" ? cues.whistleMs : entry.scene.whistleMs;
-        if (typeof wMs === "number") {
-            return area ? `${span} · ${area} · 휘슬` : `${span} · 휘슬 ${time(wMs)}`;
-        }
-        if (area) {
-            return `${span} · ${area}`;
-        }
-        if (cues?.actions && cues.actions.length > 0 && typeof cues.actionFrames === "number") {
-            return `${span} · ${cues.actionFrames}프레임`;
-        }
-        if (cues?.nearGoal) {
-            return `${span} · 득점 직전`;
-        }
-        if (cues?.ballNearby && typeof cues.ballDeflectDeg === "number" && cues.ballDeflectDeg >= 25) {
-            return `${span} · 공 ${cues.ballDeflectDeg}°`;
-        }
-        if (typeof cues?.torsoTiltDeg === "number" && cues.torsoTiltDeg >= 30) {
-            return `${span} · 기울임 ${cues.torsoTiltDeg}°`;
-        }
-        if (typeof cues?.frameCount === "number" && cues.frameCount > 0) {
-            return `${span} · ${cues.frameCount}프레임`;
-        }
-    }
-    return span;
-};
+    categoryEntries,
+    categoryHeading,
+    categoryPills,
+    clipClock,
+    defaultCategory,
+    focusedScenes,
+    initialKey,
+    media,
+    reviewMedia,
+    rowNote,
+    source,
+    SPEED_OPTIONS,
+    timelineList,
+    type CategoryPill,
+    type TimelineCategory,
+    type TimelineEntry
+} from "./timeline";
+import "./style.css";
 
 // 통합 타임라인 한 행 표시
 const TimelineRow = React.memo(function TimelineRow({
@@ -461,7 +79,6 @@ function TimelineRail({
     pills,
     category,
     activeKey,
-    enrichingNote,
     onCategory,
     onSelect
 }: Readonly<{
@@ -469,11 +86,10 @@ function TimelineRail({
     pills: readonly CategoryPill[];
     category: TimelineCategory;
     activeKey: string | null;
-    enrichingNote: boolean;
     onCategory: (next: TimelineCategory) => void;
     onSelect: (entryKey: string) => void;
 }>) {
-    const heading = category === "GOAL" ? "득점 참고 (VAR)" : "문제·경합 장면";
+    const heading = categoryHeading(category);
     // 통합 타임라인 세로 목록 화면 반환
     return (
         <aside className="rail-panel timeline-rail-panel" aria-label="경기 장면 타임라인">
@@ -482,11 +98,6 @@ function TimelineRail({
                 <strong>{heading}</strong>
                 <span>{entries.length}건 · 시간순</span>
             </header>
-            {enrichingNote ? (
-                <p className="timeline-enrich-note">
-                    그라운드 충돌·반칙 분석이 끝나면 문제 장면으로 자동 전환됩니다
-                </p>
-            ) : null}
             {pills.length > 0 ? (
                 // 문제 장면 필터와 참고용 득점 필터 칩 표시
                 <div className="timeline-filters" role="group" aria-label="장면 분류 필터">
@@ -557,22 +168,11 @@ function IfabCitations({
                         {topic.editions.flatMap((edition) =>
                             edition.citations.slice(0, 3).map((item) => (
                                 <li key={`${edition.versionId}:${item.ruleId}`}>
-                                    {item.sourceUrl ? (
-                                        <a
-                                            href={item.sourceUrl}
-                                            target="_blank"
-                                            rel="noreferrer"
-                                        >
-                                            IFAB {edition.edition} ·{" "}
-                                            {clause(item).replace(/^IFAB /, "")}
-                                            {item.sourcePage ? ` (p.${item.sourcePage})` : ""} ↗
-                                        </a>
-                                    ) : (
-                                        <span>
-                                            IFAB {edition.edition} ·{" "}
-                                            {clause(item).replace(/^IFAB /, "")}
-                                        </span>
-                                    )}
+                                    <span>
+                                        IFAB {edition.edition} ·{" "}
+                                        {clause(item).replace(/^IFAB /, "")}
+                                        {item.sourcePage ? ` (p.${item.sourcePage})` : ""}
+                                    </span>
                                 </li>
                             ))
                         )}
@@ -654,6 +254,9 @@ function ReviewCard({
             {/* 공식 IFAB 2025-26 · 2026-27 근거 조항 접이식 표시 */}
             <details className="review-raw-details">
                 <summary>근거 IFAB 규정 조항 보기 (2025-26 · 2026-27)</summary>
+                {story.techDetail ? (
+                    <p className="review-tech-detail">{story.techDetail}</p>
+                ) : null}
                 <IfabCitations
                     assist={assist}
                     story={story}
@@ -667,12 +270,10 @@ function ReviewCard({
 // 화면 요소 구성
 export function SceneView({
     analysis,
-    assist,
-    enriching = false
+    assist
 }: Readonly<{
     analysis: AnalysisView;
     assist?: ReviewAssistView | undefined;
-    enriching?: boolean;
 }>) {
     // 단순 화면 변화 잡음을 제외한 검토 후보 목록 준비
     const reviewScenes = React.useMemo(
@@ -703,6 +304,11 @@ export function SceneView({
     const [speed, setSpeed] = React.useState<number>(1);
     // 재생기 직접 탐색과 속도 제어용 요소 참조
     const videoRef = React.useRef<HTMLVideoElement | null>(null);
+    // 수동 점프 직후 자동 메타데이터 시크가 덮어쓰지 않도록 보호
+    const manualSeekRef = React.useRef(false);
+    // 증거 미디어별 로딩 실패 상태와 재시도 버전 관리
+    const [mediaFailed, setMediaFailed] = React.useState<Readonly<Record<string, boolean>>>({});
+    const [mediaRetry, setMediaRetry] = React.useState<Readonly<Record<string, number>>>({});
 
     // 배경 정밀 분석 완료로 사건 후보가 새로 도착하면 미조작 시 문제 장면으로 자동 전환
     React.useEffect(() => {
@@ -735,13 +341,15 @@ export function SceneView({
     const stageTotal = visible.length;
     const stageLast = Math.max(0, stageTotal - 1);
 
-    // 타임라인 항목 키 기준 장면 선택
+    // 타임라인 항목 키 기준 장면 선택과 기본 속도 복원
     const entryPick = React.useCallback((entryKey: string) => {
         manualPick.current = true;
+        manualSeekRef.current = false;
+        setSpeed(1);
         setSelectedKey(entryKey);
     }, []);
 
-    // 활성 필터 목록 순번 기준 이전·다음 장면 이동
+    // 활성 필터 목록 순번 기준 이전·다음 장면 이동과 기본 속도 복원
     const stepMove = React.useCallback(
         (targetIndex: number) => {
             if (visible.length === 0) return;
@@ -749,6 +357,8 @@ export function SceneView({
             const next = visible[bounded];
             if (next) {
                 manualPick.current = true;
+                manualSeekRef.current = false;
+                setSpeed(1);
                 setSelectedKey(next.key);
             }
         },
@@ -776,7 +386,7 @@ export function SceneView({
         }
     }, []);
 
-    // 키보드 장면 이동
+    // 키보드 장면 이동과 재생 단축키
     const key = React.useCallback(
         (event: React.KeyboardEvent<HTMLElement>) => {
             if (
@@ -790,13 +400,38 @@ export function SceneView({
             ) {
                 return;
             }
-            if (event.key === "ArrowLeft") {
+            if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
                 event.preventDefault();
                 stepMove(stageIndex - 1);
+                return;
             }
-            if (event.key === "ArrowRight") {
+            if (event.key === "ArrowRight" || event.key === "ArrowDown") {
                 event.preventDefault();
                 stepMove(stageIndex + 1);
+                return;
+            }
+            const video = videoRef.current;
+            if (!video) return;
+            if (event.key === " ") {
+                event.preventDefault();
+                if (video.paused) {
+                    const playback = typeof video.play === "function" ? video.play() : undefined;
+                    if (playback && typeof playback.catch === "function") void playback.catch(() => {});
+                } else if (typeof video.pause === "function") {
+                    video.pause();
+                }
+                return;
+            }
+            if (event.key === "j" || event.key === "J") {
+                event.preventDefault();
+                const limit = Number.isFinite(video.duration) ? video.duration : Number.POSITIVE_INFINITY;
+                video.currentTime = Math.max(0, Math.min(limit, video.currentTime - 2));
+                return;
+            }
+            if (event.key === "l" || event.key === "L") {
+                event.preventDefault();
+                const limit = Number.isFinite(video.duration) ? video.duration : Number.POSITIVE_INFINITY;
+                video.currentTime = Math.max(0, Math.min(limit, video.currentTime + 2));
             }
         },
         [stageIndex, stepMove]
@@ -827,42 +462,6 @@ export function SceneView({
                         ? "득점 장면을 제외하면 검증을 마쳐 표시할 수 있는 반칙·충돌·휘슬 장면이 없습니다. 파울이 없다는 판정은 아닙니다"
                         : "이번 영상에서 규정 평가를 완료한 장면이 없습니다. 파울이 없다는 판정은 아닙니다"}
                 </p>
-            </section>
-        );
-    }
-
-    // 2단계 그라운드 충돌·반칙 분석이 끝나기 전에는 미완성 후보 대신 단일 진행 대기 화면 표시
-    const waitingForIncidents = enriching && analysis.status === "CANDIDATES_READY";
-    if (waitingForIncidents) {
-        const pct = Math.max(0, Math.min(100, Math.round(analysis.progressPercent || 0)));
-        const stageText =
-            analysis.stage === "BUILDING_EVIDENCE"
-                ? "최종 결과 클립 정리 중"
-                : pct >= 30
-                  ? "정밀 관절·피치·반칙 분석 중"
-                  : pct >= 15
-                    ? "그라운드 충돌 히트맵 탐색 중"
-                    : "정밀 반칙 분석 준비 중";
-        return (
-            <section
-                className="scene-gallery empty enriching-wait"
-                aria-label="정밀 분석 진행 상태"
-            >
-                <span className="enriching-badge">
-                    <span className="enriching-dot" aria-hidden="true" />
-                    {stageText} · {pct}%
-                </span>
-                <h2>영상을 분석하고 있습니다</h2>
-                <div
-                    className="enriching-progress"
-                    role="progressbar"
-                    aria-valuenow={pct}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                >
-                    <span style={{ width: `${Math.max(6, pct)}%` }} />
-                </div>
-                <p>전체 정밀 분석이 끝나면 최종 결과 화면으로 자동 전환됩니다</p>
             </section>
         );
     }
@@ -918,11 +517,18 @@ export function SceneView({
     const stageClip = reviewMode ? reviewClip : clip;
     const stagePoster = reviewMode ? reviewPoster : frameSource;
     const stageNum = String(stageIndex + 1).padStart(2, "0");
+    const stageKind = activeReviewStory ? activeReviewStory.shortKind : activeEntry.shortKind;
     const stageLabel = `${activeEntry.fullLabel} ${stageNum}`;
     const stageStartMs = activeEntry.startMs;
     const stageEndMs = activeEntry.endMs;
     const stageRange = range(stageStartMs, stageEndMs);
     const stageUnavailable = !reviewMode && Boolean(evidenceUnavailable);
+    const stageSpanSec = Math.max(1, (stageEndMs - stageStartMs) / 1000);
+    const clipId = stageClip?.evidenceId ?? null;
+    const clipFailed = clipId ? Boolean(mediaFailed[clipId]) : false;
+    const clipRetry = clipId ? (mediaRetry[clipId] ?? 0) : 0;
+    const posterId = reviewMode ? (reviewFrame?.evidenceId ?? null) : (frame?.evidenceId ?? null);
+    const posterFailed = posterId ? Boolean(mediaFailed[posterId]) : false;
 
     // 현재 클립에서 먼저 보여줄 핵심 순간과 휘슬 시각 계산
     const focusMs = reviewScene
@@ -939,6 +545,25 @@ export function SceneView({
     const focusOffsetSec = reviewMode
         ? Math.max(0, (focusMs - stageStartMs - 1200) / 1000)
         : Math.max(0, (focusMs - stageStartMs) / 1000);
+    const whistleOffsetSec =
+        typeof whistleMs === "number"
+            ? Math.min(stageSpanSec, Math.max(0, (whistleMs - stageStartMs) / 1000))
+            : null;
+    const focusPct = Math.max(0, Math.min(100, (focusOffsetSec / stageSpanSec) * 100));
+    const whistlePct =
+        whistleOffsetSec !== null
+            ? Math.max(0, Math.min(100, (whistleOffsetSec / stageSpanSec) * 100))
+            : null;
+
+    // 증거 미디어 로딩 실패와 재시도 처리
+    const markMediaError = (evidenceId: string) => {
+        setMediaFailed((prev) => ({ ...prev, [evidenceId]: true }));
+    };
+
+    const retryMedia = (evidenceId: string) => {
+        setMediaFailed((prev) => ({ ...prev, [evidenceId]: false }));
+        setMediaRetry((prev) => ({ ...prev, [evidenceId]: (prev[evidenceId] ?? 0) + 1 }));
+    };
 
     // 안전하게 영상 재생 시작
     const playSafe = (video: HTMLVideoElement) => {
@@ -948,10 +573,11 @@ export function SceneView({
         }
     };
 
-    // 클립 메타데이터 준비 시 핵심 순간으로 자동 이동하고 선택 재생 속도 유지
+    // 클립 메타데이터 준비 시 수동 점프가 없는 경우에만 핵심 순간으로 이동
     const readySeek = (event: React.SyntheticEvent<HTMLVideoElement>) => {
         const video = event.currentTarget;
         video.playbackRate = speed;
+        if (manualSeekRef.current) return;
         if (
             focusOffsetSec > 0.3 &&
             Number.isFinite(video.duration) &&
@@ -965,6 +591,7 @@ export function SceneView({
     const focusJump = () => {
         const video = videoRef.current;
         if (!video) return;
+        manualSeekRef.current = true;
         const limit = Number.isFinite(video.duration)
             ? Math.max(0, video.duration - 0.2)
             : focusOffsetSec;
@@ -977,6 +604,7 @@ export function SceneView({
     const whistleJump = () => {
         const video = videoRef.current;
         if (!video || typeof whistleMs !== "number") return;
+        manualSeekRef.current = true;
         const rawSec = Math.max(0, (whistleMs - stageStartMs - 800) / 1000);
         const limit = Number.isFinite(video.duration) ? Math.max(0, video.duration - 0.15) : rawSec;
         video.currentTime = Math.min(rawSec, limit);
@@ -1013,99 +641,173 @@ export function SceneView({
                         pills={pills}
                         category={activeCategory}
                         activeKey={activeEntry.key}
-                        enrichingNote={false}
                         onCategory={categoryPick}
                         onSelect={entryPick}
                     />
+                    <p className="sidebar-hint">
+                        24시간 임시 보관 · ←/→ 이동 · Space 재생
+                    </p>
                 </div>
 
-                {/* 중앙 기본 컨트롤 영상 재생기와 한 줄 정밀 확인 바 */}
+                {/* 중앙 기본 컨트롤 영상 재생기와 동기화 마커 바 */}
                 <div className="scene-center">
                     <div className="scene-stage">
                         <div className="scene-media">
-                            {stageClip ? (
+                            {stageClip && !clipFailed ? (
                                 <video
-                                    key={stageClip.evidenceId}
+                                    key={`${stageClip.evidenceId}:${clipRetry}`}
                                     ref={videoRef}
                                     controls
                                     preload="metadata"
-                                    poster={stagePoster}
+                                    poster={posterFailed ? undefined : stagePoster}
                                     onLoadedMetadata={readySeek}
-                                    src={source(analysis.analysisId, stageClip.evidenceId)}
+                                    onError={() => markMediaError(stageClip.evidenceId)}
+                                    src={
+                                        clipRetry > 0
+                                            ? `${source(analysis.analysisId, stageClip.evidenceId)}?r=${clipRetry}`
+                                            : source(analysis.analysisId, stageClip.evidenceId)
+                                    }
                                 />
-                            ) : stagePoster ? (
-                                <img src={stagePoster} alt={`${stageLabel} 핵심 프레임`} />
+                            ) : stageClip && clipFailed ? (
+                                <div className="media-error-box" role="alert">
+                                    <strong>영상을 불러오지 못했습니다</strong>
+                                    <p>
+                                        보관 기한(24시간)이 지났거나 일시적인 연결 오류일 수 있습니다
+                                    </p>
+                                    <div className="media-error-actions">
+                                        <button
+                                            type="button"
+                                            onClick={() => retryMedia(stageClip.evidenceId)}
+                                        >
+                                            영상 다시 불러오기
+                                        </button>
+                                        <a href="/analyze">새 영상 분석</a>
+                                    </div>
+                                </div>
+                            ) : stagePoster && !posterFailed ? (
+                                <img
+                                    src={stagePoster}
+                                    alt={`${stageLabel} 핵심 프레임`}
+                                    onError={() => {
+                                        if (posterId) markMediaError(posterId);
+                                    }}
+                                />
                             ) : (
                                 <p>
-                                    {stageUnavailable ? "영상 근거 제공 불가" : "영상 준비 중"}
+                                    {stageUnavailable || posterFailed
+                                        ? "영상 근거 제공 불가"
+                                        : "영상 준비 중"}
                                 </p>
                             )}
                         </div>
-                        {stageClip ? (
-                            <div className="playback-bar" aria-label="영상 정밀 확인 조작">
-                                <div className="playback-jump">
-                                    <button
-                                        type="button"
-                                        className="marker-jump-btn focus"
-                                        aria-label={`핵심 순간 (${time(focusMs)})`}
-                                        onClick={focusJump}
-                                    >
-                                        <span className="dot" aria-hidden="true" />
-                                        핵심 {time(focusMs)}
-                                    </button>
-                                    {typeof whistleMs === "number" ? (
-                                        <button
-                                            type="button"
-                                            className="marker-jump-btn whistle"
-                                            aria-label={`휘슬 순간 (${time(whistleMs)})`}
-                                            onClick={whistleJump}
-                                        >
-                                            <span className="dot" aria-hidden="true" />
-                                            휘슬 {time(whistleMs)}
-                                        </button>
-                                    ) : null}
-                                    <button
-                                        type="button"
-                                        className="step-btn"
-                                        aria-label="1초 뒤로"
-                                        onClick={() => timeStep(-1)}
-                                    >
-                                        -1초
-                                    </button>
-                                    <button
-                                        type="button"
-                                        className="step-btn"
-                                        aria-label="1초 앞으로"
-                                        onClick={() => timeStep(1)}
-                                    >
-                                        +1초
-                                    </button>
-                                </div>
-                                <div className="playback-right">
-                                    <div
-                                        className="playback-speeds"
-                                        role="group"
-                                        aria-label="재생 속도"
-                                    >
-                                        {SPEED_OPTIONS.map((option) => (
-                                            <button
-                                                key={option.rate}
-                                                type="button"
-                                                aria-pressed={speed === option.rate}
-                                                className={
-                                                    speed === option.rate ? "active" : undefined
-                                                }
-                                                onClick={() => speedPick(option.rate)}
-                                            >
-                                                {option.label}
-                                            </button>
-                                        ))}
+                        {stageClip && !clipFailed ? (
+                            <>
+                                {/* 원본 시각과 클립 상대 시각을 잇는 동기화 마커 바 */}
+                                <div className="clip-sync-strip" aria-hidden="true">
+                                    <span>0:00 ({time(stageStartMs)})</span>
+                                    <div className="clip-sync-track">
+                                        <input
+                                            type="range"
+                                            className="clip-sync-marker focus"
+                                            min={0}
+                                            max={100}
+                                            step={0.1}
+                                            value={focusPct}
+                                            readOnly
+                                            tabIndex={-1}
+                                            aria-hidden="true"
+                                        />
+                                        {whistlePct !== null ? (
+                                            <input
+                                                type="range"
+                                                className="clip-sync-marker whistle"
+                                                min={0}
+                                                max={100}
+                                                step={0.1}
+                                                value={whistlePct}
+                                                readOnly
+                                                tabIndex={-1}
+                                                aria-hidden="true"
+                                            />
+                                        ) : null}
                                     </div>
-                                    <span className="player-counter">
-                                        {stageNum} / {String(stageTotal).padStart(2, "0")}
+                                    <span>
+                                        {clipClock(stageSpanSec)} ({time(stageEndMs)})
                                     </span>
                                 </div>
-                            </div>
+                                <div className="playback-bar" aria-label="영상 정밀 확인 조작">
+                                    <div className="playback-jump">
+                                        <button
+                                            type="button"
+                                            className="marker-jump-btn focus"
+                                            aria-label={`핵심 순간 (${time(focusMs)})`}
+                                            onClick={focusJump}
+                                        >
+                                            <span className="dot" aria-hidden="true" />
+                                            핵심 {time(focusMs)}
+                                            <small className="marker-rel">
+                                                ({clipClock(focusOffsetSec)})
+                                            </small>
+                                        </button>
+                                        {typeof whistleMs === "number" && whistleOffsetSec !== null ? (
+                                            <button
+                                                type="button"
+                                                className="marker-jump-btn whistle"
+                                                aria-label={`휘슬 순간 (${time(whistleMs)})`}
+                                                onClick={whistleJump}
+                                            >
+                                                <span className="dot" aria-hidden="true" />
+                                                휘슬 {time(whistleMs)}
+                                                <small className="marker-rel">
+                                                    ({clipClock(whistleOffsetSec)})
+                                                </small>
+                                            </button>
+                                        ) : null}
+                                        <span className="step-group" role="group" aria-label="1초 이동">
+                                            <button
+                                                type="button"
+                                                className="step-btn"
+                                                aria-label="1초 뒤로"
+                                                onClick={() => timeStep(-1)}
+                                            >
+                                                -1초
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="step-btn"
+                                                aria-label="1초 앞으로"
+                                                onClick={() => timeStep(1)}
+                                            >
+                                                +1초
+                                            </button>
+                                        </span>
+                                    </div>
+                                    <div className="playback-right">
+                                        <div
+                                            className="playback-speeds"
+                                            role="group"
+                                            aria-label="재생 속도"
+                                        >
+                                            {SPEED_OPTIONS.map((option) => (
+                                                <button
+                                                    key={option.rate}
+                                                    type="button"
+                                                    aria-pressed={speed === option.rate}
+                                                    className={
+                                                        speed === option.rate ? "active" : undefined
+                                                    }
+                                                    onClick={() => speedPick(option.rate)}
+                                                >
+                                                    {option.label}
+                                                </button>
+                                            ))}
+                                        </div>
+                                        <span className="player-counter">
+                                            {stageNum} / {String(stageTotal).padStart(2, "0")}
+                                        </span>
+                                    </div>
+                                </div>
+                            </>
                         ) : (
                             <div className="player-frame-bar">
                                 <span className="player-counter">
@@ -1124,9 +826,7 @@ export function SceneView({
                                     : "stage-kind-pill completed"
                             }
                         >
-                            {activeReviewStory
-                                ? activeReviewStory.shortKind
-                                : activeEntry.shortKind}
+                            {stageKind}
                         </span>
                         <span className="scene-caption">
                             {stageLabel} · {stageRange}

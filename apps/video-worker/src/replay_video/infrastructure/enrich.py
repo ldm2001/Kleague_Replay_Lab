@@ -16,7 +16,14 @@ from ..domain.models import (
     VideoMetadata,
 )
 from .evidence import clipTarget, evidence
-from .crosscheck import crosscheckCandidates, crosscheckEnabled
+from .crosscheck import (
+    SWEEP_REASON,
+    crosscheckCandidates,
+    crosscheckEnabled,
+    mergeSweepCandidates,
+    sweepEnabled,
+    sweepShots,
+)
 from .interactions import enrichment as interactionEnrichment
 from .perception import PerceptionAdapter, editorialRank
 from .probe import videoMeta
@@ -27,6 +34,8 @@ MAX_EVIDENCE_ITEMS = 128
 
 # 우선순위별 증거 항목 배정 키 계산
 def evidencePriority(item: Candidate) -> tuple[int, float, int]:
+    if SWEEP_REASON in item.reasons:
+        return (0, -item.confidence, item.index)
     rank = editorialRank(item.reasons)
     if rank is not None:
         return (0, float(rank), item.index)
@@ -197,6 +206,7 @@ def enrichment(
     private_observations: Callable[..., dict[str, Any]] | None = None,
     source_has_audio: bool | None = None,
     max_runtime_seconds: float | None = None,
+    sweeper: Callable[..., dict[str, Any]] | None = None,
     crosschecker: Callable[..., tuple[tuple[Candidate, ...], dict[str, object]]] | None = None,
 ) -> PipelineResult:
     if not isinstance(context, Mapping):
@@ -234,7 +244,26 @@ def enrichment(
             perception.get("audio"), dict
         ):
             raise ValueError("PERCEPTION_AUDIO_REQUIRED")
-        # 관측으로 확장·추가된 후보의 샷 중첩 관계 재계산
+        # 샷 기반 전수 스윕으로 사각지대 논란 구간 확장 또는 신규 주입
+        sweep_status: dict[str, object] | None = None
+        if sweeper is not None or sweepEnabled():
+            if progress:
+                progress("EXTRACTING_FACTS", 86, "gemini-shot-sweep")
+            try:
+                sweep_fn = sweeper or sweepShots
+                sweep_status = sweep_fn(
+                    metadata.source,
+                    shot_list,
+                    check_cancelled=check_cancelled,
+                )
+                found_moments = sweep_status.get("moments") if isinstance(sweep_status, Mapping) else None
+                if isinstance(found_moments, list) and found_moments:
+                    candidate_list = mergeSweepCandidates(
+                        candidate_list, shot_list, found_moments, metadata.duration_ms
+                    )
+            except Exception:
+                sweep_status = {"status": "UNAVAILABLE", "calls": 0, "moments": []}
+        # 관측·스윕으로 확장·추가된 후보의 샷 중첩 관계 재계산
         candidate_list = tuple(
             replace(
                 item,
@@ -308,10 +337,12 @@ def enrichment(
         try:
             runner = crosschecker or crosscheckCandidates
             audio_cues = perception["audio"].get("cues") or ()
+            evidence_indices = {item.candidate_index for item in evidence_list if item.kind == "CLIP"}
             candidate_list, crosscheck_status = runner(
                 metadata.source,
                 candidate_list,
                 audio_cues=audio_cues if isinstance(audio_cues, list) else (),
+                evidence_indices=evidence_indices,
                 check_cancelled=check_cancelled,
             )
         except Exception:
@@ -376,6 +407,12 @@ def enrichment(
             limitations.append("gemini_crosscheck_partial")
         elif cc_state == "UNAVAILABLE":
             limitations.append("gemini_crosscheck_unavailable")
+    if sweep_status is not None:
+        sw_state = str(sweep_status.get("status") or "")
+        if sw_state == "PARTIAL":
+            limitations.append("gemini_sweep_partial")
+        elif sw_state == "UNAVAILABLE":
+            limitations.append("gemini_sweep_unavailable")
     payload = {
         "schema_version": result.schema_version,
         "pipeline_version": result.pipeline_version,

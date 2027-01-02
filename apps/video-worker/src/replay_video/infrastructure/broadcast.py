@@ -222,31 +222,27 @@ def scoreCrop(frame: np.ndarray) -> np.ndarray | None:
     # 고정 점수판 영역을 템플릿 기준 크기로 정규화
     return cv2.resize(crop, (236, 50), interpolation=cv2.INTER_AREA)
 
-# 화면에서 지속성 검사의 대상이 될 득점 표시 표시 상자를 검색
-def goalBox(frame: np.ndarray) -> tuple[int, int, int, int] | None:
-    # 지원하는 화면의 고정 영역 그림 읽음
-    image = scoreCrop(frame)
-    # 지원하지 않는 화면의 관측 보류
-    if image is None:
-        return None
-    # 방송 그래픽의 색 띠와 흰 글자를 분리할 색상 공간 생성
-    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-    # 색조·채도·밝기 채널 분리
-    hue, saturation, value = cv2.split(hsv)
-    # 충분한 채도와 밝기를 가진 그래픽 색상 픽셀 선택
-    colored = (saturation >= 95) & (value >= 45)
-    # 지원 방송 표시의 빨간색 띠 후보 선택
-    red = colored & ((hue <= 12) | (hue >= 145))
-    # 지원 방송 표시의 파란색 띠 후보 선택
-    blue = colored & (hue >= 95) & (hue <= 140)
-    # 시계 영역의 어두운 남색 띠 후보 선택
-    navy = blue & (value <= 160)
-    # 위쪽 빨간 띠와 아래쪽 남색 시계 띠가 함께 있는지 확인
-    if red[2:30].mean() < 0.05 or navy[32:47].mean() < 0.55:
-        # 지원하는 방송 표시를 확인할 근거가 없어 관측 보류
-        return None
-    # 점수판 상단의 밝고 낮은 채도인 글자 픽셀 추출
-    mask = cv2.inRange(hsv[:32], np.array([0, 0, 190]), np.array([179, 85, 255]))
+# 정렬된 글자 연결 성분을 가로 간격과 세로 정렬 기준으로 단어 군집 분할
+def wordClusters(
+    components: list[tuple[int, int, int, int, int]],
+) -> list[list[tuple[int, int, int, int, int]]]:
+    if not components:
+        return []
+    clusters: list[list[tuple[int, int, int, int, int]]] = [[components[0]]]
+    for item in components[1:]:
+        prev = clusters[-1][-1]
+        max_h = max(prev[3], item[3])
+        gap = item[0] - (prev[0] + prev[2])
+        prev_cy = prev[1] + prev[3] / 2
+        curr_cy = item[1] + item[3] / 2
+        if gap > max_h * 0.85 or abs(curr_cy - prev_cy) > max_h * 0.5:
+            clusters.append([item])
+        else:
+            clusters[-1].append(item)
+    return clusters
+
+# 이진 글자 마스크에서 단어 군집별 득점 표시 상자 탐색
+def matchGoalMask(mask: np.ndarray) -> tuple[int, int, int, int] | None:
     # 표시 경계의 얇은 잡음이 글자와 이어지지 않도록 제거
     mask[:2] = 0
     # 흰색 글자 후보의 연결 성분과 사각형 통계 계산
@@ -263,56 +259,89 @@ def goalBox(frame: np.ndarray) -> tuple[int, int, int, int] | None:
             components.append((x, y, w, h, index))
     # 글자 연결 성분을 화면 왼쪽부터 순서대로 정렬
     components.sort()
-    # 붙은 글자를 포함해 한 개부터 네 개의 성분인지 확인
-    if not 1 <= len(components) <= 4:
+    # 구단 엠블럼 등 떨어진 성분을 분리해 단어 군집 단위로 대조
+    for cluster in wordClusters(components):
+        # 붙은 글자를 포함해 한 개부터 네 개의 성분인지 확인
+        if not 1 <= len(cluster) <= 4:
+            continue
+        # 전체 목표 단어의 왼쪽 경계 읽음
+        x = cluster[0][0]
+        # 전체 글자 영역의 가장 위쪽 경계 계산
+        y = min(item[1] for item in cluster)
+        # 전체 글자 영역의 오른쪽 경계 계산
+        right = max(item[0] + item[2] for item in cluster)
+        # 전체 글자 영역의 아래쪽 경계 계산
+        bottom = max(item[1] + item[3] for item in cluster)
+        # 목표 단어 전체 너비가 지원 범위 안인지 확인
+        if not 55 <= right - x <= 150:
+            continue
+        # 잘라낸 영역 좌표를 표준 방송 화면 기준으로 변환
+        box = x + 28, y + 20, right - x, bottom - y
+        # 네 글자가 일부 붙은 연결 성분 구조인지 확인
+        if len(cluster) != 4:
+            # 붙은 글자도 단어 전체를 만족할 때만 표시 상자 반환
+            if componentWord(cluster, labels):
+                return box
+            continue
+        # 글자별 높이 비교 자료 생성
+        heights = [item[3] for item in cluster]
+        # 글자별 세로 중심 정렬 비교 자료 생성
+        centers = [item[1] + item[3] / 2 for item in cluster]
+        # 글자 크기가 다르거나 한 줄로 정렬되지 않았는지 확인
+        if max(heights) / min(heights) > 1.4 or max(centers) - min(centers) > 6:
+            continue
+        # 서로 인접한 글자 성분의 간격 확인
+        bad_gap = False
+        for left, right_item in zip(cluster, cluster[1:]):
+            # 이웃 글자 사각형 사이의 가로 간격 계산
+            gap = right_item[0] - left[0] - left[2]
+            # 글자 겹침 또는 간격이 지원하는 단어 배치인지 확인
+            if not -3 <= gap <= max(heights) * 0.65:
+                bad_gap = True
+                break
+        if bad_gap:
+            continue
+        # 왼쪽부터 목표 단어의 각 문자 모양 대조
+        matched = True
+        for component, letter in zip(cluster, "GOAL"):
+            # 현재 글자의 실제 연결 성분 경계 읽음
+            cx, cy, cw, ch, index = component
+            # 해당 글자 성분의 픽셀만 잘라 비교 마스크 생성
+            glyph = np.where(labels[cy:cy + ch, cx:cx + cw] == index, 255, 0).astype(np.uint8)
+            # 현재 글자가 목표 위치의 고정 문자 형태와 맞는지 확인
+            if not glyphMatch(glyph, letter):
+                matched = False
+                break
+        if matched:
+            # 지정한 방송 표시 형태가 확인된 화면 상자 반환
+            return box
+    # 일치하는 득점 표시 군집이 없으면 관측 보류 반환
+    return None
+
+# 화면에서 지속성 검사의 대상이 될 득점 표시 표시 상자를 검색
+def goalBox(frame: np.ndarray) -> tuple[int, int, int, int] | None:
+    # 지원하는 화면의 고정 영역 그림 읽음
+    image = scoreCrop(frame)
+    # 지원하지 않는 화면의 관측 보류
+    if image is None:
+        return None
+    # 방송 그래픽의 색 띠와 흰 글자를 분리할 색상 공간 생성
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    # 색조·채도·밝기 채널 분리
+    hue, saturation, value = cv2.split(hsv)
+    # 충분한 채도와 밝기를 가진 그래픽 색상 픽셀 선택
+    colored = (saturation >= 95) & (value >= 45)
+    # 지원 방송 표시의 파란색 띠 후보 선택
+    blue = colored & (hue >= 95) & (hue <= 140)
+    # 시계 영역의 어두운 남색 띠 후보 선택
+    navy = blue & (value <= 160)
+    # 위쪽 팀 색상 띠와 아래쪽 남색 시계 띠가 함께 있는지 확인
+    if colored[2:30].mean() < 0.25 or navy[32:47].mean() < 0.55:
         # 지원하는 방송 표시를 확인할 근거가 없어 관측 보류
         return None
-    # 전체 목표 단어의 왼쪽 경계 읽음
-    x = components[0][0]
-    # 전체 글자 영역의 가장 위쪽 경계 계산
-    y = min(item[1] for item in components)
-    # 전체 글자 영역의 오른쪽 경계 계산
-    right = max(item[0] + item[2] for item in components)
-    # 전체 글자 영역의 아래쪽 경계 계산
-    bottom = max(item[1] + item[3] for item in components)
-    # 목표 단어 전체 너비가 지원 범위 안인지 확인
-    if not 55 <= right - x <= 150:
-        # 지원하는 방송 표시를 확인할 근거가 없어 관측 보류
-        return None
-    # 잘라낸 영역 좌표를 표준 방송 화면 기준으로 변환
-    box = x + 28, y + 20, right - x, bottom - y
-    # 네 글자가 일부 붙은 연결 성분 구조인지 확인
-    if len(components) != 4:
-        # 붙은 글자도 단어 전체를 만족할 때만 표시 상자 반환
-        return box if componentWord(components, labels) else None
-    # 글자별 높이 비교 자료 생성
-    heights = [item[3] for item in components]
-    # 글자별 세로 중심 정렬 비교 자료 생성
-    centers = [item[1] + item[3] / 2 for item in components]
-    # 글자 크기가 다르거나 한 줄로 정렬되지 않았는지 확인
-    if max(heights) / min(heights) > 1.4 or max(centers) - min(centers) > 6:
-        # 지원하는 방송 표시를 확인할 근거가 없어 관측 보류
-        return None
-    # 서로 인접한 글자 성분의 간격 확인
-    for left, right in zip(components, components[1:]):
-        # 이웃 글자 사각형 사이의 가로 간격 계산
-        gap = right[0] - left[0] - left[2]
-        # 글자 겹침 또는 간격이 지원하는 단어 배치인지 확인
-        if not -3 <= gap <= max(heights) * 0.65:
-            # 지원하는 방송 표시를 확인할 근거가 없어 관측 보류
-            return None
-    # 왼쪽부터 목표 단어의 각 문자 모양 대조
-    for component, letter in zip(components, "GOAL"):
-        # 현재 글자의 실제 연결 성분 경계 읽음
-        x, y, w, h, index = component
-        # 해당 글자 성분의 픽셀만 잘라 비교 마스크 생성
-        glyph = np.where(labels[y:y + h, x:x + w] == index, 255, 0).astype(np.uint8)
-        # 현재 글자가 목표 위치의 고정 문자 형태와 맞는지 확인
-        if not glyphMatch(glyph, letter):
-            # 지원하는 방송 표시를 확인할 근거가 없어 관측 보류
-            return None
-    # 지정한 방송 표시 형태가 확인된 화면 상자 반환
-    return box
+    # 기본 흰 글자 마스크에서 득점 표시 상자 탐색
+    mask = cv2.inRange(hsv[:32], np.array([0, 0, 190]), np.array([179, 85, 255]))
+    return matchGoalMask(mask)
 
 # 현재 프레임에 지원하는 득점 표시 방송 표시가 있는지 확인
 def graphic(frame: np.ndarray) -> bool:

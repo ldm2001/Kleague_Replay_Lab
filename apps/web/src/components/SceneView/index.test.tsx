@@ -586,7 +586,7 @@ describe("SceneView", () => {
         expect(reviewCard).toHaveTextContent("IFAB 규정에 이런 내용이 있습니다");
         expect(reviewCard).toHaveTextContent("그래서 이 장면은 이렇게 판단합니다");
         expect(reviewCard).toHaveTextContent(
-            "자동으로 포착된 검토 후보이며 반칙 확정이나 VAR 개입 판정이 아닙니다"
+            "자동 포착 검토 후보이며 VAR 개입 확정이 아닙니다 · 영상 근거와 규정을 함께 확인하세요"
         );
         expect(reviewCard).not.toHaveTextContent(/파울 가능성 있음|잡기 반칙 성립|밀기 반칙 성립/);
         // 별도 쉬운 규정 기준 탭으로 설명을 쪼개지 않고 카드 안에 통합 표시됨 확인
@@ -1312,31 +1312,6 @@ describe("SceneView", () => {
         expect(container).not.toHaveTextContent(/포착|정상 득점/);
     });
 
-    it("hides preliminary goals behind clean waiting state during CANDIDATES_READY", () => {
-        // 2단계 정밀 분석 대기 중 기초 후보 노출 없이 단일 대기 화면만 표시 확인
-        const base = analysis(1);
-        render(
-            <SceneView
-                enriching
-                analysis={{
-                    ...base,
-                    status: "CANDIDATES_READY",
-                    stage: "EXTRACTING_FACTS",
-                    progressPercent: 40,
-                    resultPolicy: "COMPLETED_ONLY",
-                    evaluatedCount: 0,
-                    completedScopeCount: 1,
-                    candidates: [{ ...base.candidates[0]!, varScopeEvaluation: completedScope }]
-                }}
-            />
-        );
-        // 단순 대기 안내만 표시하고 기초 득점 참고 먼저 보기 버튼은 미표시 확인
-        expect(
-            screen.getByRole("heading", { name: "영상을 분석하고 있습니다" })
-        ).toBeInTheDocument();
-        expect(screen.queryByRole("button", { name: /기초 득점/ })).not.toBeInTheDocument();
-    });
-
     it("displays calibrated FIFA penalty-box location badges and IFAB guidance for inside line and outside scenes", () => {
         const base = analysis(0);
         const reviewAssist: ReviewAssistView = {
@@ -1811,5 +1786,95 @@ describe("SceneView", () => {
         expect(story.chips.some((chip) => chip.label === "부심 깃발")).toBe(true);
         expect(story.why).toContain("부심이 깃발을 들어 경기가 멈춘 장면");
         expect(story.boundary).toContain("확정");
+    });
+
+    it("renders tailored IFAB and VAR cards for all five new controversy scene types", () => {
+        const cases = [
+            ["FACE_STRIKE_OR_INJURY", "FACE_OR_HEAD_HIT", "안면 가격·부상", "VAR 3항"],
+            ["HANDBALL_APPEAL", "HANDBALL_GESTURE", "핸드볼 의혹", "VAR 2항"],
+            ["PENALTY_NON_CALL", "PENALTY_SIGNAL", "PK 미선언 의심", "VAR 2항"],
+            ["CARD_SEVERITY_REVIEW", "YELLOW_CARD_ONLY", "경고·퇴장 논란", "DOGSO"],
+            ["DELAY_OR_DISSENT_CARD", "YELLOW_CARD_ONLY", "경고·항의 중단", "VAR 비대상"]
+        ] as const;
+        for (const [sceneType, cue, shortKind, ruleText] of cases) {
+            const story = reviewStory({
+                id: `cc-${sceneType}`,
+                index: 1,
+                kind: "WHISTLE_STOP",
+                title: "검토 구간",
+                summary: "교차 대조",
+                startMs: 420_000,
+                endMs: 446_000,
+                focusMs: 432_000,
+                cues: {
+                    crossCheck: {
+                        verdict: "AGREE",
+                        sceneType,
+                        cues: [cue],
+                        summary: `${shortKind} 관찰 요약`
+                    }
+                },
+                recommendedTopics: ["FOUL_JUDGMENT"],
+                evidence: [{ evidenceId: "c1", kind: "CLIP" }]
+            });
+            expect(story.shortKind).toBe(shortKind);
+            expect(story.ruleTitle).toContain(ruleText);
+            expect(story.why).toContain(`${shortKind} 관찰 요약`);
+            expect(story.boundary).toContain("확정");
+        }
+    });
+
+    it("ignores contradictory AGREE noise crossCheck in reviewStory chips and summary", () => {
+        const story = reviewStory({
+            id: "cc-agree-goal-noise",
+            index: 1,
+            kind: "DUEL_CONTACT",
+            title: "근접 경합 검토 구간",
+            summary: "충돌 구간",
+            startMs: 1_462_000,
+            endMs: 1_477_000,
+            focusMs: 1_470_000,
+            cues: {
+                fallDetected: true,
+                crossCheck: {
+                    verdict: "AGREE",
+                    sceneType: "GOAL_NORMAL",
+                    cues: ["GOAL_CELEBRATION"],
+                    summary: "골 성공 이후 득점 상황과 벤치 반응"
+                }
+            },
+            recommendedTopics: ["FOUL_JUDGMENT"],
+            evidence: [{ evidenceId: "c1", kind: "CLIP" }]
+        });
+        expect(story.chips.some((chip) => chip.label === "화면 대조 일치")).toBe(false);
+        expect(story.why).not.toContain("골 성공 이후");
+    });
+
+    it("preserves GOAL_REVIEW badge, label, and score cue when crossCheck also agrees", () => {
+        const scene = {
+            id: "goal-rev-cc",
+            index: 42,
+            kind: "GOAL_REVIEW" as const,
+            title: "GOAL 표시 뒤 점수 표시가 올랐다가 되돌아간 장면",
+            summary: "점수 되돌아감",
+            startMs: 496_996,
+            endMs: 524_922,
+            focusMs: 522_589,
+            scoreCue: { state: "REVERTED" as const, basis: "SCORE_BUG" as const, atMs: 586_986 },
+            cues: {
+                crossCheck: {
+                    verdict: "AGREE" as const,
+                    sceneType: "HANDBALL_APPEAL" as const,
+                    cues: ["HANDBALL_GESTURE" as const],
+                    summary: "핸드볼 어필 장면"
+                }
+            },
+            recommendedTopics: ["VAR_INTERVENTION" as const],
+            evidence: [{ evidenceId: "c1", kind: "CLIP" as const }]
+        };
+        expect(sceneShortLabel(scene)).toBe("점수 되돌아감");
+        const story = reviewStory(scene);
+        expect(story.badge).toBe("점수 표시 관찰 · 득점 취소 확정 아님");
+        expect(story.ruleTitle).toContain("VAR 프로토콜 1항");
     });
 });

@@ -11,8 +11,31 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "apps" / "video-worker" / "src"))
 
-from replay_video.domain.models import Candidate
-from replay_video.infrastructure.crosscheck import clockText, crosscheckCandidates, sweepVideo
+from replay_video.domain.models import Candidate, Shot
+from replay_video.infrastructure.crosscheck import (
+    clockText,
+    crosscheckCandidates,
+    mergeSweepCandidates,
+    sweepShots,
+    sweepVideo,
+)
+from replay_video.infrastructure.probe import videoMeta
+
+# JSON 샷 항목을 도메인 Shot으로 복원
+def loadShots(raw_items: list[dict[str, Any]]) -> list[Shot]:
+    loaded: list[Shot] = []
+    for entry in raw_items:
+        loaded.append(
+            Shot(
+                index=int(entry.get("index", len(loaded))),
+                start_ms=int(entry.get("startMs", entry.get("start_ms", 0))),
+                end_ms=int(entry.get("endMs", entry.get("end_ms", 0))),
+                playback_speed=str(entry.get("playbackSpeed") or entry.get("playback_speed") or "UNKNOWN"),
+                is_replay=entry.get("isReplay") if "isReplay" in entry else entry.get("is_replay"),
+                camera_angle=entry.get("cameraAngle") if "cameraAngle" in entry else entry.get("camera_angle"),
+            )
+        )
+    return loaded
 
 # JSON 후보 항목을 도메인 Candidate로 복원
 def loadCandidates(raw_items: list[dict[str, Any]]) -> list[Candidate]:
@@ -107,9 +130,10 @@ def main() -> int:
     parser.add_argument("--video", required=True, help="Path to local mp4 highlight video")
     parser.add_argument("--report", help="Path to worker report.json")
     parser.add_argument("--input", help="Path to extracted candidates JSON")
-    parser.add_argument("--sweep", action="store_true", help="Run full-video 12s grid sweep")
+    parser.add_argument("--sweep", action="store_true", help="Run full-video shot sweep")
+    parser.add_argument("--merge-sweep", action="store_true", help="Merge sweep moments into candidates before crosscheck")
     parser.add_argument("--sweep-only", action="store_true", help="Run sweep only without candidate crosscheck")
-    parser.add_argument("--max-candidates", type=int, default=24, help="Max candidates to check")
+    parser.add_argument("--max-candidates", type=int, default=28, help="Max candidates to check")
     parser.add_argument("--out", default="/tmp/replay-lab-crosscheck/audit", help="Output file prefix")
     args = parser.parse_args()
 
@@ -124,21 +148,43 @@ def main() -> int:
     sweep_result: dict[str, Any] | None = None
 
     input_path = Path(args.input or args.report).expanduser() if (args.input or args.report) else None
+    raw_data: dict[str, Any] = {}
+    candidates: list[Candidate] = []
+    shots: list[Shot] = []
+    audio_cues: list[dict[str, Any]] = []
+    if input_path is not None:
+        loaded_json = json.loads(input_path.read_text(encoding="utf-8"))
+        if isinstance(loaded_json, dict):
+            raw_data = loaded_json
+        cand_items = raw_data.get("candidates")
+        if isinstance(cand_items, list):
+            candidates = loadCandidates(cand_items)
+        shot_items = raw_data.get("shots")
+        if isinstance(shot_items, list):
+            shots = loadShots(shot_items)
+        if isinstance(raw_data.get("audioCues"), list):
+            audio_cues = raw_data["audioCues"]
+        elif isinstance(raw_data.get("perception"), dict):
+            audio_block = raw_data["perception"].get("audio")
+            if isinstance(audio_block, dict) and isinstance(audio_block.get("cues"), list):
+                audio_cues = audio_block["cues"]
+
+    if args.sweep or args.sweep_only or args.merge_sweep:
+        sweep_result = sweepShots(video_path, shots) if shots else sweepVideo(video_path)
+
     if not args.sweep_only and input_path is not None:
-        raw_data = json.loads(input_path.read_text(encoding="utf-8"))
-        cand_items = raw_data.get("candidates") if isinstance(raw_data, dict) else []
-        audio_cues: list[dict[str, Any]] = []
-        if isinstance(raw_data, dict):
-            if isinstance(raw_data.get("audioCues"), list):
-                audio_cues = raw_data["audioCues"]
-            elif isinstance(raw_data.get("perception"), dict):
-                audio_block = raw_data["perception"].get("audio")
-                if isinstance(audio_block, dict) and isinstance(audio_block.get("cues"), list):
-                    audio_cues = audio_block["cues"]
-        candidates = loadCandidates(cand_items if isinstance(cand_items, list) else [])
+        target_candidates: list[Candidate] | tuple[Candidate, ...] = candidates
+        if args.merge_sweep and sweep_result is not None and sweep_result.get("moments"):
+            try:
+                duration_ms = videoMeta(video_path).duration_ms
+            except Exception:
+                duration_ms = max((s.end_ms for s in shots), default=0)
+            target_candidates = mergeSweepCandidates(
+                candidates, shots, sweep_result["moments"], duration_ms
+            )
         updated, cc_status = crosscheckCandidates(
             video_path,
-            candidates,
+            target_candidates,
             audio_cues=audio_cues,
             max_candidates=args.max_candidates,
         )
@@ -151,9 +197,6 @@ def main() -> int:
                     "reasons": list(item.reasons),
                     "observation": item.observation,
                 })
-
-    if args.sweep or args.sweep_only:
-        sweep_result = sweepVideo(video_path)
 
     elapsed = time.monotonic() - started
     out_prefix = Path(args.out).expanduser()

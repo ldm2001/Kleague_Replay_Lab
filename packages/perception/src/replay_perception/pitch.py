@@ -127,8 +127,6 @@ _GROUND_LINES_M: dict[int, tuple[tuple[float, float], tuple[float, float]]] = {
 class PitchEstimate:
     # 화면 좌표를 FIFA 105x68m 지면으로 사영하는 3x3 호모그래피 행렬
     i2w: tuple[tuple[float, float, float], ...]
-    # 지면 좌표를 화면 좌표로 사영하는 3x3 역호모그래피 행렬
-    w2i: tuple[tuple[float, float, float], ...]
     # 정상점 중앙 재투영 오차 픽셀
     reproj_error_px: float
     # 호모그래피 추정 정상점 수
@@ -236,7 +234,6 @@ def propagatePitch(
         return None
     return PitchEstimate(
         i2w=tuple(tuple(float(v) for v in row) for row in cur_i2w),
-        w2i=tuple(tuple(float(v) for v in row) for row in cur_w2i),
         reproj_error_px=previous.reproj_error_px,
         inlier_count=previous.inlier_count,
         source="propagated",
@@ -362,7 +359,6 @@ def homographyFit(
         return None
     return PitchEstimate(
         i2w=tuple(tuple(float(v) for v in row) for row in h_i2w),
-        w2i=tuple(tuple(float(v) for v in row) for row in h_w2i),
         reproj_error_px=reproj_px,
         inlier_count=inlier_count,
         source=source,

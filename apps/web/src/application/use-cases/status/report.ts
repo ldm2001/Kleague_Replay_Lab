@@ -1,8 +1,9 @@
-// 정형 규정 기준과 공식 판례 조회 기능 가져옴
-import { DUAL_EDITION_NOTICE, officialPrecedents, reviewRuleGuides } from "@replay/rule-data";
+// 정형 규정 기준 조회 기능 가져옴
+import { DUAL_EDITION_NOTICE, reviewRuleGuides } from "@replay/rule-data";
 // 득점별 점수 표시 상태와 본방 근거 계산 기능 가져옴
 import {
     liveEvidence,
+    revertedScores,
     scoreStates,
     type LiveEvidence,
     type PerceptionAdmission
@@ -77,6 +78,7 @@ const HOTSPOT_DUEL_REASONS: ReadonlySet<string> = new Set([
 // 중계 편집 역추적 최상위 사유 코드 집합 정의
 const EDITORIAL_REASONS: ReadonlySet<string> = new Set([
     "BROADCAST_VAR_OVERLAY",
+    "BROADCAST_SCORE_REVERT",
     "PENALTY_PRECEDING_PLAY",
     "BROADCAST_REPLAY_ORIGIN",
     "BROADCAST_STOP_PATTERN"
@@ -85,6 +87,7 @@ const REPLAY_SKIP_REASON = "BROADCAST_REPLAY_SKIP";
 const RESTART_KICK_REASON = "RESTART_KICK_WHISTLE";
 const VAR_WAIT_REASON = "VAR_WAIT_SCREEN";
 const VAR_ORIGIN_REASON = "VAR_INCIDENT_ORIGIN";
+const SWEEP_ORIGIN_REASON = "SWEEP_CONTROVERSY_ORIGIN";
 // 교차 대조에서 오탐으로 분류하는 장면 유형 집합 정의
 const NOISE_CROSSCHECK_TYPES: ReadonlySet<string> = new Set([
     "ORDINARY_PLAY",
@@ -99,12 +102,41 @@ const ISSUE_CROSSCHECK_TYPES: ReadonlySet<string> = new Set([
     "OFFSIDE_FLAG",
     "INJURY_STOPPAGE",
     "PROTEST_CONFRONTATION",
+    "GOAL_DISALLOWED_SUSPECT",
+    "FACE_STRIKE_OR_INJURY",
+    "HANDBALL_APPEAL",
+    "PENALTY_NON_CALL",
+    "CARD_SEVERITY_REVIEW",
+    "DELAY_OR_DISSENT_CARD"
+]);
+// 연속 반응·항의·부상 후속 장면을 묶는 교차 대조 유형 집합 정의
+const AFTERMATH_CROSSCHECK_TYPES: ReadonlySet<string> = new Set([
+    "PROTEST_CONFRONTATION",
+    "INJURY_STOPPAGE",
     "GOAL_DISALLOWED_SUSPECT"
 ]);
 
 // 후보에 저장된 유효한 사후 교차 대조 결과 추출
 const crossCheck = (candidate: CandidateView): CrossCheckObservation | null =>
     crossCheckData(candidate.observation) ? candidate.observation : null;
+
+// 일치 판정과 비쟁점 장면 유형이 충돌한 저장 응답 여부 확인
+const contradictoryNoiseCrossCheck = (cc: CrossCheckObservation | null): boolean =>
+    cc !== null && cc.verdict === "AGREE" && NOISE_CROSSCHECK_TYPES.has(cc.sceneType);
+
+// 득점 취소 의심 중 점수 변화나 항의 없는 정상 세리머니 과승격 여부 확인
+const celebrationOnlyDisallowed = (
+    cc: CrossCheckObservation | null,
+    hasScoreCue: boolean
+): boolean => {
+    if (!cc || cc.sceneType !== "GOAL_DISALLOWED_SUSPECT" || hasScoreCue) return false;
+    return (
+        cc.cues.includes("GOAL_CELEBRATION") &&
+        !cc.cues.includes("SCORE_UNCHANGED_AFTER_GOAL") &&
+        !cc.cues.includes("PLAYER_PROTEST") &&
+        !cc.cues.includes("VAR_GRAPHIC")
+    );
+};
 
 // 근접 경합 검토 구간을 판별하는 후보 분류 집합 정의
 const DUEL_CATEGORIES: ReadonlySet<string> = new Set([
@@ -966,6 +998,10 @@ const sceneCues = (
     const replayedOrigin = reasons.includes("BROADCAST_REPLAY_ORIGIN");
     const stoppagePattern = reasons.includes("BROADCAST_STOP_PATTERN");
     const cc = crossCheck(candidate);
+    const validCc =
+        cc && !contradictoryNoiseCrossCheck(cc) && !celebrationOnlyDisallowed(cc, isGoal)
+            ? cc
+            : null;
     // 휘슬 뒤 득점과 리플레이 및 짧은 꼬리 겹침은 득점 직전 전개에서 제외
     const candLength = Math.max(0, candidate.endMs - candidate.startMs);
     const minOverlap = Math.min(3000, Math.round(candLength * 0.5));
@@ -997,7 +1033,7 @@ const sceneCues = (
         !precedingPenalty &&
         !replayedOrigin &&
         !stoppagePattern &&
-        !cc
+        !validCc
     ) {
         return undefined;
     }
@@ -1121,13 +1157,13 @@ const sceneCues = (
         ...(precedingPenalty ? { precedingPenalty: true } : {}),
         ...(replayedOrigin ? { replayedOrigin: true } : {}),
         ...(stoppagePattern ? { stoppagePattern: true } : {}),
-        ...(cc
+        ...(validCc
             ? {
                   crossCheck: {
-                      verdict: cc.verdict,
-                      sceneType: cc.sceneType,
-                      cues: cc.cues,
-                      summary: cc.summary
+                      verdict: validCc.verdict,
+                      sceneType: validCc.sceneType,
+                      cues: validCc.cues,
+                      summary: validCc.summary
                   }
               }
             : {})
@@ -1148,22 +1184,34 @@ type ScoreBook = Readonly<{
 const scoreBook = (source: AnalysisView["scoreSource"]): ScoreBook => {
     const board = source?.board ?? null;
     const goals = source?.goals ?? [];
-    // 전체 득점 표시의 점수 상태를 한 번만 계산
+    // 전체 득점 표시의 점수 상태와 미연결 되돌림 변화를 한 번만 계산
     const states = scoreStates(board, goals);
+    const reverts = revertedScores(board, goals);
     const resultStartMs =
         board?.status === "OBSERVED" ? (board.result?.startMs ?? null) : null;
     return {
         cue: (candidate) => {
             const graphic = candidate.broadcastCue;
-            if (!broadcastCueData(graphic, candidate.startMs, candidate.endMs)) return null;
-            // 후보의 득점 표시와 시각이 같은 점수 상태 조회
-            const found = states.find(
-                (item) => item.startMs === graphic.startMs && item.endMs === graphic.endMs
+            if (broadcastCueData(graphic, candidate.startMs, candidate.endMs)) {
+                // 후보의 득점 표시와 시각이 같은 점수 상태 조회
+                const found = states.find(
+                    (item) => item.startMs === graphic.startMs && item.endMs === graphic.endMs
+                );
+                if (!found || found.basis === null || found.atMs === null) return null;
+                const { state, basis, atMs } = found;
+                // 오른 점수와 확인하지 못한 점수의 비공개
+                return state === "KEPT" || state === "REVERTED" ? { state, basis, atMs } : null;
+            }
+            const upper = (candidate.reasons ?? []).map((item) => item.trim().toUpperCase());
+            if (!upper.includes("BROADCAST_SCORE_REVERT")) return null;
+            const matched = reverts.find(
+                (item) =>
+                    candidate.endMs >= item.raisedAtMs - 30_000 &&
+                    candidate.startMs <= item.revertedAtMs + 5_000
             );
-            if (!found || found.basis === null || found.atMs === null) return null;
-            const { state, basis, atMs } = found;
-            // 오른 점수와 확인하지 못한 점수의 비공개
-            return state === "KEPT" || state === "REVERTED" ? { state, basis, atMs } : null;
+            return matched
+                ? { state: "REVERTED", basis: "SCORE_BUG", atMs: matched.revertedAtMs }
+                : null;
         },
         rank: (candidate) => LIVE_RANKS[liveEvidence(board, goals, candidate)],
         resultStartMs
@@ -1334,25 +1382,35 @@ const reviewScenes = (
         }
         // 교차 대조가 오탐으로 기각한 후보는 하드 팩트 외 제외 또는 강등
         let ccDemoted = false;
+        if (!hardVar && cc?.verdict === "DISAGREE" && cc.confidence >= 0.72) {
+            if (NOISE_CROSSCHECK_TYPES.has(cc.sceneType)) {
+                if (
+                    cc.sceneType === "REPLAY_ONLY" ||
+                    cc.sceneType === "CROWD_OR_BENCH" ||
+                    (cc.sceneType === "GOAL_NORMAL" && !whistleMark(candidate))
+                ) {
+                    return [];
+                }
+                const strongLocal =
+                    whistleMark(candidate) && (candidate.sceneMetric?.closeContactFrames ?? 0) >= 2;
+                if (cc.sceneType === "ORDINARY_PLAY" && cc.confidence >= 0.8 && !strongLocal) {
+                    return [];
+                }
+                ccDemoted = true;
+            } else if (cc.cues.length === 0) {
+                ccDemoted = true;
+            }
+        }
+        // 모순된 일치+비쟁점 저장 응답은 강한 로컬 근거 없는 약한 후보만 제외
         if (
             !hardVar &&
-            cc?.verdict === "DISAGREE" &&
-            NOISE_CROSSCHECK_TYPES.has(cc.sceneType) &&
-            cc.confidence >= 0.72
+            contradictoryNoiseCrossCheck(cc) &&
+            (cc?.confidence ?? 0) >= 0.8 &&
+            !hasEd &&
+            !upperReasons.includes(SWEEP_ORIGIN_REASON) &&
+            !whistleMark(candidate)
         ) {
-            if (
-                cc.sceneType === "REPLAY_ONLY" ||
-                cc.sceneType === "CROWD_OR_BENCH" ||
-                (cc.sceneType === "GOAL_NORMAL" && !whistleMark(candidate))
-            ) {
-                return [];
-            }
-            const strongLocal =
-                whistleMark(candidate) && (candidate.sceneMetric?.closeContactFrames ?? 0) >= 2;
-            if (cc.sceneType === "ORDINARY_PLAY" && cc.confidence >= 0.8 && !strongLocal) {
-                return [];
-            }
-            ccDemoted = true;
+            return [];
         }
         // 경기 종료 점수판 직전의 단순 중단 패턴 후보 제외
         if (
@@ -1381,14 +1439,27 @@ const reviewScenes = (
         const bareEditorial = hasEd && !corroboratedEditorial(candidate);
         const unobservedFall = unobservedFallHotspot(candidate);
         // 교차 대조 일치 시 쟁점 유형에 맞게 우선순위 승격
+        const hasLocalGround =
+            hasEd ||
+            hotspotMark(candidate) ||
+            whistleMark(candidate) ||
+            (candidate.sceneMetric?.obsCount ?? 0) > 0;
         const ccAgreed =
             !ccDemoted &&
             cc?.verdict === "AGREE" &&
             ISSUE_CROSSCHECK_TYPES.has(cc.sceneType) &&
-            cc.confidence >= 0.65;
+            cc.confidence >= 0.65 &&
+            !celebrationOnlyDisallowed(cc, score.cue(candidate) !== null);
+        // 로컬 근거 없는 순수 스윕 후보는 2차 정밀 대조가 일치한 경우에만 노출
+        if (upperReasons.includes(SWEEP_ORIGIN_REASON) && !hasLocalGround && !ccAgreed) {
+            return [];
+        }
         const ccPromotedKind =
-            ccAgreed && cc && cc.confidence >= 0.7 && kind === "MOTION_REVIEW" && !raised
-                ? cc.sceneType === "FOUL_CONTEST"
+            ccAgreed && cc && kind === "MOTION_REVIEW" && !raised
+                ? cc.sceneType === "FOUL_CONTEST" ||
+                  cc.sceneType === "PENALTY_NON_CALL" ||
+                  cc.sceneType === "HANDBALL_APPEAL" ||
+                  cc.sceneType === "FACE_STRIKE_OR_INJURY"
                     ? "DUEL_CONTACT"
                     : "WHISTLE_STOP"
                 : null;
@@ -1407,7 +1478,7 @@ const reviewScenes = (
                       ? 0
                       : shown === "MOTION_REVIEW"
                         ? 2
-                        : added || bareEditorial || unobservedFall
+                        : added || bareEditorial || (unobservedFall && !corroboratedEditorial(candidate))
                           ? 1
                           : 0
             }
@@ -1425,16 +1496,24 @@ const reviewScenes = (
         const corroborated = corroboratedEditorial(candidate);
         const cc = crossCheck(candidate);
         const ccBoost =
-            cc?.verdict === "AGREE" && cc.confidence >= 0.65
+            cc?.verdict === "AGREE" &&
+            cc.confidence >= 0.65 &&
+            !celebrationOnlyDisallowed(cc, score.cue(candidate) !== null)
                 ? cc.sceneType === "VAR_REVIEW" || cc.sceneType === "GOAL_DISALLOWED_SUSPECT"
                     ? 2500
-                    : cc.sceneType === "OFFSIDE_FLAG" ||
-                        cc.sceneType === "INJURY_STOPPAGE" ||
-                        cc.sceneType === "PROTEST_CONFRONTATION"
-                      ? 1800
-                      : cc.sceneType === "FOUL_CONTEST"
-                        ? 1500
-                        : 0
+                    : cc.sceneType === "FACE_STRIKE_OR_INJURY" ||
+                        cc.sceneType === "HANDBALL_APPEAL" ||
+                        cc.sceneType === "PENALTY_NON_CALL" ||
+                        cc.sceneType === "CARD_SEVERITY_REVIEW"
+                      ? 2200
+                      : cc.sceneType === "OFFSIDE_FLAG" ||
+                          cc.sceneType === "INJURY_STOPPAGE" ||
+                          cc.sceneType === "PROTEST_CONFRONTATION" ||
+                          cc.sceneType === "DELAY_OR_DISSENT_CARD"
+                        ? 1800
+                        : cc.sceneType === "FOUL_CONTEST"
+                          ? 1500
+                          : 0
                 : 0;
         return (
             (upper.includes("BROADCAST_VAR_OVERLAY") && !upper.includes(VAR_WAIT_REASON)
@@ -1457,41 +1536,104 @@ const reviewScenes = (
         first.candidate.index - second.candidate.index;
     // 이름 없는 경합보다 반칙 이름이 붙은 장면을 대표로 고르는 차례
     const unnamed = (entry: SceneEntry): number => (LABEL_KINDS.has(entry.kind) ? 0 : 1);
+    // 로컬 근거 없는 순수 후속 스윕 반응 장면 여부 확인
+    const bareAftermath = (entry: SceneEntry): boolean => {
+        if (
+            entry.kind === "GOAL_REVIEW" ||
+            entry.kind === "MOTION_REVIEW" ||
+            LABEL_KINDS.has(entry.kind)
+        ) {
+            return false;
+        }
+        const upper = (entry.candidate.reasons ?? []).map((item) => item.trim().toUpperCase());
+        if (
+            !upper.includes(SWEEP_ORIGIN_REASON) ||
+            hotspotMark(entry.candidate) ||
+            upper.includes("WHISTLE_CUE") ||
+            upper.includes("BROADCAST_VAR_OVERLAY") ||
+            upper.includes("BROADCAST_REPLAY_ORIGIN") ||
+            upper.includes("PENALTY_PRECEDING_PLAY") ||
+            upper.includes("BROADCAST_STOP_PATTERN")
+        ) {
+            return false;
+        }
+        const cc = crossCheck(entry.candidate);
+        return cc?.verdict === "AGREE" && AFTERMATH_CROSSCHECK_TYPES.has(cc.sceneType);
+    };
+    type DedupEntry = SceneEntry & Readonly<{ clusterEndMs: number }>;
+    // 같은 중단 사건에 연속으로 붙은 순수 후속 반응 스윕 카드 여부 확인
+    const sameAftermath = (lead: DedupEntry, entry: SceneEntry): boolean => {
+        if (!bareAftermath(entry)) return false;
+        if (lead.kind === "GOAL_REVIEW" || lead.kind === "MOTION_REVIEW") return false;
+        if (
+            entry.candidate.startMs < lead.candidate.startMs - 2000 ||
+            entry.candidate.startMs > lead.clusterEndMs + 3000
+        ) {
+            return false;
+        }
+        const entryCc = crossCheck(entry.candidate);
+        const leadCc = crossCheck(lead.candidate);
+        if (leadCc?.verdict === "AGREE" && entryCc && leadCc.sceneType === entryCc.sceneType) {
+            return true;
+        }
+        const leadReasons = (lead.candidate.reasons ?? []).map((item) => item.trim().toUpperCase());
+        return Boolean(
+            (leadCc?.verdict === "AGREE" &&
+                (AFTERMATH_CROSSCHECK_TYPES.has(leadCc.sceneType) ||
+                    leadCc.cues.includes("PLAYER_PROTEST"))) ||
+                leadReasons.includes("BROADCAST_REPLAY_ORIGIN") ||
+                leadReasons.includes("PENALTY_PRECEDING_PLAY") ||
+                leadReasons.includes("BROADCAST_VAR_OVERLAY")
+        );
+    };
     // 점수가 오르지 않은 완료 득점은 따로 표시되므로 비교 대상에만 추가
     const fixed = kept.map(
         (goal): SceneEntry => ({ candidate: goal, kind: "GOAL_REVIEW", group: 0 })
     );
-    const deduped: SceneEntry[] = [];
-    // 새 장면이 기존 장면을 밀어내지 않도록 이름 다음으로 표시 묶음을 비교
+    const deduped: DedupEntry[] = [];
+    // 새 장면이 기존 장면을 밀어내지 않도록 이름 다음으로 표시 묶음과 본문·후속 여부를 비교
     for (const entry of [...tagged].sort(
         (first, second) =>
             unnamed(first) - unnamed(second) ||
             first.group - second.group ||
+            Number(bareAftermath(first)) - Number(bareAftermath(second)) ||
             priority(first) - priority(second) ||
             tie(first, second)
     )) {
-        // 득점 그래픽 직후 득점 구간 끝과 겹치는 리플레이 코너킥 관찰 후보 제외
-        if (
-            entry.kind === "CORNER_PATTERN" &&
-            goals.some(
-                (goal) =>
-                    goal.broadcastCue != null &&
-                    goal.endMs - goal.startMs >= 10000 &&
-                    entry.candidate.startMs >= goal.broadcastCue.startMs - 500 &&
-                    entry.candidate.startMs <= goal.endMs
-            )
-        ) {
-            continue;
-        }
         if (fixed.some((lead) => repeated(lead, entry))) continue;
-        // 같은 장면은 대표 한 장만 남기고 지운 장면의 앞선 묶음을 대표에 넘김
-        const twin = deduped.findIndex((lead) => repeated(lead, entry));
+        // 같은 장면과 연속 후속 반응은 대표 한 장만 남기고 군집 종료 시각만 확장
+        const twin = deduped.findIndex(
+            (lead) => repeated(lead, entry) || sameAftermath(lead, entry)
+        );
         const lead = deduped[twin];
         if (lead) {
-            deduped[twin] = { ...lead, group: Math.min(lead.group, entry.group) };
+            // 대표 카드에 유효 교차 대조가 없으면 흡수된 겹침 카드의 유효 쟁점 대조 결과 승계
+            const leadCc = crossCheck(lead.candidate);
+            const leadHasCc =
+                leadCc !== null &&
+                leadCc.verdict === "AGREE" &&
+                ISSUE_CROSSCHECK_TYPES.has(leadCc.sceneType) &&
+                !contradictoryNoiseCrossCheck(leadCc) &&
+                !celebrationOnlyDisallowed(leadCc, score.cue(lead.candidate) !== null);
+            const entryCc = crossCheck(entry.candidate);
+            const entryAgreed =
+                entryCc !== null &&
+                entryCc.verdict === "AGREE" &&
+                ISSUE_CROSSCHECK_TYPES.has(entryCc.sceneType) &&
+                !celebrationOnlyDisallowed(entryCc, score.cue(entry.candidate) !== null);
+            const mergedCandidate =
+                !leadHasCc && entryAgreed
+                    ? { ...lead.candidate, observation: entryCc }
+                    : lead.candidate;
+            deduped[twin] = {
+                ...lead,
+                candidate: mergedCandidate,
+                group: Math.min(lead.group, entry.group),
+                clusterEndMs: Math.max(lead.clusterEndMs, entry.candidate.endMs)
+            };
             continue;
         }
-        deduped.push(entry);
+        deduped.push({ ...entry, clusterEndMs: entry.candidate.endMs });
     }
     // 묶음과 순위를 지킨 채 점수판이 보이지 않은 장면의 선별 순서만 낮춤
     const ranked = [...deduped].sort(
@@ -1531,8 +1673,8 @@ const reviewScenes = (
         const rawFocus =
             actionFocus !== null
                 ? actionFocus
-                : typeof candidate.whistleMs === "number"
-                  ? candidate.whistleMs - 1500
+                : typeof cues?.whistleMs === "number"
+                  ? cues.whistleMs - 1500
                   : contactFocus !== null
                     ? contactFocus
                     : candidate.anchorMs;
@@ -1584,11 +1726,13 @@ const reviewAssist = (
     }
     const poolById = new Map(all.map((item) => [item.id, item]));
     const goalCuesEntries: Array<[string, SceneCues]> = [];
-    for (const goal of goalCandidates) {
-        const enriched = poolById.get(goal.id) ?? goal;
-        const cues = sceneCues(enriched, goalCandidates, true);
-        if (cues) {
-            goalCuesEntries.push([goal.id, cues]);
+    if (gate.goals) {
+        for (const goal of goalCandidates) {
+            const enriched = poolById.get(goal.id) ?? goal;
+            const cues = sceneCues(enriched, goalCandidates, true);
+            if (cues) {
+                goalCuesEntries.push([goal.id, cues]);
+            }
         }
     }
     const goalCues =
@@ -1597,13 +1741,9 @@ const reviewAssist = (
     const matchedMatchKey =
         completed.find((item) => item.varScopeEvaluation?.provenance.matchKey)?.varScopeEvaluation
             ?.provenance.matchKey ?? null;
-    // 확인된 공식 판례 중 현재 경기와 일치하는 사례를 앞에 배치
-    const precedents = [...officialPrecedents()].sort((first, second) => {
-        const firstMatch = matchedMatchKey !== null && first.matchKey === matchedMatchKey ? 0 : 1;
-        const secondMatch = matchedMatchKey !== null && second.matchKey === matchedMatchKey ? 0 : 1;
-        return firstMatch - secondMatch || second.matchDate.localeCompare(first.matchDate);
-    });
-    // 병기 규정 가이드와 검토 보조 장면 및 공식 판례 묶음 반환
+    // 공식 판례는 업데이트와 정확성 우려로 비워서 반환
+    const precedents: ReviewAssistView["precedents"] = [];
+    // 병기 규정 가이드와 검토 보조 장면 묶음 반환
     return {
         editionNotice: DUAL_EDITION_NOTICE,
         matchedMatchKey,

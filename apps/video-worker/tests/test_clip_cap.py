@@ -1,6 +1,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
+from replay_video.domain.models import Candidate
 from replay_video.infrastructure import evidence
 
 # 영상 절단 없는 길이별 비트 전송률 할당 확인
@@ -120,3 +121,13 @@ def test_short_clip(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="clip-duration-short"):
         # 지정 시간 구간의 영상과 가용 음향을 증거 클립으로 추출
         evidence.clip(tmp_path / "source.mp4", tmp_path / "clip.mp4", 0, 1000)
+
+# 리플레이 제외 및 VAR 대기 화면 후보가 클립 생성 대상에서 빠지는지 확인
+def test_clip_target_excludes_replay_skip_and_var_wait():
+    skipped = Candidate(1, "OTHER", 0, 5_000, 2_000, 0.8, "HIGH", ("BROADCAST_REPLAY_SKIP", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"), (0,))
+    wait = Candidate(2, "OTHER", 5_000, 10_000, 7_000, 0.8, "HIGH", ("VAR_WAIT_SCREEN", "BROADCAST_VAR_OVERLAY"), (1,))
+    revert = Candidate(3, "OTHER", 10_000, 15_000, 12_000, 0.8, "HIGH", ("BROADCAST_SCORE_REVERT", "LOCAL_OBSERVER_EVIDENCE_REQUIRED"), (2,))
+    assert not evidence.clipTarget(skipped)
+    assert not evidence.clipTarget(wait)
+    assert evidence.clipTarget(revert)
+    assert evidence.targetPriority(revert)[0] == 1

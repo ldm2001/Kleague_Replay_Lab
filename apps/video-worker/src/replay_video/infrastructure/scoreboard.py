@@ -21,6 +21,8 @@ CROP_SHAPE = (50, 236)
 CELL_SHAPE = (24, 19)
 CELL_TOP = 4
 CELL_LEFTS = {"LEFT": 79, "RIGHT": 132}
+# 시계와 추가시간 배지가 놓이는 하단 띠 시작 행 정의
+CLOCK_STRIP_TOP = CELL_TOP + CELL_SHAPE[0] + 2
 # 새 점수 확정에 필요한 연속 표본 수와 같은 그림으로 볼 상관 정의
 STATE_SAMPLES = 8
 STATE_MATCH = 0.95
@@ -248,6 +250,9 @@ class ScoreboardReader:
         kernel = np.ones((3, 3), dtype=np.uint8)
         # 전체 표본의 30퍼센트 이상에서 반복된 테두리로 임시 템플릿 생성
         coarse = sum(mask.astype(np.int32) for mask in self.masks()) >= 0.3 * total
+        # 점수가 바뀌는 두 숫자 칸은 고정 테두리 템플릿에서 제외
+        for left in CELL_LEFTS.values():
+            coarse[CELL_TOP : CELL_TOP + CELL_SHAPE[0], left : left + CELL_SHAPE[1]] = False
         if not coarse.any():
             return None
         seeds = [cv2.dilate(mask, kernel)[coarse].mean() >= 0.9 for mask in self.masks()]
@@ -256,6 +261,25 @@ class ScoreboardReader:
         if seed_count < 0.25 * total:
             return None
         # 임시 템플릿과 맞는 표본만으로 굳은 테두리와 늘 비어 있는 자리 계산
+        raw_spread = np.zeros(CROP_SHAPE, dtype=np.int32)
+        for mask, seed in zip(self.masks(), seeds):
+            if seed:
+                raw_spread += cv2.dilate(mask, kernel)
+        # 빽빽한 관중 무늬 표본이 빈 자리를 오염시키지 않도록 임시 씨앗 정제
+        rough_flat = raw_spread <= 0.25 * seed_count
+        upper_rough = rough_flat.copy()
+        upper_rough[CLOCK_STRIP_TOP:, :] = False
+        if upper_rough.any():
+            rough_flat = upper_rough
+        if rough_flat.any():
+            seeds = [
+                bool(seed and mask[rough_flat].mean() <= 0.05)
+                for mask, seed in zip(self.masks(), seeds)
+            ]
+            seed_count = int(sum(seeds))
+            diagnostics["seedSamples"] = seed_count
+            if seed_count < 0.25 * total:
+                return None
         drawn = np.zeros(CROP_SHAPE, dtype=np.int32)
         spread = np.zeros(CROP_SHAPE, dtype=np.int32)
         for mask, seed in zip(self.masks(), seeds):
@@ -263,7 +287,17 @@ class ScoreboardReader:
                 drawn += mask
                 spread += cv2.dilate(mask, kernel)
         hard = drawn >= 0.9 * seed_count
+        # 점수가 바뀌는 두 숫자 칸은 고정 테두리 템플릿에서 제외
+        for left in CELL_LEFTS.values():
+            hard[CELL_TOP : CELL_TOP + CELL_SHAPE[0], left : left + CELL_SHAPE[1]] = False
         flat = spread <= 0.01 * seed_count
+        if not flat.any():
+            flat = spread <= 0.05 * seed_count
+        # 후반 추가시간 배지가 하단 시계 띠를 가려도 표시 판독 유지
+        upper_flat = flat.copy()
+        upper_flat[CLOCK_STRIP_TOP:, :] = False
+        if upper_flat.any():
+            flat = upper_flat
         diagnostics["hardPixels"] = int(hard.sum())
         if diagnostics["hardPixels"] < 400:
             return None

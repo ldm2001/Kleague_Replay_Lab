@@ -7,6 +7,7 @@ import type { MediaView } from "@replay/application";
 import { Footer } from "../../components/Footer";
 import { Header } from "../../components/Header";
 import { UploadPanel } from "../../components/UploadPanel";
+import "./style.css";
 
 // 분석 화면 구성
 export function AnalysisView() {
@@ -40,8 +41,6 @@ export function AnalysisView() {
                 <section className="upload-section analysis-section" aria-labelledby="upload-title">
                     {/* 분석 안내와 파일 선택 영역 */}
                     <div className="upload-intro">
-                        {/* 영상 준비의 안내 문구 표시 */}
-                        <p className="label">Start with your footage</p>
                         {/* 분석할 영상을의 페이지 제목 표시 */}
                         <h1 id="upload-title">
                             분석할 영상을

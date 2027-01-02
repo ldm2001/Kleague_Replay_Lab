@@ -52,6 +52,17 @@ async function exportAnalysis(analysisId) {
             where analysis_id = ${analysisId}::uuid
             order by candidate_index
         `;
+        const shots = await sql`
+            select shot_index as index,
+                   start_ms as "startMs",
+                   end_ms as "endMs",
+                   playback_speed::text as "playbackSpeed",
+                   is_replay as "isReplay",
+                   camera_angle_label as "cameraAngle"
+            from shots
+            where analysis_id = ${analysisId}::uuid
+            order by shot_index
+        `;
         const perceptionRows = await sql`
             select summary->'audio'->'cues' as cues
             from analysis_perception_runs
@@ -62,7 +73,7 @@ async function exportAnalysis(analysisId) {
         const audioCues = Array.isArray(perceptionRows[0]?.cues) ? perceptionRows[0].cues : [];
         const dir = mkdtempSync(join(tmpdir(), "replay-lab-cc-"));
         const file = join(dir, "input.json");
-        writeFileSync(file, JSON.stringify({ candidates, audioCues }, null, 2), "utf8");
+        writeFileSync(file, JSON.stringify({ candidates, shots, audioCues }, null, 2), "utf8");
         return { dir, file };
     } finally {
         await sql.end();

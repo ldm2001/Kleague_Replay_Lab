@@ -67,6 +67,11 @@ describe("AnalysisView", () => {
         expect(screen.getByLabelText("영상 파일")).toBeInTheDocument();
         // 화면의 분석 시작 요소의 화면 표시 확인
         expect(screen.getByRole("button", { name: "분석 시작" })).toBeInTheDocument();
+        // 업로드 화면 하단 푸터 노출 확인
+        expect(screen.getByRole("contentinfo")).toBeInTheDocument();
+        expect(
+            screen.getByText("Copyright © Lee Dong Min. All Rights Reserved.")
+        ).toBeInTheDocument();
     });
 
     // 정밀 분석 완료 전에는 이동하지 않고 최종 완료 뒤 결과 화면으로 이동 확인

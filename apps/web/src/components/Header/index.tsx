@@ -2,18 +2,38 @@
 
 // 화면 구성에 필요한 기능과 공유 자료 형식 읽음
 import * as React from "react";
+import Link from "next/link";
 import { images, path } from "../../assets/image";
+import "./style.css";
 
-// 랜딩과 분석 화면을 구분할 헤더 모드 정의
-type HeaderMode = "landing" | "analysis";
+// 랜딩과 분석 및 아카이브 화면을 구분할 헤더 모드 정의
+type HeaderMode = "landing" | "analysis" | "archive";
+
+// 랜딩 헤더에서 모달로 여는 안내 항목 식별자 정의
+export type LandingInfoId = "tech" | "services" | "rules" | "cases";
+
+// 랜딩 헤더 안내 버튼 목록 생성
+const landingInfoItems: readonly Readonly<{ id: LandingInfoId; label: string }>[] = [
+    { id: "tech", label: "기술 소개" },
+    { id: "services", label: "분석 기능" },
+    { id: "rules", label: "규정" },
+    { id: "cases", label: "검토 범위" }
+];
 
 // 화면 구성에 필요한 읽기 전용 입력 속성 형식 정의
-type Props = Readonly<{ mode: HeaderMode }>;
+type Props = Readonly<{
+    mode: HeaderMode;
+    activeInfo?: LandingInfoId | null;
+    onSelectInfo?: (id: LandingInfoId) => void;
+    onBrandClick?: () => void;
+}>;
 
-// 화면 종류별 헤더
-export function Header({ mode }: Props) {
+// 화면 종류별 헤더 반환
+export function Header({ mode, activeInfo = null, onSelectInfo, onBrandClick }: Props) {
     // 랜딩 모드 확인
     const landing = mode === "landing";
+    // 아카이브 모드 확인
+    const archive = mode === "archive";
     // 헤더 참조
     const header = React.useRef<HTMLElement>(null);
 
@@ -50,91 +70,115 @@ export function Header({ mode }: Props) {
         };
     }, [landing]);
 
-    // 헤더 화면 구성
+    // 브랜드 로고 내부 표시 구성
+    const brandLockup = (
+        <span className="site-logo-lockup">
+            {landing ? (
+                <>
+                    {/* 밝은 리그 로고 이미지 표시 */}
+                    <img
+                        className="site-logo site-logo-light"
+                        data-testid="site-logo"
+                        src={path(images.brandLight)}
+                        alt="K LEAGUE"
+                        decoding="async"
+                    />
+                    {/* 어두운 리그 로고 이미지 표시 */}
+                    <img
+                        className="site-logo site-logo-dark"
+                        src={path(images.brand)}
+                        alt=""
+                        aria-hidden="true"
+                        decoding="async"
+                    />
+                </>
+            ) : (
+                // 리그 로고 이미지 표시
+                <img
+                    className="site-logo"
+                    data-testid="site-logo"
+                    src={path(images.brand)}
+                    alt="K LEAGUE"
+                    decoding="async"
+                />
+            )}
+            {/* 상단 메뉴의 보조 문구 표시 */}
+            <small>Replay Lab</small>
+        </span>
+    );
+
+    // 헤더 화면 구성 반환
     return (
         <header
-            // 실제 화면 요소를 참조에 연결
             ref={header}
             className={landing ? "site-header" : "analysis-topbar"}
             data-scrolled="false"
         >
-            {/* 서비스 홈 이동의 이동 링크 표시 */}
-            <a className="site-brand" href={landing ? "#top" : "/"} aria-label="K리그 판정 보조 홈">
-                {/* 리그 로고와 서비스 이름의 짧은 문구 표시 */}
-                <span className="site-logo-lockup">
-                    {landing ? (
-                        <>
-                            {/* 리그 로고의 이미지 표시 */}
-                            <img
-                                className="site-logo site-logo-light"
-                                data-testid="site-logo"
-                                // 표시할 영상이나 이미지 주소 연결
-                                src={path(images.brandLight)}
-                                // 이미지를 볼 수 없을 때 사용할 설명 연결
-                                alt="K LEAGUE"
-                                // 이미지 해독으로 화면 갱신이 막히지 않도록 지정
-                                decoding="async"
-                            />
-                            {/* 리그 로고의 이미지 표시 */}
-                            <img
-                                className="site-logo site-logo-dark"
-                                // 표시할 영상이나 이미지 주소 연결
-                                src={path(images.brand)}
-                                // 이미지를 볼 수 없을 때 사용할 설명 연결
-                                alt=""
-                                // 장식 요소를 보조 기술의 읽기 대상에서 제외
-                                aria-hidden="true"
-                                // 이미지 해독으로 화면 갱신이 막히지 않도록 지정
-                                decoding="async"
-                            />
-                        </>
-                    ) : (
-                        // 리그 로고의 이미지 표시
-                        <img
-                            className="site-logo"
-                            data-testid="site-logo"
-                            // 표시할 영상이나 이미지 주소 연결
-                            src={path(images.brand)}
-                            // 이미지를 볼 수 없을 때 사용할 설명 연결
-                            alt="K LEAGUE"
-                            // 이미지 해독으로 화면 갱신이 막히지 않도록 지정
-                            decoding="async"
-                        />
-                    )}
-                    {/* 상단 메뉴의 보조 문구 표시 */}
-                    <small>Replay Lab</small>
-                </span>
-            </a>
+            {landing ? (
+                <a
+                    className="site-brand"
+                    href="#top"
+                    aria-label="K리그 판정 보조 홈"
+                    onClick={
+                        onBrandClick
+                            ? (event) => {
+                                  // 해시 이동 대신 열린 안내 창 닫기 실행
+                                  event.preventDefault();
+                                  onBrandClick();
+                              }
+                            : undefined
+                    }
+                >
+                    {brandLockup}
+                </a>
+            ) : (
+                <Link className="site-brand" href="/" aria-label="K리그 판정 보조 홈">
+                    {brandLockup}
+                </Link>
+            )}
 
             {landing ? (
-                <>
-                    {/* 랜딩 메뉴 표시 */}
-                    <nav className="site-nav" aria-label="주요 메뉴">
-                        {/* 솔루션의 이동 링크 표시 */}
-                        <a href="#solutions">솔루션</a>
-                        {/* 분석 기능의 이동 링크 표시 */}
-                        <a href="#services">분석 기능</a>
-                        {/* 규정의 이동 링크 표시 */}
-                        <a href="#rules">규정</a>
-                        {/* 검토 범위의 이동 링크 표시 */}
-                        <a href="#cases">검토 범위</a>
-                        {/* 판례 아카이브의 이동 링크 표시 */}
-                        <a className="site-nav-archive" href="/archive">
-                            판례 아카이브
-                        </a>
-                    </nav>
-                </>
+                <nav className="site-nav" aria-label="주요 메뉴">
+                    {landingInfoItems.map((item) => {
+                        // 현재 선택된 안내 창 여부 확인
+                        const active = activeInfo === item.id;
+                        return (
+                            <button
+                                key={item.id}
+                                type="button"
+                                className={active ? "site-nav-btn is-active" : "site-nav-btn"}
+                                aria-haspopup="dialog"
+                                aria-expanded={active}
+                                aria-controls={active ? "landing-info-dialog" : undefined}
+                                onClick={() => onSelectInfo?.(item.id)}
+                            >
+                                {item.label}
+                            </button>
+                        );
+                    })}
+                    {/* 규정 아카이브 이동 링크 표시 */}
+                    <Link className="site-nav-archive" href="/archive">
+                        규정 아카이브
+                    </Link>
+                </nav>
             ) : (
-                <div className="analysis-actions">
-                    {/* 판례 아카이브 이동 링크 표시 */}
-                    <a className="analysis-back" href="/archive">
-                        판례 아카이브
-                    </a>
+                <nav className="analysis-actions" aria-label="페이지 이동">
+                    {archive ? (
+                        // 현재 페이지 재로딩을 막는 비링크 위치 표시
+                        <span className="analysis-current" aria-current="page">
+                            규정 아카이브
+                        </span>
+                    ) : (
+                        // 규정 아카이브 이동 링크 표시
+                        <Link className="analysis-back" href="/archive">
+                            규정 아카이브
+                        </Link>
+                    )}
                     {/* 홈 화면 복귀 링크 표시 */}
-                    <a className="analysis-back" href="/">
+                    <Link className="analysis-back" href="/">
                         홈으로
-                    </a>
-                </div>
+                    </Link>
+                </nav>
             )}
         </header>
     );

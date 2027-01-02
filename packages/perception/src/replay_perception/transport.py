@@ -14,8 +14,6 @@ import ssl
 import subprocess
 # 실행 경로와 표준 입출력을 다룰 도구 읽음
 import sys
-# 파일 경로를 운영체제에 맞춰 다룰 도구 읽음
-from pathlib import Path
 # 입출력 자료형과 호출 규약 읽음
 from typing import Any, BinaryIO, Sequence
 # 웹 주소 처리 오류 관련 함수와 자료형 읽음

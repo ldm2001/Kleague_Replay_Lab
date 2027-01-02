@@ -11,17 +11,18 @@ describe("Footer", () => {
         cleanup();
     });
 
-    it("prefixes landing hash links with root slash", () => {
+    it("renders minimal brand summary and copyright without menu links", () => {
         // 푸터 렌더링
         render(<Footer />);
-        // 모든 푸터 링크의 주소 수집
-        const links = screen.getAllByRole("link");
-        const hrefs = links.map((link) => link.getAttribute("href") ?? "");
-
-        // 하위 경로에서도 동작하도록 맨 앞이 해시 단독인 링크가 없음 확인
-        expect(hrefs.some((href) => href.startsWith("#"))).toBe(false);
-        expect(hrefs).toEqual(
-            expect.arrayContaining(["/#solutions", "/#rules", "/#cases", "/#top", "/analyze"])
-        );
+        // 서비스 이름과 설명 및 안내 문구와 저작권 표기 확인
+        expect(screen.getByText("K LEAGUE Replay Lab")).toBeInTheDocument();
+        expect(
+            screen.getByText("영상 근거와 공개 규정을 비교하는 판정 보조 시스템")
+        ).toBeInTheDocument();
+        expect(screen.getByText("공식 판정이 아닌 기술적 보조 의견입니다")).toBeInTheDocument();
+        expect(screen.getByText("Copyright © Lee Dong Min. All Rights Reserved.")).toBeInTheDocument();
+        // 불필요한 메뉴 내비게이션과 링크가 제거됐는지 확인
+        expect(screen.queryByRole("navigation", { name: "푸터 메뉴" })).not.toBeInTheDocument();
+        expect(screen.queryAllByRole("link")).toHaveLength(0);
     });
 });

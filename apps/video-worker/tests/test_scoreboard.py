@@ -201,6 +201,54 @@ def test_dense_texture():
     assert observed["spans"] == [{"startMs": moment(60), "endMs": moment(1059)}]
     assert observed["diagnostics"]["presentSamples"] == 1000
 
+# 긴 관중 무늬 구간이 섞여도 씨앗 정제로 점수 칸 판독을 유지하는지 확인
+def test_prolonged_crowd_texture_does_not_poison_flat():
+    reader = footage(
+        (60, {}), (200, shown("0", "0")), (80, {"noise": True}), (200, shown("1", "0")), (45, {})
+    )
+    observed = reader.observation(1)
+    assert observed["status"] == "OBSERVED"
+    assert observed["diagnostics"]["presentSamples"] == 400
+    assert observed["changes"] == [{"atMs": moment(340), "cell": "LEFT", "restores": False}]
+
+# 후반 추가시간 배지가 하단 시계 띠에 나타나도 점수 상승과 되돌림을 유지하는지 확인
+def test_added_time_badge_in_clock_strip_keeps_presence_and_reverts():
+    reader = ScoreboardReader()
+    index = 0
+    for samples, left, right, added in (
+        (30, None, None, False),
+        (120, "0", "0", False),
+        (120, "1", "1", False),
+        (60, "2", "1", True),
+        (60, "1", "1", True),
+        (30, None, None, False),
+    ):
+        for _ in range(samples):
+            frame = scene(index, score=(left, right) if left is not None else None)
+            if added:
+                cv2.rectangle(frame, (183, 54), (228, 66), (245, 245, 245), -1)
+                cv2.putText(
+                    frame, "+5", (187, 64), cv2.FONT_HERSHEY_DUPLEX, 0.38, (20, 20, 20), 1, cv2.LINE_AA
+                )
+            reader.frame(frame, moment(index))
+            index += 1
+    observed = reader.observation(1)
+    assert observed["status"] == "OBSERVED"
+    assert [(item["atMs"], item["cell"], item["restores"]) for item in observed["changes"]] == [
+        (moment(150), "LEFT", False),
+        (moment(150), "RIGHT", False),
+        (moment(270), "LEFT", False),
+        (moment(330), "LEFT", True),
+    ]
+
+# 뒤늦은 0에서 1 변화가 고정 테두리 템플릿에 막히지 않는지 확인
+def test_late_goal_zero_to_one_not_rejected_by_hard_template():
+    reader = footage((30, {}), (240, shown("0", "0")), (25, shown("1", "0")), (30, {}))
+    observed = reader.observation(1)
+    assert observed["status"] == "OBSERVED"
+    assert observed["diagnostics"]["presentSamples"] == 265
+    assert observed["changes"] == [{"atMs": moment(270), "cell": "LEFT", "restores": False}]
+
 # 깜빡이는 표시만 있는 영상의 구간 없음 확인
 def test_flash_only():
     parts = [part for _ in range(20) for part in ((5, shown()), (10, {}))]

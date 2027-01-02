@@ -78,6 +78,11 @@ describe("ResultView", () => {
         );
         // 화면의 장면 캐러셀 요소의 화면 표시 확인
         expect(screen.getByLabelText("장면 캐러셀")).toBeInTheDocument();
+        // 결과 화면 하단 푸터 노출 확인
+        expect(screen.getByRole("contentinfo")).toBeInTheDocument();
+        expect(
+            screen.getByText("Copyright © Lee Dong Min. All Rights Reserved.")
+        ).toBeInTheDocument();
     });
 
     // 결과 오류 화면 확인
@@ -100,6 +105,47 @@ describe("ResultView", () => {
             "href",
             "/analyze"
         );
+        // 보관 만료 안내와 본문 카드 아카이브 링크 확인
+        expect(screen.getByText("보관 만료 · 결과 없음")).toBeInTheDocument();
+        expect(
+            within(screen.getByRole("main")).getByRole("link", { name: "규정 아카이브" })
+        ).toHaveAttribute("href", "/archive");
+    });
+
+    // 영구 오류 세션 만료 안내와 다시 시도 미노출 확인
+    it("401 session error guidance hides retry button", async () => {
+        // 세션 만료 401 응답 구성
+        vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+            new Response(JSON.stringify({ kind: "UNAUTHORIZED" }), { status: 401 })
+        );
+        render(<ResultView analysisId={ANALYSIS} />);
+
+        // 세션 만료 안내 문구 표시와 무의미한 다시 시도 버튼 숨김 확인
+        expect(await screen.findByText("세션 만료 · 접근 제한")).toBeInTheDocument();
+        expect(screen.getByText(/업로드한 브라우저 세션에서만 24시간/)).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "다시 시도" })).not.toBeInTheDocument();
+    });
+
+    // 일시 오류 안내와 다시 시도 복구 확인
+    it("500 transient error shows retry and recovers", async () => {
+        // 첫 조회 500 후 재시도 성공 응답 구성
+        const network = vi
+            .spyOn(globalThis, "fetch")
+            .mockResolvedValueOnce(
+                new Response(JSON.stringify({ kind: "UNAVAILABLE" }), { status: 500 })
+            )
+            .mockResolvedValueOnce(new Response(JSON.stringify(view), { status: 200 }));
+        render(<ResultView analysisId={ANALYSIS} />);
+
+        // 일시 연결 오류 안내 확인
+        expect(await screen.findByText("일시 연결 오류")).toBeInTheDocument();
+
+        // 다시 시도 클릭 시 재조회 후 정상 결과 전환 확인
+        fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
+        await waitFor(() =>
+            expect(screen.getByRole("heading", { name: "영상 검토 결과" })).toBeInTheDocument()
+        );
+        expect(network).toHaveBeenCalledTimes(2);
     });
 
     it("zero-config result view", async () => {
@@ -439,6 +485,48 @@ describe("ResultView", () => {
             );
         }
     );
+
+    it("hides AssistPanel review scenes fallback on failed analysis", async () => {
+        vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+            new Response(
+                JSON.stringify({
+                    ...view,
+                    resultPolicy: "COMPLETED_ONLY",
+                    candidates: [],
+                    evaluatedCount: 0,
+                    completedScopeCount: 0,
+                    judgmentStatus: "NOT_EVALUATED",
+                    status: "FAILED",
+                    stage: "FAILED",
+                    failureCode: "WORKER_ERROR",
+                    reviewAssist: {
+                        editionNotice: DUAL_EDITION_NOTICE,
+                        matchedMatchKey: null,
+                        ruleGuides: reviewRuleGuides(),
+                        reviewScenes: [
+                            {
+                                id: "stale-stage1-scene",
+                                index: 1,
+                                kind: "WHISTLE_STOP",
+                                title: "휘슬·중단 전후 구간",
+                                summary: "실패한 분석의 1단계 장면",
+                                startMs: 10_000,
+                                endMs: 18_000,
+                                focusMs: 14_000,
+                                recommendedTopics: ["FOUL_JUDGMENT"],
+                                evidence: [{ evidenceId: "c1", kind: "CLIP" }]
+                            }
+                        ],
+                        precedents: []
+                    }
+                })
+            )
+        );
+        render(<ResultView analysisId={ANALYSIS} />);
+        await screen.findByRole("heading", { name: "영상 처리를 완료하지 못했습니다" });
+        expect(screen.queryByText(/검토해볼 영상 장면/)).not.toBeInTheDocument();
+        expect(screen.queryByText("휘슬·중단 전후 구간")).not.toBeInTheDocument();
+    });
 
     it("review-assist panel beside results", async () => {
         // 완료 결과와 분리된 검토 보조 묶음을 함께 내려주는 응답 구성

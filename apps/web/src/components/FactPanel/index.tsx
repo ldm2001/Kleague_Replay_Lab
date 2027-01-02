@@ -4,6 +4,7 @@
 import * as React from "react";
 import type { CandidateView } from "@replay/application";
 import { reviewFacts, reviewFields, reviewValues } from "./model";
+import "./style.css";
 
 // 현재 결과 화면에는 연결하지 않는 과거 수동 검토 경로
 // 기존 이력과 테스트 호환을 위해 파일을 보존

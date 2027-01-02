@@ -132,8 +132,10 @@ export const upload = async (
         return json({ kind: "INVALID_REQUEST" }, 400);
     }
 
+    // 기존 세션 쿠키 토큰 확인
+    const current = token(request);
     // 기존 세션 조회
-    let record = await dependencies.lookup(token(request) ?? "");
+    let record = await dependencies.lookup(current ?? "");
     // 새 세션 기본값
     let issued: SessionGrant | null = null;
     // 세션 존재 확인
@@ -147,11 +149,13 @@ export const upload = async (
     // 익명 세션을 포함한 업로드 입력 구성
     // 업로드 유스케이스 호출
     const result = await dependencies.upload({ ...input, anonymousSessionId: record.sessionId });
+    // 새 발급 또는 업로드 허가 생성 시 쿠키 유효 기간 갱신
+    const refreshed = issued?.token ?? (result.kind === "CREATED" ? current : null);
     // 업로드 결과 응답
     return json(
         result,
         uploadStatus(result),
-        issued ? { "set-cookie": cookie(issued.token, dependencies.session.ttlMs) } : undefined
+        refreshed ? { "set-cookie": cookie(refreshed, dependencies.session.ttlMs) } : undefined
     );
 };
 
@@ -161,8 +165,10 @@ export const completion = async (
     params: Readonly<{ intentId: string }>,
     dependencies: UploadApiDependencies,
 ): Promise<Response> => {
+    // 기존 세션 쿠키 토큰 확인
+    const current = token(request);
     // 세션 쿠키 확인
-    const record = await dependencies.lookup(token(request) ?? "");
+    const record = await dependencies.lookup(current ?? "");
     // 세션 권한 확인
     if (!record) {
         // 인증 실패 응답
@@ -177,6 +183,12 @@ export const completion = async (
         // 업로드 허가 기록의 식별자
         uploadIntentId: params.intentId,
     });
-    // 완료 결과 응답
-    return json(result, completionStatus(result));
+    // 완료 결과 응답과 세션 쿠키 갱신
+    return json(
+        result,
+        completionStatus(result),
+        current && result.kind === "COMPLETED"
+            ? { "set-cookie": cookie(current, dependencies.session.ttlMs) }
+            : undefined
+    );
 };

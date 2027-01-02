@@ -438,4 +438,51 @@ describeDatabase("PostgreSQL upload repository", () => {
         // 자산 개수 개수의 기대값 0 일치 확인
         expect(assetCount?.count).toBe("0");
     });
+
+    it("session expiry extension on upload", async () => {
+        // 만료 직전 세션 구성
+        const expiringAt = "2030-01-01T12:10:00.000Z";
+        const shortSession = await sessionRow({ expiresAt: expiringAt });
+        // 업로드 의도 생성으로 의도 만료 시각까지 연장 확인
+        const created = await repository.intent(request(shortSession));
+        expect(created.kind).toBe("CREATED");
+        if (created.kind !== "CREATED") return;
+        intents.push(created.uploadIntentId);
+        const [afterIntent] = await database.sql<{ expires_at: string }[]>`
+            select expires_at from anonymous_sessions where id = ${shortSession}
+        `;
+        expect(new Date(afterIntent!.expires_at).toISOString()).toBe(uploadExpiresAt);
+
+        // 업로드 완료로 원본 보존 기한까지 연장 확인
+        const [intent] = await database.sql<{ object_key: string }[]>`
+            select object_key from upload_intents where id = ${created.uploadIntentId}
+        `;
+        const done = await repository.completion(
+            completion(shortSession, created.uploadIntentId, intent!.object_key)
+        );
+        expect(done.kind).toBe("COMPLETED");
+        const [afterCompletion] = await database.sql<{ expires_at: string }[]>`
+            select expires_at from anonymous_sessions where id = ${shortSession}
+        `;
+        expect(new Date(afterCompletion!.expires_at).toISOString()).toBe(sourceExpiresAt);
+
+        // 더 긴 기존 세션 만료 시각이 줄어들지 않는지 확인
+        const longerAt = "2030-01-02T00:00:00.000Z";
+        const longSession = await sessionRow({ expiresAt: longerAt });
+        const longCreated = await repository.intent(request(longSession));
+        expect(longCreated.kind).toBe("CREATED");
+        if (longCreated.kind !== "CREATED") return;
+        intents.push(longCreated.uploadIntentId);
+        const [longIntent] = await database.sql<{ object_key: string }[]>`
+            select object_key from upload_intents where id = ${longCreated.uploadIntentId}
+        `;
+        const longDone = await repository.completion(
+            completion(longSession, longCreated.uploadIntentId, longIntent!.object_key)
+        );
+        expect(longDone.kind).toBe("COMPLETED");
+        const [afterLong] = await database.sql<{ expires_at: string }[]>`
+            select expires_at from anonymous_sessions where id = ${longSession}
+        `;
+        expect(new Date(afterLong!.expires_at).toISOString()).toBe(longerAt);
+    });
 });

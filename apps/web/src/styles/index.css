@@ -1,25 +1,310 @@
+@font-face {
+    font-family: "Pretendard";
+    src: url("/fonts/Pretendard-Regular.subset.woff2") format("woff2");
+    font-weight: 400;
+    font-style: normal;
+    font-display: swap;
+}
+@font-face {
+    font-family: "Pretendard";
+    src: url("/fonts/Pretendard-Medium.subset.woff2") format("woff2");
+    font-weight: 500;
+    font-style: normal;
+    font-display: swap;
+}
+@font-face {
+    font-family: "Pretendard";
+    src: url("/fonts/Pretendard-SemiBold.subset.woff2") format("woff2");
+    font-weight: 600;
+    font-style: normal;
+    font-display: swap;
+}
+@font-face {
+    font-family: "Pretendard";
+    src: url("/fonts/Pretendard-Bold.subset.woff2") format("woff2");
+    font-weight: 700;
+    font-style: normal;
+    font-display: swap;
+}
+@font-face {
+    font-family: "Pretendard";
+    src: url("/fonts/Pretendard-ExtraBold.subset.woff2") format("woff2");
+    font-weight: 800;
+    font-style: normal;
+    font-display: swap;
+}
+@font-face {
+    font-family: "Pretendard Fallback";
+    src: local("Apple SD Gothic Neo"), local("Malgun Gothic"), local("Arial");
+    size-adjust: 100.5%;
+    ascent-override: 95%;
+    descent-override: 24%;
+    line-gap-override: 0%;
+}
+
 :root {
     color-scheme: light;
     background: #f6f8fc;
     color: #15203d;
-    font-family: Inter, "Noto Sans KR", ui-sans-serif, system-ui, sans-serif;
+    --font-sans: "Pretendard", "Pretendard Fallback", -apple-system, BlinkMacSystemFont,
+        "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", ui-sans-serif, system-ui,
+        sans-serif;
+    --text-display: clamp(2.25rem, 5vw, 4.25rem);
+    --text-page: clamp(1.875rem, 3.6vw, 2.75rem);
+    --text-section: clamp(1.5rem, 2.6vw, 2.25rem);
+    --text-heading: 1.25rem;
+    --text-subhead: 1rem;
+    --text-body: 0.9375rem;
+    --text-ui: 0.875rem;
+    --text-meta: 0.8125rem;
+    --text-caption: 0.75rem;
+    --leading-display: 1.12;
+    --leading-heading: 1.3;
+    --leading-body: 1.65;
+    --tracking-display: -0.03em;
+    --tracking-heading: -0.02em;
+    --tracking-ui: -0.01em;
+    font-family: var(--font-sans);
     --navy: #15203d;
     --blue: #0c36d7;
-    --muted: #7a879d;
+    --muted: #526077;
     --line: #e2e7ef;
     --surface: #ffffff;
     --accent: #e64957;
     --soft-blue: #eef4ff;
-    --green: #48aa68;
+    --green: #1d7a42;
+    /* 중립 텍스트·표면·테두리 토큰 */
+    --ink: #0f172a;
+    --ink-body: #1e293b;
+    --ink-secondary: #334155;
+    --ink-muted: #475569;
+    --ink-subtle: #64748b;
+    --page-bg: #f3f6fb;
+    --surface-subtle: #f8fafc;
+    --surface-tint: #f8fbff;
+    --line-subtle: #e2e8f0;
+    --line-strong: #cbd5e1;
+    --line-muted: #94a3b8;
+    --line-soft: #edf2f7;
+    /* 브랜드·상호작용 토큰 */
+    --brand-blue: #1d4ed8;
+    --brand-blue-strong: #2563eb;
+    --brand-blue-bright: #3b82f6;
+    --brand-blue-focus: #4f7df3;
+    --brand-blue-soft: #eff6ff;
+    --brand-blue-border: #bfdbfe;
+    --brand-blue-ring: #dbeafe;
+    --brand-green-ink: #166534;
+    --brand-green-soft: #effaf1;
+    --brand-green-ring: #dff2e3;
+    /* 영상 재생기 다크 크롬 토큰 */
+    --player-bg: #0b152a;
+    --player-surface: #0f1d38;
+    --player-deep: #071126;
+    --player-control: #1e293b;
+    --player-ink: #f8fafc;
+    --player-muted: #cbd5e1;
+    --player-subtle: #94a3b8;
+    --player-focus-dot: #fbbf24;
+    --player-whistle-dot: #60a5fa;
+    /* 의미론적 상태 톤 토큰 */
+    --tone-info-bg: #eff6ff;
+    --tone-info-ink: #1d4ed8;
+    --tone-info-border: #bfdbfe;
+    --tone-safe-bg: #f0fdf4;
+    --tone-safe-ink: #15803d;
+    --tone-safe-border: #bbf7d0;
+    --tone-safe-dot: #16a34a;
+    --tone-warn-bg: #fffbeb;
+    --tone-warn-bg-soft: #fffdf5;
+    --tone-warn-bg-strong: #fef3c7;
+    --tone-warn-ink: #b45309;
+    --tone-warn-ink-strong: #92400e;
+    --tone-warn-ink-deep: #78350f;
+    --tone-warn-border: #fde68a;
+    --tone-warn-border-strong: #fcd34d;
+    --tone-warn-dot: #d97706;
+    --tone-danger-bg: #fff1f2;
+    --tone-danger-ink: #be123c;
+    --tone-danger-border: #fecdd3;
+    --tone-danger-dot: #dc2626;
 }
 
 * {    box-sizing: border-box;    }
 html {    scroll-behavior: smooth;    }
-body {    margin: 0;    min-width: 320px;    background: #f6f8fc;    color: var(--navy);    }
-body, button, input, select {    font: inherit;    }
+body {
+    margin: 0;
+    min-width: 320px;
+    background: #f6f8fc;
+    color: var(--navy);
+    font-family: var(--font-sans);
+    font-size: var(--text-body);
+    line-height: var(--leading-body);
+    word-break: keep-all;
+    overflow-wrap: break-word;
+    text-wrap: pretty;
+}
+h1, h2, h3 {    text-wrap: balance;    }
+:lang(en) {
+    word-break: normal;
+    overflow-wrap: break-word;
+}
+::selection {
+    background: var(--brand-blue-ring);
+    color: var(--ink);
+}
+body, button, input, select {    font-family: inherit;    }
 a {    color: inherit;    text-decoration: none;    }
 a, button, label, select {    -webkit-tap-highlight-color: transparent;    }
 button {    cursor: pointer;    }
+
+/* 장면 상세와 규정 패널 공용 검사 단계 및 단서 칩 기본 정의 */
+.fact-chip-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+.scene-check-tag {
+    flex: none;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 800;
+}
+.scene-check-tag.tone-info {
+    background: var(--tone-info-bg);
+    color: var(--tone-info-ink);
+}
+.scene-check-tag.tone-safe {
+    background: var(--tone-safe-bg);
+    color: var(--tone-safe-ink);
+}
+.scene-check-tag.tone-warn {
+    background: var(--tone-warn-bg);
+    color: var(--tone-warn-ink);
+}
+.scene-check-tag.tone-danger {
+    background: var(--tone-danger-bg);
+    color: var(--tone-danger-ink);
+}
+.studio-card-top {
+    display: grid;
+    gap: 5px;
+}
+.studio-card-top h2 {
+    margin: 0;
+    color: var(--ink);
+    font-size: 14.8px;
+    font-weight: 800;
+    letter-spacing: -0.025em;
+    line-height: 1.3;
+}
+.studio-step-stack {
+    display: grid;
+    gap: 6px;
+}
+.studio-step-item {
+    display: grid;
+    gap: 4px;
+    padding: 8px 10px;
+    border: 1px solid var(--line-subtle);
+    border-radius: 10px;
+    background: var(--surface-subtle);
+}
+.studio-step-item.rule {
+    border-color: var(--tone-warn-border);
+    background: var(--tone-warn-bg-soft);
+}
+.studio-step-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+.evidence-num {
+    display: inline-grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 17px;
+    height: 17px;
+    border-radius: 50%;
+    background: var(--ink);
+    color: var(--surface);
+    font-size: 10px;
+    font-weight: 800;
+}
+.studio-step-head strong {
+    color: var(--ink);
+    font-size: 12px;
+    font-weight: 800;
+}
+.studio-rule-pill {
+    flex: 1 0 100%;
+    margin-left: 23px;
+    color: var(--tone-warn-ink);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.3;
+}
+.studio-step-item > p {
+    max-width: 68ch;
+    margin: 0;
+    color: var(--ink-secondary);
+    font-size: var(--text-caption);
+    line-height: 1.5;
+}
+.studio-outcome-list {
+    display: grid;
+    gap: 4px;
+    margin: 2px 0 0;
+    padding: 0;
+    list-style: none;
+}
+.studio-outcome-row {
+    display: grid;
+    gap: 1px;
+    padding: 6px 9px;
+    border: 1px solid var(--line-subtle);
+    border-radius: 8px;
+    background: var(--surface);
+}
+.studio-outcome-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--ink);
+    font-size: 11.7px;
+    font-weight: 800;
+    line-height: 1.25;
+}
+.outcome-dot {
+    width: 6px;
+    height: 6px;
+    flex-shrink: 0;
+    border-radius: 50%;
+}
+.studio-outcome-row.tone-safe .outcome-dot {
+    background: var(--tone-safe-dot);
+}
+.studio-outcome-row.tone-warn .outcome-dot {
+    background: var(--tone-warn-dot);
+}
+.studio-outcome-row.tone-danger .outcome-dot {
+    background: var(--tone-danger-dot);
+}
+.studio-outcome-row.tone-info .outcome-dot {
+    background: var(--brand-blue-strong);
+}
+.studio-outcome-row p {
+    max-width: 68ch;
+    margin: 0;
+    color: var(--ink-muted);
+    font-size: var(--text-caption);
+    line-height: 1.5;
+}
 
 @media (prefers-reduced-motion: reduce) {
     html {    scroll-behavior: auto;    }

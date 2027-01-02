@@ -1,19 +1,20 @@
+"use client";
+
 // 화면 구성에 필요한 기능과 공유 자료 형식 읽음
 import * as React from "react";
-import { Footer } from "../../components/Footer";
 import { CaseSlider } from "../../components/CaseSlider";
-import { FloatingTools } from "../../components/FloatingTools";
-import { PreFooter } from "../../components/PreFooter";
-import { Header } from "../../components/Header";
-import { HeroMotion } from "../../components/HeroMotion";
-import { Reveal } from "../../components/Reveal";
+import { Header, type LandingInfoId } from "../../components/Header";
 import { SolutionDeck } from "../../components/SolutionDeck";
 import { images, path } from "../../assets/image";
+import "./style.css";
 
 // 분석 기능 카드 데이터
 const services = [
     { title: "판정 후보 탐지", text: "파울과 핸드볼과 차징과 득점 취소 장면을 후보로 모읍니다." },
-    { title: "IFAB와 K리그 요강 대조", text: "검증된 대회 출처에 맞는 규정 판본을 대조하고 미확인 판본은 함께 병기합니다." },
+    {
+        title: "IFAB와 K리그 요강 대조",
+        text: "검증된 대회 출처에 맞는 규정 판본을 대조하고 미확인 판본은 함께 병기합니다.",
+    },
     { title: "근거 프레임과 클립", text: "장면 전후의 실제 영상을 결과와 함께 보여줍니다." },
     { title: "낮은 확신도 표시", text: "판단이 어려운 장면을 숨기지 않고 확인 대상으로 남깁니다." },
     { title: "VAR 검토 범위", text: "검토 범주와 문턱과 절차를 분리해 설명합니다." },
@@ -30,7 +31,7 @@ const cases = [
         // 카드 색상 구분 연결
         tone: "blue",
         // 카드 이미지 주소 연결
-        image: images.review.foul
+        image: images.review.foul,
     },
     {
         // 카드 제목 연결
@@ -40,7 +41,7 @@ const cases = [
         // 카드 색상 구분 연결
         tone: "red",
         // 카드 이미지 주소 연결
-        image: images.review.handball
+        image: images.review.handball,
     },
     {
         // 카드 제목 연결
@@ -50,7 +51,7 @@ const cases = [
         // 카드 색상 구분 연결
         tone: "green",
         // 카드 이미지 주소 연결
-        image: images.review.charging
+        image: images.review.charging,
     },
     {
         // 카드 제목 연결
@@ -60,8 +61,8 @@ const cases = [
         // 카드 색상 구분 연결
         tone: "violet",
         // 카드 이미지 주소 연결
-        image: images.review.goal
-    }
+        image: images.review.goal,
+    },
 ] as const;
 
 // 결과 읽기 순서 데이터
@@ -72,20 +73,99 @@ const help = [
     { number: "04", title: "판정 결과 읽기", text: "관측 판정과 규정 적용 결과를 비교" },
 ] as const;
 
-// 랜딩 화면 구성
-// 랜딩 화면 표시
-export function LandingView() {
-    // 랜딩 전체 화면 반환
-    return (
-        <div className="site-shell">
-            {/* 공통 헤더 표시 */}
-            <Header mode="landing" />
+// 안내 창 항목별 제목과 설명 사전 생성
+const modalMeta: Readonly<Record<LandingInfoId, Readonly<{ title: string; description: string }>>> = {
+    tech: {
+        title: "어떻게 분석하나요?",
+        description:
+            "하이라이트 영상 한 편을 올리면 영상·음향·경기장 좌표·규정 엔진이 4단계로 협력해 확인이 필요한 장면을 추려냅니다.",
+    },
+    services: {
+        title: "주요 분석 기능",
+        description: "판정 확인에 필요한 기능을 하나의 흐름으로 연결합니다.",
+    },
+    rules: {
+        title: "판정 근거를 한눈에 보기",
+        description: "결과를 읽는 순서를 고정해 장면과 규정의 차이를 놓치지 않습니다.",
+    },
+    cases: {
+        title: "주요 검토 범위",
+        description: "확정 판정이 아니라 영상과 규정에 기반한 보조 의견을 제공합니다.",
+    },
+};
 
-            {/* 서비스 소개의 본문 영역 표시 */}
+// 랜딩 화면 구성 반환
+export function LandingView() {
+    // 현재 열린 안내 창 식별자 상태 관리
+    const [activeInfo, setActiveInfo] = React.useState<LandingInfoId | null>(null);
+    // 창을 연 요소 참조 보관
+    const openerRef = React.useRef<HTMLElement | null>(null);
+    // 열린 안내 창 참조 보관
+    const dialogRef = React.useRef<HTMLElement | null>(null);
+    // 안내 창 본문 스크롤 영역 참조 보관
+    const bodyRef = React.useRef<HTMLDivElement | null>(null);
+    // 이전 열림 상태 보관
+    const wasOpenRef = React.useRef(false);
+
+    // 지정 안내 창 열기 처리
+    const openInfo = React.useCallback(
+        (id: LandingInfoId) => {
+            // 처음 열릴 때만 포커스를 복원할 버튼 보관
+            if (activeInfo === null && document.activeElement instanceof HTMLElement) {
+                openerRef.current = document.activeElement;
+            }
+            setActiveInfo(id);
+        },
+        [activeInfo]
+    );
+
+    // 열린 안내 창 닫기 처리
+    const closeInfo = React.useCallback(() => {
+        setActiveInfo(null);
+    }, []);
+
+    // 창 열림 상태에 따른 포커스와 키보드 및 배경 스크롤 제어
+    React.useEffect(() => {
+        if (activeInfo !== null) {
+            if (!wasOpenRef.current) {
+                wasOpenRef.current = true;
+                dialogRef.current?.focus();
+            }
+            if (bodyRef.current) bodyRef.current.scrollTop = 0;
+            document.body.classList.add("landing-modal-open");
+            const onKeyDown = (event: KeyboardEvent) => {
+                if (event.key === "Escape") closeInfo();
+            };
+            globalThis.addEventListener("keydown", onKeyDown);
+            return () => {
+                document.body.classList.remove("landing-modal-open");
+                globalThis.removeEventListener("keydown", onKeyDown);
+            };
+        }
+        if (wasOpenRef.current) {
+            wasOpenRef.current = false;
+            openerRef.current?.focus();
+        }
+    }, [activeInfo, closeInfo]);
+
+    // 현재 선택된 안내 창 제목과 설명 조회
+    const current = activeInfo ? modalMeta[activeInfo] : null;
+
+    // 전체 화면 영웅 랜딩과 헤더 안내 창 구성 반환
+    return (
+        <div className="site-shell is-landing-only">
+            {/* 공통 헤더 표시 */}
+            <Header
+                mode="landing"
+                activeInfo={activeInfo}
+                onSelectInfo={openInfo}
+                onBrandClick={closeInfo}
+            />
+
+            {/* 단일 전체 화면 영웅 영역 표시 */}
             <main>
-                {/* 첫 화면 영웅 영역 */}
-                <HeroMotion id="top" aria-labelledby="hero-title">
-                    {/* 첫 화면 배경 이미지의 이미지 표시 */}
+                <section className="hero" id="top" aria-labelledby="hero-title">
+                    {/* 첫 화면 배경 이미지 표시 */}
                     <img
                         className="hero-art"
                         data-testid="hero-art"
@@ -100,155 +180,125 @@ export function LandingView() {
                         // 첫 화면 핵심 이미지의 읽기 우선순위 지정
                         fetchPriority="high"
                     />
-                    {/* 화면 진입 효과 표시 */}
-                    <Reveal className="hero-copy">
-                        {/* 서비스 소개 부제의 안내 문구 표시 */}
-                        <p className="hero-kicker">K리그 경기 영상 판정 보조</p>
-                        {/* 경기 판정의의 페이지 제목 표시 */}
+                    {/* 영웅 제목과 핵심 시작 버튼 묶음 표시 */}
+                    <div className="hero-copy">
                         <h1 id="hero-title">
                             경기 판정의
                             <br /> <span>새로운 근거를 열다</span>
                         </h1>
-                        {/* 서비스 소개의 안내 문구 표시 */}
                         <p>
                             하이라이트 영상 속 판정 장면을 찾고
                             <br />
                             영상 근거와 IFAB와 K리그 규정을 함께 확인합니다.
                         </p>
-                        {/* 영상 분석 시작의 이동 링크 표시 */}
                         <a className="hero-cta" href="/analyze">
                             영상 분석 시작하기 <span aria-hidden="true">→</span>
                         </a>
-                    </Reveal>
-                    {/* 솔루션 구역 이동의 이동 링크 표시 */}
-                    <a className="hero-scroll" href="#solutions" aria-label="주요 솔루션으로 이동">
-                        ⌄
-                    </a>
-                </HeroMotion>
-
-                {/* 주요 솔루션 영역 */}
-                <section
-                    className="section solutions"
-                    id="solutions"
-                    // 화면 영역을 설명할 제목 요소 연결
-                    aria-labelledby="solutions-title"
-                >
-                    {/* 화면 진입 효과 표시 */}
-                    <Reveal className="section-heading center">
-                        {/* 주요 솔루션의 구역 제목 표시 */}
-                        <h2 id="solutions-title">주요 솔루션</h2>
-                        {/* 영상에서 판정 근거를 확인하는 솔루션 소개 표시 */}
-                        <p>영상 한 편으로 판정에 필요한 근거를 단계별로 확인합니다.</p>
-                    </Reveal>
-                    {/* 화면 진입 효과 표시 */}
-                    <Reveal delay={200}>
-                        {/* 솔루션 탭 표시 */}
-                        <SolutionDeck />
-                    </Reveal>
-                </section>
-
-                {/* 주요 분석 기능 영역 */}
-                <section
-                    className="section services"
-                    id="services"
-                    // 화면 영역을 설명할 제목 요소 연결
-                    aria-labelledby="services-title"
-                >
-                    {/* 화면 진입 효과 표시 */}
-                    <Reveal className="section-heading">
-                        {/* 주요 분석 기능의 구역 제목 표시 */}
-                        <h2 id="services-title">주요 분석 기능</h2>
-                        {/* 여러 분석 기능의 연결 흐름 소개 표시 */}
-                        <p>판정 확인에 필요한 기능을 하나의 흐름으로 연결합니다.</p>
-                    </Reveal>
-                    {/* 분석 기능 카드 목록의 화면 묶음 표시 */}
-                    <div className="service-grid">
-                        {services.map((service, index) => (
-                            // 화면 진입 효과 표시
-                            <Reveal
-                                as="article"
-                                className="service-item"
-                                delay={200 + index * 70}
-                                // 반복 화면 요소의 고유 항목 구분
-                                key={service.title}
-                            >
-                                {/* 분석 기능 순서 번호의 짧은 문구 표시 */}
-                                <span className="service-icon" aria-hidden="true">
-                                    {String(index + 1).padStart(2, "0")}
-                                </span>
-                                {/* 서비스 소개의 화면 묶음 표시 */}
-                                <div>
-                                    {/* 서비스 소개의 항목 제목 표시 */}
-                                    <h3>{service.title}</h3>
-                                    {/* 서비스 소개의 안내 문구 표시 */}
-                                    <p>{service.text}</p>
-                                </div>
-                                {/* →의 짧은 문구 표시 */}
-                                <span className="arrow" aria-hidden="true">
-                                    →
-                                </span>
-                            </Reveal>
-                        ))}
-                    </div>
-                    {/* 영상 분석 시작의 이동 링크 표시 */}
-                    <a className="text-cta" href="/analyze">
-                        영상 분석 시작하기 <span aria-hidden="true">→</span>
-                    </a>
-                </section>
-
-                {/* 검토 범위 영역 */}
-                <section className="section cases" id="cases" aria-labelledby="cases-title">
-                    {/* 화면 진입 효과 표시 */}
-                    <Reveal className="section-heading">
-                        {/* 주요 검토 범위의 구역 제목 표시 */}
-                        <h2 id="cases-title">주요 검토 범위</h2>
-                        {/* 서비스 소개의 안내 문구 표시 */}
-                        <p>확정 판정이 아니라 영상과 규정에 기반한 보조 의견을 제공합니다.</p>
-                    </Reveal>
-                    {/* 화면 진입 효과 표시 */}
-                    <Reveal delay={200}>
-                        {/* 검토 범위 슬라이더 표시 */}
-                        <CaseSlider
-                            items={cases.map((item) => ({ ...item, image: path(item.image) }))}
-                        />
-                    </Reveal>
-                </section>
-
-                {/* 결과 읽기 순서 영역 */}
-                <section className="section help" id="rules" aria-labelledby="help-title">
-                    {/* 화면 진입 효과 표시 */}
-                    <Reveal className="section-heading">
-                        {/* 판정 근거를 한눈에 보기의 구역 제목 표시 */}
-                        <h2 id="help-title">판정 근거를 한눈에 보기</h2>
-                        {/* 서비스 소개의 안내 문구 표시 */}
-                        <p>결과를 읽는 순서를 고정해 장면과 규정의 차이를 놓치지 않습니다.</p>
-                    </Reveal>
-                    {/* 결과 읽기 순서의 화면 묶음 표시 */}
-                    <div className="help-grid">
-                        {help.map((item, index) => (
-                            // 화면 진입 효과 표시
-                            <Reveal as="article" delay={200 + index * 70} key={item.number}>
-                                {/* 서비스 소개의 강조 문구 표시 */}
-                                <strong>{item.number}</strong>
-                                {/* 서비스 소개의 항목 제목 표시 */}
-                                <h3>{item.title}</h3>
-                                {/* 서비스 소개의 안내 문구 표시 */}
-                                <p>{item.text}</p>
-                                {/* →의 짧은 문구 표시 */}
-                                <span aria-hidden="true">→</span>
-                            </Reveal>
-                        ))}
                     </div>
                 </section>
-
-                {/* 분석 시작 안내 표시 */}
-                <PreFooter />
             </main>
 
-            {/* 공통 푸터 표시 */}
-            <Footer />
-            {/* 빠른 이동 도구 표시 */}
-            <FloatingTools />
+            {activeInfo && current ? (
+                <div
+                    className="landing-modal-backdrop"
+                    onClick={(event) => {
+                        // 배경 영역 직접 클릭 시 창 닫기 실행
+                        if (event.target === event.currentTarget) closeInfo();
+                    }}
+                >
+                    <section
+                        ref={dialogRef}
+                        id="landing-info-dialog"
+                        className="landing-modal"
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby="landing-modal-title"
+                        tabIndex={-1}
+                    >
+                        {/* 선택된 안내 항목 제목과 닫기 버튼 상단 바 표시 */}
+                        <div className="landing-modal-header">
+                            <div className="landing-modal-heading">
+                                <h2 id="landing-modal-title">{current.title}</h2>
+                                <p>{current.description}</p>
+                            </div>
+                            <button
+                                type="button"
+                                className="landing-modal-close"
+                                aria-label="창 닫기"
+                                onClick={closeInfo}
+                            >
+                                <svg
+                                    width="18"
+                                    height="18"
+                                    viewBox="0 0 18 18"
+                                    fill="none"
+                                    aria-hidden="true"
+                                >
+                                    <path
+                                        d="M4.5 4.5L13.5 13.5M13.5 4.5L4.5 13.5"
+                                        stroke="currentColor"
+                                        strokeWidth="2"
+                                        strokeLinecap="round"
+                                    />
+                                </svg>
+                            </button>
+                        </div>
+
+                        {/* 선택된 안내 항목 본문 스크롤 영역 표시 */}
+                        <div ref={bodyRef} className="landing-modal-body">
+
+                            {activeInfo === "tech" ? <SolutionDeck /> : null}
+
+                            {activeInfo === "services" ? (
+                                <div className="service-grid">
+                                    {services.map((service, index) => (
+                                        <article className="service-item" key={service.title}>
+                                            <span className="service-icon" aria-hidden="true">
+                                                {String(index + 1).padStart(2, "0")}
+                                            </span>
+                                            <div>
+                                                <h3>{service.title}</h3>
+                                                <p>{service.text}</p>
+                                            </div>
+                                        </article>
+                                    ))}
+                                </div>
+                            ) : null}
+
+                            {activeInfo === "rules" ? (
+                                <div className="help-grid">
+                                    {help.map((item) => (
+                                        <article key={item.number}>
+                                            <strong>{item.number}</strong>
+                                            <h3>{item.title}</h3>
+                                            <p>{item.text}</p>
+                                        </article>
+                                    ))}
+                                </div>
+                            ) : null}
+
+                            {activeInfo === "cases" ? (
+                                <CaseSlider
+                                    items={cases.map((item) => ({
+                                        ...item,
+                                        image: path(item.image),
+                                    }))}
+                                />
+                            ) : null}
+                        </div>
+
+                        {/* 하단 규정 아카이브와 분석 시작 이동 바 표시 */}
+                        <div className="landing-modal-footer">
+                            <a className="landing-modal-archive" href="/archive">
+                                IFAB 규정 아카이브 보기
+                            </a>
+                            <a className="landing-modal-cta" href="/analyze">
+                                영상 분석 시작하기
+                            </a>
+                        </div>
+                    </section>
+                </div>
+            ) : null}
         </div>
     );
 }

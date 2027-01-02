@@ -1,15 +1,69 @@
-.case-slider {    position: relative;    }
-.case-slider-controls {    display: flex;    justify-content: flex-end;    gap: 14px;    margin: -12px 0 16px;    }
-.case-slider-controls button {    display: grid;    place-items: center;    width: 36px;    height: 36px;    border: 0;    background: transparent;    color: var(--navy);    font-size: 24px;    line-height: 1;    cursor: pointer;    }
-.case-slider-controls button:disabled {    color: #c5cfdd;    cursor: default;    }
-.case-slider-controls button:focus-visible {    outline: 2px solid var(--accent);    outline-offset: 3px;    }
-
-@media (min-width: 701px) {
-    .case-grid {    display: flex;    gap: 20px;    overflow-x: auto;    padding: 0 0 10px;    scroll-behavior: smooth;    scroll-snap-type: x mandatory;    scrollbar-width: none;    }
-    .case-grid::-webkit-scrollbar {    display: none;    }
-    .case-card {    flex: 0 0 320px;    scroll-snap-align: start;    }
+.case-slider {
+    position: relative;
+}
+.case-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 18px;
+}
+.case-grid > .case-card {
+    min-width: 0;
+}
+.case-card {
+    min-height: 224px;
+    padding: 16px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface);
+}
+.case-art {
+    height: 118px;
+    overflow: hidden;
+    margin-bottom: 16px;
+    border-radius: 8px;
+    background: #dce5f4;
+}
+.case-art img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center;
+}
+.case-card.green .case-art img {
+    object-position: center 28%;
+}
+.case-card.violet .case-art img {
+    object-position: center 38%;
+}
+.case-card h3 {
+    margin: 0 0 8px;
+    color: var(--navy);
+    font-size: var(--text-subhead);
+    font-weight: 700;
+}
+.case-card p {
+    min-height: 40px;
+    margin: 0;
+    color: var(--muted);
+    font-size: var(--text-meta);
+    line-height: 1.6;
 }
 
-@media (prefers-reduced-motion: reduce) {
-    .case-grid {    scroll-behavior: auto;    }
+@media (max-width: 980px) {
+    .case-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 700px) {
+    .case-card {
+        min-height: 204px;
+    }
+}
+
+@media (max-width: 600px) {
+    .case-grid {
+        grid-template-columns: 1fr;
+    }
 }

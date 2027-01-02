@@ -434,10 +434,36 @@ def editorialEvents(
         for item in editorial.get("varSpans", ())
     ]
     goal_times = [int(cue["startMs"]) for cue in broadcast_cues if "startMs" in cue]
+    first_board_ms: int | None = None
+    reverted_pairs: list[tuple[int, int]] = []
     if isinstance(scoreboard, Mapping) and scoreboard.get("status") == "OBSERVED":
+        spans = scoreboard.get("spans") or ()
+        if spans:
+            first_board_ms = int(spans[0]["startMs"])
+        pending_raises: dict[str, int] = {}
+        reverted_raises: set[int] = set()
         for change in scoreboard.get("changes", ()):
+            cell = str(change.get("cell", ""))
+            at_ms = int(change["atMs"])
             if not change.get("restores"):
-                goal_times.append(int(change["atMs"]))
+                pending_raises[cell] = at_ms
+                goal_times.append(at_ms)
+            else:
+                raised_ms = pending_raises.pop(cell, None)
+                if raised_ms is not None:
+                    reverted_pairs.append((raised_ms, at_ms))
+                    reverted_raises.add(raised_ms)
+        # 되돌아간 득점 상승과 해당 득점 표시 시각은 정상 득점 제외 목록에서 제거
+        if reverted_raises:
+            goal_times = [
+                g_ms
+                for g_ms in goal_times
+                if g_ms not in reverted_raises
+                and not any(
+                    raised_ms - 15_000 <= g_ms <= raised_ms + 5_000
+                    for raised_ms, _ in reverted_pairs
+                )
+            ]
 
     # VAR 자막 없이 정상 득점 직후인 단순 골 구간 여부 확인
     def normalGoal(start_ms: int, end_ms: int) -> bool:
@@ -446,6 +472,33 @@ def editorialEvents(
         return any(start_ms - NORMAL_GOAL_WINDOW_MS <= g_ms <= end_ms + NORMAL_GOAL_WINDOW_MS for g_ms in goal_times)
 
     events: list[dict[str, Any]] = []
+    # 득점 표시가 없는 점수판 되돌림 변화에 검토 후보 역추적 사건 생성
+    for raised_ms, _reverted_ms in reverted_pairs:
+        has_goal_cue = any(
+            raised_ms - 15_000 <= int(cue["startMs"]) <= raised_ms + 5_000
+            for cue in broadcast_cues
+            if "startMs" in cue
+        )
+        if has_goal_cue:
+            continue
+        located = originWindow(shots, raised_ms, 25_000, duration_ms)
+        if located is not None:
+            start, end, anchor, shot_idx = located
+        else:
+            start = max(0, raised_ms - 20_000)
+            end = min(duration_ms, raised_ms + 4_000) if duration_ms > 0 else raised_ms + 4_000
+            anchor = max(start, raised_ms - 5_000)
+            shot_idx = 0
+        if end > start:
+            events.append(
+                {
+                    "reason": "BROADCAST_SCORE_REVERT",
+                    "startMs": start,
+                    "endMs": end,
+                    "anchorMs": anchor,
+                    "shotIndex": shot_idx,
+                }
+            )
     # 확정 VAR 자막 구간을 직전 라이브 샷으로 역추적
     for v_start, _v_end in var_spans:
         located = originWindow(shots, v_start, VAR_LOOKBACK_MS, duration_ms)
@@ -506,6 +559,9 @@ def editorialEvents(
             closeup_ms += shots[cursor].end_ms - shots[cursor].start_ms
             cursor += 1
         if closeup_count >= STOP_MIN_CLOSEUP_COUNT and closeup_ms >= STOP_MIN_CLOSEUP_MS:
+            # 첫 점수판 등장 전 경기 시작 인트로 중단 패턴 제외
+            if first_board_ms is not None and item.end_ms < first_board_ms:
+                continue
             if normalGoal(item.start_ms, item.end_ms + closeup_ms):
                 continue
             # 긴 영상 말미의 종료 휘슬 중단은 인접 VAR·득점이 없으면 제외

@@ -29,7 +29,7 @@ export type ScoreState = Span & ScoreLabel;
 export type LiveEvidence = "LIVE" | "PARTIAL" | "NONE" | "NOT_OBSERVED";
 
 // 점수판이 사라진 뒤 득점 표시가 나올 때까지 허용하는 간격
-const HANDOVER_MS = 1000;
+const HANDOVER_MS = 2500;
 // 점수가 그대로라고 판단하는 데 필요한 점수판 노출 시간
 const SHOWN_MS = 2000;
 // 득점 표시 뒤 리플레이 위에 점수판이 돌아올 수 있는 시간
@@ -132,6 +132,45 @@ export const scoreStates = (
         const doubtful = state === "KEPT" && (!proven || index < unexplained);
         return { ...goal, ...(doubtful ? UNSEEN : { state, basis, atMs }) };
     });
+};
+
+// 득점 표시 없이 점수판에서 올랐다가 되돌아간 구간 정보 정의
+export type RevertedScore = Readonly<{
+    // 점수가 처음 오른 원본 시각
+    raisedAtMs: number;
+    // 오른 점수가 이전 값으로 되돌아간 원본 시각
+    revertedAtMs: number;
+    // 점수가 오르고 되돌아간 점수 칸 위치
+    cell: "LEFT" | "RIGHT";
+}>;
+
+// 득점 표시로 이미 연결되지 않은 점수판 되돌림 변화 목록 반환
+export const revertedScores = (
+    board: Scoreboard | null,
+    goals: readonly Span[]
+): readonly RevertedScore[] => {
+    // 점수판 관측이 없는 분석은 되돌림 없음
+    if (board?.status !== "OBSERVED") return [];
+    // 득점 표시 상태로 이미 설명된 되돌림 시각 수집
+    const covered = new Set(
+        scoreStates(board, goals)
+            .filter((item) => item.state === "REVERTED" && item.atMs !== null)
+            .map((item) => item.atMs as number)
+    );
+    const pending: Partial<Record<"LEFT" | "RIGHT", number>> = {};
+    const reverted: RevertedScore[] = [];
+    for (const change of board.changes) {
+        if (!change.restores) {
+            pending[change.cell] = change.atMs;
+            continue;
+        }
+        const raisedAtMs = pending[change.cell];
+        delete pending[change.cell];
+        if (raisedAtMs !== undefined && !covered.has(change.atMs)) {
+            reverted.push({ raisedAtMs, revertedAtMs: change.atMs, cell: change.cell });
+        }
+    }
+    return reverted;
 };
 
 // 구간 목록에서 보호 구간을 절단해 남은 본방 표시 구간 반환

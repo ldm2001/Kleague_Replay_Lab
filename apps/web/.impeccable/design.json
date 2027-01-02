@@ -1,0 +1,899 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2027-01-01T14:40:00Z",
+  "title": "Design System: K LEAGUE Replay Lab",
+  "extensions": {
+    "colorMeta": {
+      "kleague-navy": {
+        "role": "primary",
+        "displayName": "K League Navy",
+        "canonical": "#15203d",
+        "tonalRamp": [
+          "oklch(15.0% 0.026 266.6)",
+          "oklch(28.0% 0.041 266.6)",
+          "oklch(42.0% 0.053 266.6)",
+          "oklch(55.0% 0.057 266.6)",
+          "oklch(68.0% 0.052 266.6)",
+          "oklch(79.0% 0.040 266.6)",
+          "oklch(88.0% 0.024 266.6)",
+          "oklch(95.0% 0.013 266.6)"
+        ]
+      },
+      "broadcast-blue": {
+        "role": "primary",
+        "displayName": "Broadcast Blue",
+        "canonical": "#0c36d7",
+        "tonalRamp": [
+          "oklch(15.0% 0.110 264.7)",
+          "oklch(28.0% 0.175 264.7)",
+          "oklch(42.0% 0.224 264.7)",
+          "oklch(55.0% 0.244 264.7)",
+          "oklch(68.0% 0.219 264.7)",
+          "oklch(79.0% 0.171 264.7)",
+          "oklch(88.0% 0.102 264.7)",
+          "oklch(95.0% 0.054 264.7)"
+        ]
+      },
+      "action-blue": {
+        "role": "primary",
+        "displayName": "Action Blue",
+        "canonical": "#2563eb",
+        "tonalRamp": [
+          "oklch(15.0% 0.097 262.9)",
+          "oklch(28.0% 0.155 262.9)",
+          "oklch(42.0% 0.198 262.9)",
+          "oklch(55.0% 0.215 262.9)",
+          "oklch(68.0% 0.194 262.9)",
+          "oklch(79.0% 0.151 262.9)",
+          "oklch(88.0% 0.090 262.9)",
+          "oklch(95.0% 0.047 262.9)"
+        ]
+      },
+      "interactive-blue": {
+        "role": "primary",
+        "displayName": "Interactive Blue",
+        "canonical": "#1d4ed8",
+        "tonalRamp": [
+          "oklch(15.0% 0.098 264.4)",
+          "oklch(28.0% 0.156 264.4)",
+          "oklch(42.0% 0.200 264.4)",
+          "oklch(55.0% 0.217 264.4)",
+          "oklch(68.0% 0.195 264.4)",
+          "oklch(79.0% 0.152 264.4)",
+          "oklch(88.0% 0.091 264.4)",
+          "oklch(95.0% 0.048 264.4)"
+        ]
+      },
+      "focus-blue": {
+        "role": "primary",
+        "displayName": "Focus Blue",
+        "canonical": "#4f7df3",
+        "tonalRamp": [
+          "oklch(15.0% 0.083 265.4)",
+          "oklch(28.0% 0.133 265.4)",
+          "oklch(42.0% 0.169 265.4)",
+          "oklch(55.0% 0.184 265.4)",
+          "oklch(68.0% 0.166 265.4)",
+          "oklch(79.0% 0.129 265.4)",
+          "oklch(88.0% 0.077 265.4)",
+          "oklch(95.0% 0.040 265.4)"
+        ]
+      },
+      "soft-blue-wash": {
+        "role": "primary",
+        "displayName": "Soft Blue Wash",
+        "canonical": "#eef4ff",
+        "tonalRamp": [
+          "oklch(15.0% 0.007 262.8)",
+          "oklch(28.0% 0.012 262.8)",
+          "oklch(42.0% 0.015 262.8)",
+          "oklch(55.0% 0.016 262.8)",
+          "oklch(68.0% 0.014 262.8)",
+          "oklch(79.0% 0.011 262.8)",
+          "oklch(88.0% 0.007 262.8)",
+          "oklch(95.0% 0 0)"
+        ]
+      },
+      "signal-crimson": {
+        "role": "accent",
+        "displayName": "Signal Crimson",
+        "canonical": "#e64957",
+        "tonalRamp": [
+          "oklch(15.0% 0.087 19.7)",
+          "oklch(28.0% 0.139 19.7)",
+          "oklch(42.0% 0.177 19.7)",
+          "oklch(55.0% 0.193 19.7)",
+          "oklch(68.0% 0.173 19.7)",
+          "oklch(79.0% 0.135 19.7)",
+          "oklch(88.0% 0.081 19.7)",
+          "oklch(95.0% 0.042 19.7)"
+        ]
+      },
+      "pitch-green": {
+        "role": "secondary",
+        "displayName": "Pitch Green",
+        "canonical": "#1d7a42",
+        "tonalRamp": [
+          "oklch(15.0% 0.055 152.0)",
+          "oklch(28.0% 0.088 152.0)",
+          "oklch(42.0% 0.112 152.0)",
+          "oklch(55.0% 0.122 152.0)",
+          "oklch(68.0% 0.110 152.0)",
+          "oklch(79.0% 0.085 152.0)",
+          "oklch(88.0% 0.051 152.0)",
+          "oklch(95.0% 0.027 152.0)"
+        ]
+      },
+      "pitch-green-ink": {
+        "role": "secondary",
+        "displayName": "Pitch Green Ink",
+        "canonical": "#166534",
+        "tonalRamp": [
+          "oklch(15.0% 0.049 151.3)",
+          "oklch(28.0% 0.078 151.3)",
+          "oklch(42.0% 0.100 151.3)",
+          "oklch(55.0% 0.108 151.3)",
+          "oklch(68.0% 0.097 151.3)",
+          "oklch(79.0% 0.076 151.3)",
+          "oklch(88.0% 0.045 151.3)",
+          "oklch(95.0% 0.024 151.3)"
+        ]
+      },
+      "pitch-green-soft": {
+        "role": "secondary",
+        "displayName": "Pitch Green Soft",
+        "canonical": "#effaf1",
+        "tonalRamp": [
+          "oklch(15.0% 0.007 151.1)",
+          "oklch(28.0% 0.012 151.1)",
+          "oklch(42.0% 0.015 151.1)",
+          "oklch(55.0% 0.017 151.1)",
+          "oklch(68.0% 0.015 151.1)",
+          "oklch(79.0% 0.012 151.1)",
+          "oklch(88.0% 0.007 151.1)",
+          "oklch(95.0% 0 0)"
+        ]
+      },
+      "studio-canvas": {
+        "role": "neutral",
+        "displayName": "Studio Canvas",
+        "canonical": "#f6f8fc",
+        "tonalRamp": [
+          "oklch(15.0% 0 0)",
+          "oklch(28.0% 0.004 264.5)",
+          "oklch(42.0% 0.005 264.5)",
+          "oklch(55.0% 0.006 264.5)",
+          "oklch(68.0% 0.005 264.5)",
+          "oklch(79.0% 0.004 264.5)",
+          "oklch(88.0% 0 0)",
+          "oklch(95.0% 0 0)"
+        ]
+      },
+      "workspace-bg": {
+        "role": "neutral",
+        "displayName": "Workspace Ground",
+        "canonical": "#f3f6fb",
+        "tonalRamp": [
+          "oklch(15.0% 0 0)",
+          "oklch(28.0% 0.005 260.7)",
+          "oklch(42.0% 0.007 260.7)",
+          "oklch(55.0% 0.007 260.7)",
+          "oklch(68.0% 0.007 260.7)",
+          "oklch(79.0% 0.005 260.7)",
+          "oklch(88.0% 0 0)",
+          "oklch(95.0% 0 0)"
+        ]
+      },
+      "archive-wash": {
+        "role": "neutral",
+        "displayName": "Archive Wash",
+        "canonical": "#eaf1ff",
+        "tonalRamp": [
+          "oklch(15.0% 0.009 264.5)",
+          "oklch(28.0% 0.015 264.5)",
+          "oklch(42.0% 0.019 264.5)",
+          "oklch(55.0% 0.020 264.5)",
+          "oklch(68.0% 0.018 264.5)",
+          "oklch(79.0% 0.014 264.5)",
+          "oklch(88.0% 0.009 264.5)",
+          "oklch(95.0% 0.004 264.5)"
+        ]
+      },
+      "card-surface": {
+        "role": "neutral",
+        "displayName": "Card Surface",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "oklch(15.0% 0 0)",
+          "oklch(28.0% 0 0)",
+          "oklch(42.0% 0 0)",
+          "oklch(55.0% 0 0)",
+          "oklch(68.0% 0 0)",
+          "oklch(79.0% 0 0)",
+          "oklch(88.0% 0 0)",
+          "oklch(95.0% 0 0)"
+        ]
+      },
+      "surface-subtle": {
+        "role": "neutral",
+        "displayName": "Subtle Surface",
+        "canonical": "#f8fafc",
+        "tonalRamp": [
+          "oklch(15.0% 0 0)",
+          "oklch(28.0% 0 0)",
+          "oklch(42.0% 0 0)",
+          "oklch(55.0% 0 0)",
+          "oklch(68.0% 0 0)",
+          "oklch(79.0% 0 0)",
+          "oklch(88.0% 0 0)",
+          "oklch(95.0% 0 0)"
+        ]
+      },
+      "line-default": {
+        "role": "neutral",
+        "displayName": "Default Line",
+        "canonical": "#e2e7ef",
+        "tonalRamp": [
+          "oklch(15.0% 0.005 259.8)",
+          "oklch(28.0% 0.009 259.8)",
+          "oklch(42.0% 0.011 259.8)",
+          "oklch(55.0% 0.012 259.8)",
+          "oklch(68.0% 0.011 259.8)",
+          "oklch(79.0% 0.008 259.8)",
+          "oklch(88.0% 0.005 259.8)",
+          "oklch(95.0% 0 0)"
+        ]
+      },
+      "line-subtle": {
+        "role": "neutral",
+        "displayName": "Subtle Line",
+        "canonical": "#e2e8f0",
+        "tonalRamp": [
+          "oklch(15.0% 0.006 255.5)",
+          "oklch(28.0% 0.009 255.5)",
+          "oklch(42.0% 0.012 255.5)",
+          "oklch(55.0% 0.013 255.5)",
+          "oklch(68.0% 0.011 255.5)",
+          "oklch(79.0% 0.009 255.5)",
+          "oklch(88.0% 0.005 255.5)",
+          "oklch(95.0% 0 0)"
+        ]
+      },
+      "line-strong": {
+        "role": "neutral",
+        "displayName": "Strong Line",
+        "canonical": "#cbd5e1",
+        "tonalRamp": [
+          "oklch(15.0% 0.009 252.9)",
+          "oklch(28.0% 0.014 252.9)",
+          "oklch(42.0% 0.018 252.9)",
+          "oklch(55.0% 0.020 252.9)",
+          "oklch(68.0% 0.018 252.9)",
+          "oklch(79.0% 0.014 252.9)",
+          "oklch(88.0% 0.008 252.9)",
+          "oklch(95.0% 0.004 252.9)"
+        ]
+      },
+      "ink-primary": {
+        "role": "neutral",
+        "displayName": "Primary Ink",
+        "canonical": "#0f172a",
+        "tonalRamp": [
+          "oklch(15.0% 0.018 265.8)",
+          "oklch(28.0% 0.029 265.8)",
+          "oklch(42.0% 0.037 265.8)",
+          "oklch(55.0% 0.040 265.8)",
+          "oklch(68.0% 0.036 265.8)",
+          "oklch(79.0% 0.028 265.8)",
+          "oklch(88.0% 0.017 265.8)",
+          "oklch(95.0% 0.009 265.8)"
+        ]
+      },
+      "ink-body": {
+        "role": "neutral",
+        "displayName": "Body Ink",
+        "canonical": "#1e293b",
+        "tonalRamp": [
+          "oklch(15.0% 0.017 260.0)",
+          "oklch(28.0% 0.027 260.0)",
+          "oklch(42.0% 0.034 260.0)",
+          "oklch(55.0% 0.037 260.0)",
+          "oklch(68.0% 0.033 260.0)",
+          "oklch(79.0% 0.026 260.0)",
+          "oklch(88.0% 0.015 260.0)",
+          "oklch(95.0% 0.008 260.0)"
+        ]
+      },
+      "ink-secondary": {
+        "role": "neutral",
+        "displayName": "Secondary Ink",
+        "canonical": "#334155",
+        "tonalRamp": [
+          "oklch(15.0% 0.018 257.3)",
+          "oklch(28.0% 0.028 257.3)",
+          "oklch(42.0% 0.036 257.3)",
+          "oklch(55.0% 0.039 257.3)",
+          "oklch(68.0% 0.035 257.3)",
+          "oklch(79.0% 0.027 257.3)",
+          "oklch(88.0% 0.016 257.3)",
+          "oklch(95.0% 0.009 257.3)"
+        ]
+      },
+      "ink-muted": {
+        "role": "neutral",
+        "displayName": "Muted Ink",
+        "canonical": "#475569",
+        "tonalRamp": [
+          "oklch(15.0% 0.017 257.3)",
+          "oklch(28.0% 0.027 257.3)",
+          "oklch(42.0% 0.034 257.3)",
+          "oklch(55.0% 0.037 257.3)",
+          "oklch(68.0% 0.034 257.3)",
+          "oklch(79.0% 0.026 257.3)",
+          "oklch(88.0% 0.016 257.3)",
+          "oklch(95.0% 0.008 257.3)"
+        ]
+      },
+      "muted-slate": {
+        "role": "neutral",
+        "displayName": "Muted Slate",
+        "canonical": "#526077",
+        "tonalRamp": [
+          "oklch(15.0% 0.018 260.3)",
+          "oklch(28.0% 0.030 260.3)",
+          "oklch(42.0% 0.038 260.3)",
+          "oklch(55.0% 0.041 260.3)",
+          "oklch(68.0% 0.037 260.3)",
+          "oklch(79.0% 0.029 260.3)",
+          "oklch(88.0% 0.017 260.3)",
+          "oklch(95.0% 0.009 260.3)"
+        ]
+      },
+      "ink-subtle": {
+        "role": "neutral",
+        "displayName": "Subtle Ink",
+        "canonical": "#64748b",
+        "tonalRamp": [
+          "oklch(15.0% 0.018 257.4)",
+          "oklch(28.0% 0.029 257.4)",
+          "oklch(42.0% 0.037 257.4)",
+          "oklch(55.0% 0.041 257.4)",
+          "oklch(68.0% 0.037 257.4)",
+          "oklch(79.0% 0.029 257.4)",
+          "oklch(88.0% 0.017 257.4)",
+          "oklch(95.0% 0.009 257.4)"
+        ]
+      },
+      "player-stage": {
+        "role": "tertiary",
+        "displayName": "Player Stage",
+        "canonical": "#0b152a",
+        "tonalRamp": [
+          "oklch(15.0% 0.020 263.6)",
+          "oklch(28.0% 0.032 263.6)",
+          "oklch(42.0% 0.041 263.6)",
+          "oklch(55.0% 0.045 263.6)",
+          "oklch(68.0% 0.040 263.6)",
+          "oklch(79.0% 0.031 263.6)",
+          "oklch(88.0% 0.019 263.6)",
+          "oklch(95.0% 0.010 263.6)"
+        ]
+      },
+      "player-deep": {
+        "role": "tertiary",
+        "displayName": "Player Deep",
+        "canonical": "#071126",
+        "tonalRamp": [
+          "oklch(15.0% 0.021 262.9)",
+          "oklch(28.0% 0.033 262.9)",
+          "oklch(42.0% 0.042 262.9)",
+          "oklch(55.0% 0.046 262.9)",
+          "oklch(68.0% 0.041 262.9)",
+          "oklch(79.0% 0.032 262.9)",
+          "oklch(88.0% 0.019 262.9)",
+          "oklch(95.0% 0.010 262.9)"
+        ]
+      },
+      "player-control": {
+        "role": "tertiary",
+        "displayName": "Player Control",
+        "canonical": "#1e293b",
+        "tonalRamp": [
+          "oklch(15.0% 0.017 260.0)",
+          "oklch(28.0% 0.027 260.0)",
+          "oklch(42.0% 0.034 260.0)",
+          "oklch(55.0% 0.037 260.0)",
+          "oklch(68.0% 0.033 260.0)",
+          "oklch(79.0% 0.026 260.0)",
+          "oklch(88.0% 0.015 260.0)",
+          "oklch(95.0% 0.008 260.0)"
+        ]
+      },
+      "player-ink": {
+        "role": "tertiary",
+        "displayName": "Player Ink",
+        "canonical": "#f8fafc",
+        "tonalRamp": [
+          "oklch(15.0% 0 0)",
+          "oklch(28.0% 0 0)",
+          "oklch(42.0% 0 0)",
+          "oklch(55.0% 0 0)",
+          "oklch(68.0% 0 0)",
+          "oklch(79.0% 0 0)",
+          "oklch(88.0% 0 0)",
+          "oklch(95.0% 0 0)"
+        ]
+      },
+      "player-muted": {
+        "role": "tertiary",
+        "displayName": "Player Muted",
+        "canonical": "#cbd5e1",
+        "tonalRamp": [
+          "oklch(15.0% 0.009 252.9)",
+          "oklch(28.0% 0.014 252.9)",
+          "oklch(42.0% 0.018 252.9)",
+          "oklch(55.0% 0.020 252.9)",
+          "oklch(68.0% 0.018 252.9)",
+          "oklch(79.0% 0.014 252.9)",
+          "oklch(88.0% 0.008 252.9)",
+          "oklch(95.0% 0.004 252.9)"
+        ]
+      },
+      "player-focus-amber": {
+        "role": "tertiary",
+        "displayName": "Player Focus Amber",
+        "canonical": "#fbbf24",
+        "tonalRamp": [
+          "oklch(15.0% 0.074 84.4)",
+          "oklch(28.0% 0.118 84.4)",
+          "oklch(42.0% 0.151 84.4)",
+          "oklch(55.0% 0.164 84.4)",
+          "oklch(68.0% 0.148 84.4)",
+          "oklch(79.0% 0.115 84.4)",
+          "oklch(88.0% 0.069 84.4)",
+          "oklch(95.0% 0.036 84.4)"
+        ]
+      },
+      "player-whistle-sky": {
+        "role": "tertiary",
+        "displayName": "Player Whistle Sky",
+        "canonical": "#60a5fa",
+        "tonalRamp": [
+          "oklch(15.0% 0.065 254.6)",
+          "oklch(28.0% 0.103 254.6)",
+          "oklch(42.0% 0.132 254.6)",
+          "oklch(55.0% 0.143 254.6)",
+          "oklch(68.0% 0.129 254.6)",
+          "oklch(79.0% 0.100 254.6)",
+          "oklch(88.0% 0.060 254.6)",
+          "oklch(95.0% 0.032 254.6)"
+        ]
+      },
+      "tone-info-bg": {
+        "role": "semantic",
+        "displayName": "Info Surface",
+        "canonical": "#eff6ff",
+        "tonalRamp": [
+          "oklch(15.0% 0.006 254.6)",
+          "oklch(28.0% 0.010 254.6)",
+          "oklch(42.0% 0.013 254.6)",
+          "oklch(55.0% 0.014 254.6)",
+          "oklch(68.0% 0.013 254.6)",
+          "oklch(79.0% 0.010 254.6)",
+          "oklch(88.0% 0.006 254.6)",
+          "oklch(95.0% 0 0)"
+        ]
+      },
+      "tone-safe-bg": {
+        "role": "semantic",
+        "displayName": "Safe Surface",
+        "canonical": "#f0fdf4",
+        "tonalRamp": [
+          "oklch(15.0% 0.008 155.8)",
+          "oklch(28.0% 0.013 155.8)",
+          "oklch(42.0% 0.017 155.8)",
+          "oklch(55.0% 0.018 155.8)",
+          "oklch(68.0% 0.016 155.8)",
+          "oklch(79.0% 0.013 155.8)",
+          "oklch(88.0% 0.008 155.8)",
+          "oklch(95.0% 0 0)"
+        ]
+      },
+      "tone-safe-ink": {
+        "role": "semantic",
+        "displayName": "Safe Ink",
+        "canonical": "#15803d",
+        "tonalRamp": [
+          "oklch(15.0% 0.062 150.1)",
+          "oklch(28.0% 0.099 150.1)",
+          "oklch(42.0% 0.126 150.1)",
+          "oklch(55.0% 0.137 150.1)",
+          "oklch(68.0% 0.123 150.1)",
+          "oklch(79.0% 0.096 150.1)",
+          "oklch(88.0% 0.058 150.1)",
+          "oklch(95.0% 0.030 150.1)"
+        ]
+      },
+      "tone-safe-border": {
+        "role": "semantic",
+        "displayName": "Safe Border",
+        "canonical": "#bbf7d0",
+        "tonalRamp": [
+          "oklch(15.0% 0.036 156.0)",
+          "oklch(28.0% 0.058 156.0)",
+          "oklch(42.0% 0.074 156.0)",
+          "oklch(55.0% 0.081 156.0)",
+          "oklch(68.0% 0.072 156.0)",
+          "oklch(79.0% 0.056 156.0)",
+          "oklch(88.0% 0.034 156.0)",
+          "oklch(95.0% 0.018 156.0)"
+        ]
+      },
+      "tone-warn-bg": {
+        "role": "semantic",
+        "displayName": "Warn Surface",
+        "canonical": "#fffbeb",
+        "tonalRamp": [
+          "oklch(15.0% 0.010 95.3)",
+          "oklch(28.0% 0.015 95.3)",
+          "oklch(42.0% 0.020 95.3)",
+          "oklch(55.0% 0.021 95.3)",
+          "oklch(68.0% 0.019 95.3)",
+          "oklch(79.0% 0.015 95.3)",
+          "oklch(88.0% 0.009 95.3)",
+          "oklch(95.0% 0.005 95.3)"
+        ]
+      },
+      "tone-warn-ink": {
+        "role": "semantic",
+        "displayName": "Warn Ink",
+        "canonical": "#92400e",
+        "tonalRamp": [
+          "oklch(15.0% 0.056 46.2)",
+          "oklch(28.0% 0.090 46.2)",
+          "oklch(42.0% 0.115 46.2)",
+          "oklch(55.0% 0.125 46.2)",
+          "oklch(68.0% 0.112 46.2)",
+          "oklch(79.0% 0.087 46.2)",
+          "oklch(88.0% 0.052 46.2)",
+          "oklch(95.0% 0.027 46.2)"
+        ]
+      },
+      "tone-warn-border": {
+        "role": "semantic",
+        "displayName": "Warn Border",
+        "canonical": "#fcd34d",
+        "tonalRamp": [
+          "oklch(15.0% 0.069 91.6)",
+          "oklch(28.0% 0.110 91.6)",
+          "oklch(42.0% 0.141 91.6)",
+          "oklch(55.0% 0.153 91.6)",
+          "oklch(68.0% 0.138 91.6)",
+          "oklch(79.0% 0.107 91.6)",
+          "oklch(88.0% 0.064 91.6)",
+          "oklch(95.0% 0.034 91.6)"
+        ]
+      },
+      "tone-danger-bg": {
+        "role": "semantic",
+        "displayName": "Danger Surface",
+        "canonical": "#fff1f2",
+        "tonalRamp": [
+          "oklch(15.0% 0.007 12.4)",
+          "oklch(28.0% 0.011 12.4)",
+          "oklch(42.0% 0.014 12.4)",
+          "oklch(55.0% 0.015 12.4)",
+          "oklch(68.0% 0.014 12.4)",
+          "oklch(79.0% 0.011 12.4)",
+          "oklch(88.0% 0.006 12.4)",
+          "oklch(95.0% 0 0)"
+        ]
+      },
+      "tone-danger-ink": {
+        "role": "semantic",
+        "displayName": "Danger Ink",
+        "canonical": "#be123c",
+        "tonalRamp": [
+          "oklch(15.0% 0.089 16.9)",
+          "oklch(28.0% 0.142 16.9)",
+          "oklch(42.0% 0.182 16.9)",
+          "oklch(55.0% 0.198 16.9)",
+          "oklch(68.0% 0.178 16.9)",
+          "oklch(79.0% 0.138 16.9)",
+          "oklch(88.0% 0.083 16.9)",
+          "oklch(95.0% 0.044 16.9)"
+        ]
+      },
+      "tone-danger-border": {
+        "role": "semantic",
+        "displayName": "Danger Border",
+        "canonical": "#fecdd3",
+        "tonalRamp": [
+          "oklch(15.0% 0.025 10.0)",
+          "oklch(28.0% 0.040 10.0)",
+          "oklch(42.0% 0.051 10.0)",
+          "oklch(55.0% 0.056 10.0)",
+          "oklch(68.0% 0.050 10.0)",
+          "oklch(79.0% 0.039 10.0)",
+          "oklch(88.0% 0.023 10.0)",
+          "oklch(95.0% 0.012 10.0)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Landing hero headline on dark stadium imagery (/)."
+      },
+      "page-title": {
+        "displayName": "Page Title",
+        "purpose": "Primary titles on /analyze and /archive."
+      },
+      "section-heading": {
+        "displayName": "Section Heading",
+        "purpose": "Major content sections and archive topic headers."
+      },
+      "heading": {
+        "displayName": "Heading",
+        "purpose": "Module cards, wait-state headers, and search result headings."
+      },
+      "subhead": {
+        "displayName": "Subhead",
+        "purpose": "Checkpoint conditions, service grid items, and result topbar titles."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Korean narrative prose, rule explanations, and archive summaries (68ch max)."
+      },
+      "ui": {
+        "displayName": "UI",
+        "purpose": "Buttons, search inputs, modal body copy, and inline citation clauses."
+      },
+      "meta": {
+        "displayName": "Meta",
+        "purpose": "Navigation links, status lines, clause reference chips, and card subtitles."
+      },
+      "caption": {
+        "displayName": "Caption",
+        "purpose": "Status chips, timeline pills, disclaimers, and helper text."
+      }
+    },
+    "shadows": [
+      {
+        "name": "studio-card",
+        "value": "0 4px 18px rgba(15, 23, 42, 0.04)",
+        "purpose": "White sidebars, inspector cards, rule panels, and empty states."
+      },
+      {
+        "name": "footer-lift",
+        "value": "0 4px 16px rgba(15, 23, 42, 0.04)",
+        "purpose": "Sticky bottom prev/next step strip inside the result studio."
+      },
+      {
+        "name": "sheet-low",
+        "value": "0 8px 28px rgba(21, 32, 61, 0.06)",
+        "purpose": "Archive reading panel, search results, and loading/state cards."
+      },
+      {
+        "name": "header-float",
+        "value": "0 8px 24px rgba(6, 16, 93, 0.08)",
+        "purpose": "Fixed scrolled landing header paired with backdrop-filter: blur(10px)."
+      },
+      {
+        "name": "stage-depth",
+        "value": "0 12px 30px rgba(15, 23, 42, 0.12)",
+        "purpose": "Dark broadcast video viewport grounding against the light studio canvas."
+      },
+      {
+        "name": "module-float",
+        "value": "0 16px 40px rgba(31, 62, 123, 0.1)",
+        "purpose": "Main video intake upload module on /analyze."
+      },
+      {
+        "name": "modal-high",
+        "value": "0 28px 72px rgba(4, 12, 42, 0.34)",
+        "purpose": "Landing detail modal over a blurred dark backdrop."
+      }
+    ],
+    "motion": [
+      {
+        "name": "hover-fast",
+        "value": "140ms ease",
+        "purpose": "Chips, pills, rail rows, step buttons, and modal close hover transitions."
+      },
+      {
+        "name": "state-standard",
+        "value": "160ms ease",
+        "purpose": "Hero CTA, navigation links, chevrons, and upload action transitions."
+      },
+      {
+        "name": "modal-enter",
+        "value": "220ms cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "Landing modal panel entrance lift and scale settle."
+      },
+      {
+        "name": "header-scroll",
+        "value": "300ms ease-out",
+        "purpose": "Landing header transition from transparent hero bar to frosted white bar."
+      },
+      {
+        "name": "progress-smooth",
+        "value": "450ms ease",
+        "purpose": "Enriching analysis progress bar width interpolation."
+      },
+      {
+        "name": "wait-spin",
+        "value": "1s linear infinite",
+        "purpose": "Analysis waiting spinner (disabled under prefers-reduced-motion: reduce)."
+      },
+      {
+        "name": "status-pulse",
+        "value": "1.2s ease-in-out infinite",
+        "purpose": "Live enriching dot pulse (disabled under prefers-reduced-motion: reduce)."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "studio-wide",
+        "value": "1180px"
+      },
+      {
+        "name": "upload-stack",
+        "value": "980px"
+      },
+      {
+        "name": "archive-collapse",
+        "value": "960px"
+      },
+      {
+        "name": "assist-collapse",
+        "value": "860px"
+      },
+      {
+        "name": "studio-mobile",
+        "value": "820px"
+      },
+      {
+        "name": "result-topbar",
+        "value": "760px"
+      },
+      {
+        "name": "mobile",
+        "value": "700px"
+      },
+      {
+        "name": "rule-compact",
+        "value": "600px"
+      },
+      {
+        "name": "assist-compact",
+        "value": "560px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "High-priority dark studio navigation CTA (e.g., new video upload in topbar).",
+      "html": "<button class=\"ds-btn-primary\" type=\"button\"><span>새 영상 분석</span><svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M5 12h14\"/><path d=\"m12 5 7 7-7 7\"/></svg></button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 38px; padding: 0 16px; border: 1px solid var(--ink); border-radius: 11px; background: var(--ink); color: var(--surface); font-family: var(--font-sans); font-size: 13.5px; font-weight: 700; cursor: pointer; transition: background-color 150ms ease, border-color 150ms ease, transform 120ms ease; } .ds-btn-primary:hover { border-color: var(--ink-body); background: var(--ink-body); } .ds-btn-primary:focus-visible { outline: 2px solid var(--brand-blue); outline-offset: 2px; } .ds-btn-primary:active { transform: translateY(1px); }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Neutral outlined control for archive links and previous-scene navigation.",
+      "html": "<button class=\"ds-btn-secondary\" type=\"button\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m15 18-6-6 6-6\"/></svg><span>이전 장면</span></button>",
+      "css": ".ds-btn-secondary { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 38px; padding: 0 16px; border: 1px solid #d5dde9; border-radius: 11px; background: var(--surface); color: var(--ink); font-family: var(--font-sans); font-size: 13.5px; font-weight: 700; cursor: pointer; transition: background-color 150ms ease, border-color 150ms ease, transform 120ms ease; } .ds-btn-secondary:hover { border-color: var(--line-muted); background: var(--surface-subtle); } .ds-btn-secondary:focus-visible { outline: 2px solid var(--brand-blue); outline-offset: 2px; } .ds-btn-secondary:active { transform: translateY(1px); background: var(--line-subtle); }"
+    },
+    {
+      "name": "Status Chip",
+      "kind": "chip",
+      "refersTo": "status-chip-warn",
+      "description": "Semantic evaluation pill distinguishing completed, clean, review-only, and foul tones.",
+      "html": "<div class=\"ds-chip-row\"><span class=\"ds-chip ds-chip-info\">평가 완료</span><span class=\"ds-chip ds-chip-safe\">반칙 아님</span><span class=\"ds-chip ds-chip-warn\">검토 필요</span><span class=\"ds-chip ds-chip-danger\">반칙 확인</span></div>",
+      "css": ".ds-chip-row { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; font-family: var(--font-sans); } .ds-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 800; line-height: 1.45; border: 1px solid transparent; } .ds-chip::before { content: \"\"; width: 6px; height: 6px; border-radius: 50%; background: currentColor; } .ds-chip-info { background: var(--tone-info-bg); color: var(--tone-info-ink); border-color: var(--tone-info-border); } .ds-chip-safe { background: var(--tone-safe-bg); color: var(--tone-safe-ink); border-color: var(--tone-safe-border); } .ds-chip-warn { background: var(--tone-warn-bg); color: var(--tone-warn-ink-strong); border-color: var(--tone-warn-border-strong); } .ds-chip-danger { background: var(--tone-danger-bg); color: var(--tone-danger-ink); border-color: var(--tone-danger-border); }"
+    },
+    {
+      "name": "Timeline Pill",
+      "kind": "chip",
+      "refersTo": "timeline-pill",
+      "description": "Scene-rail filter pill with tabular count; dashed border marks secondary review-only views.",
+      "html": "<div class=\"ds-pill-group\"><button class=\"ds-timeline-pill ds-is-active\" type=\"button\">전체 <em>4</em></button><button class=\"ds-timeline-pill\" type=\"button\">규정 평가 <em>2</em></button><button class=\"ds-timeline-pill ds-is-secondary\" type=\"button\">검토 후보 <em>2</em></button></div>",
+      "css": ".ds-pill-group { display: inline-flex; flex-wrap: wrap; gap: 6px; font-family: var(--font-sans); } .ds-timeline-pill { display: inline-flex; align-items: center; gap: 4px; min-height: 26px; padding: 2px 9px; border: 1px solid var(--line-subtle); border-radius: 999px; background: var(--surface-subtle); color: var(--ink-muted); font-size: 11px; font-weight: 700; line-height: 1.2; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease; } .ds-timeline-pill em { font-style: normal; font-size: 10.5px; font-weight: 800; font-variant-numeric: tabular-nums; opacity: 0.8; } .ds-timeline-pill:hover { border-color: var(--line-strong); color: var(--ink); } .ds-timeline-pill:focus-visible { outline: 2px solid var(--brand-blue); outline-offset: 2px; } .ds-timeline-pill:active { transform: translateY(1px); } .ds-timeline-pill.ds-is-active { border-color: var(--ink-body); background: var(--ink); color: var(--surface); } .ds-timeline-pill.ds-is-secondary { border-style: dashed; background: var(--surface); color: var(--ink-subtle); } .ds-timeline-pill.ds-is-secondary:hover { border-color: var(--line-muted); color: var(--ink-secondary); }"
+    },
+    {
+      "name": "Review Card",
+      "kind": "card",
+      "refersTo": "review-card",
+      "description": "Inspector ledger card pairing numbered visual evidence steps with rule conditions and disclaimers.",
+      "html": "<article class=\"ds-review-card\"><header class=\"ds-card-head\"><span class=\"ds-badge-warn\">검토 전용 관측</span><h3>페널티 박스 경합 장면</h3></header><div class=\"ds-step\"><div class=\"ds-step-top\"><span class=\"ds-step-num\">1</span><strong>영상 관측 단서</strong></div><p>수비수 발과 공격수 진행 경로의 근접을 확인합니다. 접촉 여부는 확정하지 않습니다.</p></div><div class=\"ds-step ds-step-rule\"><div class=\"ds-step-top\"><span class=\"ds-step-num\">2</span><strong>적용 규정 조건</strong><span class=\"ds-rule-tag\">IFAB 제12조</span></div><p>부주의·무모·과도한 힘 여부를 전후 프레임으로 직접 대조합니다.</p></div><p class=\"ds-disclaimer\">자동 포착 후보이며 반칙·오심 판정이 아닙니다.</p></article>",
+      "css": ".ds-review-card { display: grid; gap: 8px; max-width: 400px; padding: 12px 14px; border: 1px solid var(--line-subtle); border-radius: 16px; background: var(--surface); color: var(--ink); box-shadow: 0 4px 18px rgba(15, 23, 42, 0.04); font-family: var(--font-sans); word-break: keep-all; } .ds-card-head { display: grid; gap: 5px; } .ds-badge-warn { justify-self: start; padding: 2px 8px; border: 1px solid var(--tone-warn-border-strong); border-radius: 999px; background: var(--tone-warn-bg); color: var(--tone-warn-ink-strong); font-size: 11px; font-weight: 800; } .ds-card-head h3 { margin: 0; font-size: 14.8px; font-weight: 800; letter-spacing: -0.025em; line-height: 1.3; color: var(--ink); } .ds-step { display: grid; gap: 4px; padding: 8px 10px; border: 1px solid var(--line-subtle); border-radius: 10px; background: var(--surface-subtle); } .ds-step-rule { border-color: var(--tone-warn-border); background: var(--tone-warn-bg-soft); } .ds-step-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } .ds-step-num { display: inline-grid; place-items: center; width: 17px; height: 17px; border-radius: 50%; background: var(--ink); color: var(--surface); font-size: 10px; font-weight: 800; } .ds-step-top strong { font-size: 12px; font-weight: 800; color: var(--ink); } .ds-rule-tag { padding: 1px 6px; border-radius: 999px; background: var(--tone-warn-bg); color: var(--tone-warn-ink); font-size: 10.5px; font-weight: 700; } .ds-step p { margin: 0; font-size: 12px; line-height: 1.5; color: var(--ink-secondary); } .ds-disclaimer { margin: 2px 0 0; font-size: 12px; line-height: 1.5; color: var(--muted); }"
+    },
+    {
+      "name": "Upload Drop Zone",
+      "kind": "input",
+      "refersTo": "upload-dropzone",
+      "description": "Dashed video intake zone using Pitch Green exclusively for upload confirmation.",
+      "html": "<div class=\"ds-dropzone\" role=\"button\" tabindex=\"0\"><span class=\"ds-drop-icon\"><svg width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\"/><polyline points=\"17 8 12 3 7 8\"/><line x1=\"12\" y1=\"3\" x2=\"12\" y2=\"15\"/></svg></span><strong>하이라이트 영상 올리기</strong><small>MP4 · MOV 파일 · 24시간 임시 보관</small><span class=\"ds-file-btn\">파일 선택</span></div>",
+      "css": ".ds-dropzone { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 200px; max-width: 440px; padding: 22px; border: 1px dashed #aab8c8; border-radius: 11px; background: var(--surface); color: var(--navy); text-align: center; font-family: var(--font-sans); cursor: pointer; transition: background-color 150ms ease, border-color 150ms ease; } .ds-dropzone:hover { border-color: var(--green); background: var(--brand-green-soft); } .ds-dropzone:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; border-color: var(--green); } .ds-dropzone:active { background: var(--brand-green-ring); } .ds-drop-icon { display: grid; place-items: center; width: 50px; height: 50px; border: 2px solid var(--green); border-radius: 11px; color: var(--green); background: var(--surface); } .ds-dropzone strong { margin-top: 4px; font-size: 16px; font-weight: 700; color: var(--navy); } .ds-dropzone small { font-size: 13px; color: var(--muted); } .ds-file-btn { display: inline-flex; align-items: center; min-height: 36px; margin-top: 6px; padding: 0 15px; border: 1px solid var(--green); border-radius: 7px; background: var(--surface); color: var(--brand-green-ink); font-size: 13px; font-weight: 600; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Broadcast Studio Ledger (중계석 판독 원장)",
+    "overview": "K LEAGUE Replay Lab (`K리그 판정 보조`) pairs the optical focus of a live broadcast replay booth with the calm authority of an official officiating ledger. Analytical surfaces sit on a bright, low-glare studio ground (`#f3f6fb` / `#f6f8fc`) with crisp white inspection cards (`#ffffff`) so fans can read IFAB 경기규칙 (Laws of the Game) clauses, K리그 대회요강 notes, and verification limits for long stretches without fatigue. The video replay viewport alone drops into a deep navy-black stage (`#0b152a`), anchoring attention on the footage without letting dark chrome overwhelm the surrounding text.\n\nEvery visual decision serves boundary honesty and zero-config speed. Automatic detections, raw change candidates, and confirmed rule evaluations each carry distinct tonal and structural cues so viewers never mistake an observation for a foul verdict or a VAR scope check for a full disciplinary ruling. We intentionally reject neon sports-betting palettes, decorative confidence gauges, automatic dark-mode inversion, and inline-style shortcuts that scatter visual tokens away from co-located stylesheets.",
+    "keyCharacteristics": [
+      "**Single Light-Ground Broadcast Studio:** Bright neutral workspace (`#f3f6fb`, `#f6f8fc`) and white cards (`#ffffff`) frame a dedicated dark broadcast player stage (`#0b152a`), with no automatic dark-mode inversion (`color-scheme: light`).",
+      "**Evidence-First Typography:** Self-hosted Pretendard with Korean word-break preservation (`word-break: keep-all`), tabular numerals for timestamps and clause references, and strict line measures (`68ch` max) on regulatory prose.",
+      "**Boundary-Honest Semantics:** Four muted status tones (info, safe, warn, danger) distinguish completed rule assessments, clean play, review-needed observations, and sanction/foul findings without loud alarm styling.",
+      "**Strict 1:1 Co-location:** Every TSX component and view pairs with its own `style.css` in the same folder with zero inline `style={{...}}` props, consuming shared semantic custom properties from `apps/web/src/styles/index.css`."
+    ],
+    "rules": [
+      {
+        "name": "The Single Light-Ground Rule",
+        "body": "Set `color-scheme: light` on `:root` and keep every analytical reading surface on a bright neutral ground (`#f3f6fb`, `#f6f8fc`, or `#eaf1ff`) with white cards (`#ffffff`). Reserve dark backgrounds strictly for full-bleed hero imagery (`#06105d`), the site footer (`#11131b`), and the video player stage (`#0b152a`) so broadcast clarity and WCAG AA contrast (`4.5:1` minimum for normal text) never degrade under OS dark-mode inversion.",
+        "section": "colors"
+      },
+      {
+        "name": "The Dark-Stage Containment Rule",
+        "body": "Confine `#0b152a` and `--player-*` tokens inside `.scene-stage` and video preview frames. Never bleed dark player chrome into sibling inspector cards, sidebars, or rule panels.",
+        "section": "colors"
+      },
+      {
+        "name": "The Action Color Separation Rule",
+        "body": "Reserve Pitch Green (`#1d7a42`) exclusively for video upload intake and confirmation actions, Action Blue (`#2563eb` / `#1d4ed8`) for scene navigation and rule inspection links, and Primary Ink (`#0f172a`) for top-level studio actions and active timeline filters.",
+        "section": "colors"
+      },
+      {
+        "name": "The Korean Readability Rule",
+        "body": "Keep `word-break: keep-all` and `overflow-wrap: break-word` on `body` so Hangul wraps cleanly at word boundaries (어절 단위), while switching `:lang(en)` blocks back to `word-break: normal` so English IFAB excerpts never push cards wider than their container.",
+        "section": "typography"
+      },
+      {
+        "name": "The Tabular Timecode Rule",
+        "body": "Apply `font-variant-numeric: tabular-nums` to all timestamps, clip counters, checkpoint numbers, scene indices, playback speeds, and clause codes so numbers never jitter when scrubbing frames or filtering timelines.",
+        "section": "typography"
+      },
+      {
+        "name": "The Border-First Layering Rule",
+        "body": "Pair every white card on `#f3f6fb` or `#f6f8fc` with a `1px solid #e2e8f0` (or `#dde5f0`) hairline border before adding soft ambient shadow (`≤ 0.06` alpha). Never rely on heavy shadows to separate analytical panels.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Zero-Inline-Style Rule",
+        "body": "Keep a strict 1:1 co-location between each TSX component/view file and its companion `style.css` directory. Pass dynamic state via semantic `className` toggles or `data-*` attributes and consume `:root` CSS custom properties—never write inline `style={{...}}` props inside components.",
+        "section": "components"
+      },
+      {
+        "name": "The Candidate-vs-Verdict Visual Rule",
+        "body": "Always visually differentiate unassessed/review-only observations from completed rule evaluations using dashed borders, amber `--tone-warn-*` badges, and explicit disclaimer copy. Never reuse solid blue or green verdict badges for raw detection candidates.",
+        "section": "components"
+      }
+    ],
+    "dos": [
+      "Do keep the studio on a single intentional light theme (`color-scheme: light`, `#f3f6fb` / `#f6f8fc` grounds, `#ffffff` cards) with `#0b152a` confined exclusively to video playback stages, the landing hero (`#06105d`), and the footer (`#11131b`).",
+      "Do co-locate every TSX component and view 1:1 with its own `style.css` and reference semantic custom properties from `apps/web/src/styles/index.css`.",
+      "Do apply `font-variant-numeric: tabular-nums` to all timecodes, scene numbers, checkpoint indices, clause codes, and filter counts.",
+      "Do preserve `word-break: keep-all` for Korean UI prose and reset `:lang(en)` excerpts to `word-break: normal` within a `68ch` max reading measure.",
+      "Do honor `prefers-reduced-motion: reduce` on all transitions, smooth scrolling, modal entrances, and loading spinners.",
+      "Do expand all interactive controls to `min-height: 44px` on touch/coarse-pointer devices and mobile breakpoints (`≤ 820px` in studio, `≤ 700px` elsewhere).",
+      "Do maintain WCAG AA contrast (`4.5:1` minimum for normal text), especially keeping disabled states crisp (`#64748b` on `#e2e8f0` at `opacity: 1`)."
+    ],
+    "donts": [
+      "Don't add automatic dark-mode inversion (`prefers-color-scheme: dark` overrides) that shifts analytical reading cards or regulatory clauses off the calibrated light studio ground.",
+      "Don't write inline `style={{...}}` attributes in TSX components or scatter global utility classes outside co-located `style.css` files.",
+      "Don't bleed dark player colors (`#0b152a`, `#071126`) into inspector cards, rule panels, or sidebars.",
+      "Don't reuse completed-evaluation blue (`#1d4ed8` / `#eff6ff`) or foul danger red (`#be123c` / `#fff1f2`) badges for raw motion candidates, unverified detections, or review-only observations.",
+      "Don't use Pitch Green (`#1d7a42`) for general navigation or rule actions; keep it dedicated to video upload intake and progress.",
+      "Don't invent manual setup controls, confidence gauges, or verdict-locking banners that violate zero-config boundary honesty.",
+      "Don't use Signal Crimson (`#e64957`) for body text or dense UI labels; reserve it for decorative rules, hero display emphasis, and brand marks."
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "38055cb8ae6cbb42935944b955d25d3770fe5ab4853da6d37d248373c2b71821"
+  }
+}

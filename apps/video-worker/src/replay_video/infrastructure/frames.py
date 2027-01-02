@@ -45,11 +45,6 @@ def timelineStream(source: Path) -> tuple[int, Fraction, Fraction, str | None]:
     codec = str(video["codec_name"]) if isinstance(video.get("codec_name"), str) else None
     return index, scale, Fraction(start) * scale, codec
 
-# 원본 스트림의 정수 시각과 시간 단위를 읽고 정확한 원점 반환
-def timeline(source: Path) -> tuple[int, Fraction, Fraction]:
-    index, scale, origin, _codec = timelineStream(source)
-    return index, scale, origin
-
 # 같은 디코딩 실행에서 나온 단일 프레임의 정확한 시각 반환
 def timestamp(log: str, origin: Fraction, requested_ms: int) -> int:
     # 근거 필터의 showinfo 기록 줄만 추출

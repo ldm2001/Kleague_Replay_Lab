@@ -49,6 +49,59 @@ describe("upload API", () => {
         expect(await response.json()).toMatchObject({ kind: "CREATED", uploadIntentId: INTENT_ID });
     });
 
+    it("existing session cookie refresh", async () => {
+        // 기존 세션 업로드 허가 요청 구성
+        const response = await upload(
+            new Request("http://localhost/api/uploads", {
+                method: "POST",
+                body: JSON.stringify({
+                    expectedSizeBytes: 128,
+                    declaredContentType: "video/mp4",
+                    rightsConfirmed: true
+                }),
+                headers: {
+                    "content-type": "application/json",
+                    cookie: "replay_session=existing-token"
+                }
+            }),
+            dependencies()
+        );
+
+        // 응답 상태 확인
+        expect(response.status).toBe(201);
+        // 기존 토큰의 쿠키 유효 기간 갱신 확인
+        const header = response.headers.get("set-cookie");
+        expect(header).toContain("replay_session=existing-token");
+        expect(header).toContain("Max-Age=86400");
+    });
+
+    it("failed upload skips cookie refresh", async () => {
+        // 크기 초과 업로드 요청 구성
+        const deps: UploadApiDependencies = {
+            ...dependencies(),
+            upload: async () => ({ kind: "INVALID_SIZE" })
+        };
+        const response = await upload(
+            new Request("http://localhost/api/uploads", {
+                method: "POST",
+                body: JSON.stringify({
+                    expectedSizeBytes: 128,
+                    declaredContentType: "video/mp4",
+                    rightsConfirmed: true
+                }),
+                headers: {
+                    "content-type": "application/json",
+                    cookie: "replay_session=existing-token"
+                }
+            }),
+            deps
+        );
+
+        // 응답 상태와 쿠키 미갱신 확인
+        expect(response.status).toBe(400);
+        expect(response.headers.get("set-cookie")).toBeNull();
+    });
+
     it("invalid JSON 400 without session", async () => {
         // 잘못된 본문 요청 구성
         let called = false;
@@ -109,6 +162,10 @@ describe("completion API", () => {
 
         // 응답 상태의 기대값 202 일치 확인
         expect(response.status).toBe(202);
+        // 완료 시 기존 토큰 쿠키 갱신 확인
+        const header = response.headers.get("set-cookie");
+        expect(header).toContain("replay_session=session-token");
+        expect(header).toContain("Max-Age=86400");
         // 응답 응답본문 결과의 종류 완료 및 영상 자산 식별자 자료 기준 구조 일치 확인
         expect(await response.json()).toEqual({ kind: "COMPLETED", videoAssetId: VIDEO_ID });
     });
@@ -132,6 +189,8 @@ describe("completion API", () => {
 
         // 재응답 상태의 기대값 200 일치 확인
         expect(response.status).toBe(200);
+        // 재응답 시 쿠키 미갱신 확인
+        expect(response.headers.get("set-cookie")).toBeNull();
         // 재응답 본문이 기존 영상 식별자를 담는지 확인
         expect(await response.json()).toEqual({ kind: "REPLAYED", videoAssetId: VIDEO_ID });
     });

@@ -200,3 +200,17 @@ def test_scale_stability():
     assert detector.frame(broadcast(), 1000, 0) is None
     # 해상도만 달라진 동일 표시의 지속 관측 연결 확인
     assert detector.frame(broadcast(scale=2), 1500, 0) is not None
+
+# 비적색 팀 색상 띠와 구단 엠블럼이 함께 있는 득점 표시 인식 확인
+def test_goal_team_color_and_club_crest():
+    # 시험용 비적색 팀 색상 득점 배너 생성
+    def teamBanner(text="GOAL"):
+        image = np.full((540, 960, 3), (45, 112, 48), dtype=np.uint8)
+        cv2.rectangle(image, (29, 22), (260, 50), (45, 130, 30), -1)
+        cv2.rectangle(image, (29, 51), (260, 68), (83, 20, 18), -1)
+        cv2.putText(image, text, (88, 46), cv2.FONT_HERSHEY_DUPLEX, 0.9, (250, 250, 250), 2, cv2.LINE_AA)
+        cv2.rectangle(image, (218, 30), (248, 48), (245, 245, 245), -1)
+        return image
+
+    assert graphic(teamBanner("GOAL"))
+    assert not graphic(teamBanner("FOUL"))

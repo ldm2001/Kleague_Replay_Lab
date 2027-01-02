@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { liveEvidence, scoreStates } from "@replay/rule-engine";
+import { liveEvidence, revertedScores, scoreStates } from "@replay/rule-engine";
 import type { Scoreboard } from "@replay/shared-types";
 
 // 시작과 끝 시각을 담은 구간 반환
@@ -85,7 +85,7 @@ describe("goal score states", () => {
         // 한 번의 오름이나 같은 칸의 되돌림이 아닌 변화의 보류 확인
         expect(labels(board({ spans, changes }), goals)[0]).toEqual(UNSEEN);
     });
-    it.each([[1000, "KEPT"], [1001, "NOT_OBSERVED"], [0, "KEPT"], [-1, "KEPT"]])(
+    it.each([[2500, "KEPT"], [2501, "NOT_OBSERVED"], [0, "KEPT"], [-1, "KEPT"]])(
         "scoreboard gap of %i ms before the goal", (gap, state) => {
             // 득점 표시 직전 또는 겹쳐 이어진 점수판 간격 경계 확인
             const value = board({
@@ -131,7 +131,7 @@ describe("goal score states", () => {
         ["unexplained changes",
             board({ spans, changes: [change(44_000), change(45_000, "RIGHT")] })],
         ["no scoreboard before the goal", board({
-            spans: [spans[0]!, span(13_000, 38_000), spans[2]!], changes: [change(44_000)],
+            spans: [spans[0]!, span(13_000, 37_000), spans[2]!], changes: [change(44_000)],
         })],
         ["a different result", board({ spans, changes: [change(44_000)], result: other })],
     ])("lowered earlier kept score by %s", (_, value) => {
@@ -259,5 +259,31 @@ describe("live screen evidence", () => {
             { method: "broadcast-scoreboard-v1", status: "NOT_OBSERVED", reason: "NO_SPAN" },
             [], span(0, 1000)
         )).toBe("NOT_OBSERVED");
+    });
+    it("kleague1 1402ms handover gap and revertedScores helper", () => {
+        // K리그1 전환 공백(1,402ms) 뒤 되돌림·상승 판정 확인
+        const kl1 = board({
+            spans: [
+                span(502_502, 521_187),
+                span(525_125, 535_602),
+                span(586_986, 653_786),
+                span(1_072_271, 1_102_768),
+                span(1_106_572, 1_129_328),
+            ],
+            changes: [
+                change(525_325, "RIGHT", false),
+                change(586_986, "RIGHT", true),
+                change(1_106_906, "RIGHT", false),
+                change(1_330_663, "LEFT", false),
+                change(1_371_704, "LEFT", true),
+            ],
+        });
+        const cues = [span(522_589, 522_922), span(1_104_170, 1_104_503)];
+        expect(labels(kl1, cues)[0]).toEqual(["REVERTED", "SCORE_BUG"]);
+        // 득점 표시로 이미 연결된 되돌림은 제외하고 미연결 되돌림만 반환
+        expect(revertedScores(kl1, cues)).toEqual([
+            { raisedAtMs: 1_330_663, revertedAtMs: 1_371_704, cell: "LEFT" },
+        ]);
+        expect(revertedScores(null, cues)).toEqual([]);
     });
 });

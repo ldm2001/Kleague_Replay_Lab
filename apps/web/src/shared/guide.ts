@@ -40,6 +40,16 @@ export type RuleGuideEdition = Readonly<{
     citations: readonly RuleCitation[];
 }>;
 
+// 규정 체크 항목별 IFAB 조항 인용 근거 정의
+export type RuleGuideCheckpoint = Readonly<{
+    // 장면을 보며 확인하는 상황 조건
+    condition: string;
+    // IFAB 규칙에 따른 판단 기준 요약
+    criterion: string;
+    // 이 항목의 근거가 되는 IFAB 판본별 조항 인용 목록
+    citations: readonly RuleCitation[];
+}>;
+
 // 질문별 규정 체크 기준 항목 정의
 export type RuleGuideTopic = Readonly<{
     // 주제 식별자
@@ -50,6 +60,8 @@ export type RuleGuideTopic = Readonly<{
     summary: string;
     // 장면을 보며 확인할 규정 체크 항목 목록
     checkpoints: readonly string[];
+    // 각 체크 항목과 대응 IFAB 판본별 조항 인용 목록
+    items: readonly RuleGuideCheckpoint[];
     // 두 판본 사이에 달라진 규정 차이 안내
     editionDifference: string | null;
     // 판본 미확정 시 함께 제시하는 IFAB 판본별 조항 목록

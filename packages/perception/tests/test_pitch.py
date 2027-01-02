@@ -87,7 +87,6 @@ def test_propagate_pitch_affine() -> None:
     h_i2w = np.linalg.inv(h_w2i)
     base = PitchEstimate(
         i2w=tuple(tuple(float(v) for v in row) for row in h_i2w),
-        w2i=tuple(tuple(float(v) for v in row) for row in h_w2i),
         reproj_error_px=1.5,
         inlier_count=8,
         source="kp_only",
@@ -198,7 +197,6 @@ def test_pitch_propagation(monkeypatch, tmp_path) -> None:
     h_i2w = np.linalg.inv(h_w2i)
     base_est = PitchEstimate(
         i2w=tuple(tuple(float(v) for v in row) for row in h_i2w),
-        w2i=tuple(tuple(float(v) for v in row) for row in h_w2i),
         reproj_error_px=1.9,
         inlier_count=8,
         source="kp_only",
@@ -302,7 +300,6 @@ def test_pitch_guards_non_pitch_and_stale_homography(monkeypatch, tmp_path) -> N
     h_i2w = np.linalg.inv(h_w2i)
     base_est = PitchEstimate(
         i2w=tuple(tuple(float(v) for v in row) for row in h_i2w),
-        w2i=tuple(tuple(float(v) for v in row) for row in h_w2i),
         reproj_error_px=1.9,
         inlier_count=8,
         source="kp_only",

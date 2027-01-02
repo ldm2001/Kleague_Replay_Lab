@@ -127,3 +127,47 @@ def test_end_of_video_stop_pattern_guard() -> None:
         200_000,
     )
     assert 3 in [item["shotIndex"] for item in with_var if item["reason"] == "BROADCAST_STOP_PATTERN"]
+
+# 첫 점수판 등장 전 인트로 중단 패턴은 제외하고 등장 이후 중단 패턴은 유지 확인
+def test_pre_scoreboard_intro_stop_pattern_excluded() -> None:
+    shots = (
+        Shot(0, 0, 5_000, camera_angle=PITCH_WIDE_LABEL, is_replay=False),
+        Shot(1, 5_100, 8_000, camera_angle=NON_PITCH_LABEL),
+        Shot(2, 8_100, 11_000, camera_angle=NON_PITCH_LABEL),
+        Shot(3, 80_000, 86_000, camera_angle=PITCH_WIDE_LABEL, is_replay=False),
+        Shot(4, 86_100, 89_000, camera_angle=NON_PITCH_LABEL),
+        Shot(5, 89_100, 92_000, camera_angle=NON_PITCH_LABEL),
+    )
+    board = {"status": "OBSERVED", "spans": [{"startMs": 70_000, "endMs": 120_000}]}
+    events, _ = editorialEvents(shots, {"segments": [], "varSpans": []}, board, (), 150_000)
+    assert [item["shotIndex"] for item in events if item["reason"] == "BROADCAST_STOP_PATTERN"] == [3]
+
+# 되돌아간 점수 변화는 인접 리플레이를 억제하지 않고 득점 표시가 없을 때만 되돌림 사건을 생성하는지 확인
+def test_reverted_score_keeps_replay_and_emits_event_without_goal_cue() -> None:
+    shots = (
+        Shot(0, 100_000, 112_000, camera_angle=PITCH_WIDE_LABEL, is_replay=False),
+        Shot(1, 112_100, 120_000, camera_angle=NON_PITCH_LABEL, is_replay=True),
+    )
+    board = {
+        "status": "OBSERVED",
+        "spans": [{"startMs": 50_000, "endMs": 180_000}],
+        "changes": [
+            {"atMs": 110_000, "cell": "LEFT", "restores": False},
+            {"atMs": 150_000, "cell": "LEFT", "restores": True},
+        ],
+    }
+    events, _ = editorialEvents(shots, {"segments": [], "varSpans": []}, board, (), 200_000)
+    reasons = [item["reason"] for item in events]
+    assert "BROADCAST_SCORE_REVERT" in reasons
+    assert "BROADCAST_REPLAY_ORIGIN" in reasons
+
+    with_cue, _ = editorialEvents(
+        shots,
+        {"segments": [], "varSpans": []},
+        board,
+        [{"kind": "GOAL_GRAPHIC", "startMs": 108_000, "endMs": 108_400}],
+        200_000,
+    )
+    cue_reasons = [item["reason"] for item in with_cue]
+    assert "BROADCAST_SCORE_REVERT" not in cue_reasons
+    assert "BROADCAST_REPLAY_ORIGIN" in cue_reasons

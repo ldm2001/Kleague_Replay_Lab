@@ -37,9 +37,9 @@ export { scopeVerdict } from "./var/scope";
 // 하위 모듈의 자료형과 기능를 공통 진입점에 공개
 export type { VarScopeInput } from "./var/scope";
 // 득점 뒤 점수 표시 상태와 본방 근거 계산을 공통 진입점에 공개
-export { liveEvidence, scoreStates } from "./var/score";
+export { liveEvidence, revertedScores, scoreStates } from "./var/score";
 // 득점 뒤 점수 표시 상태 자료형을 공통 진입점에 공개
-export type { LiveEvidence, ScoreState } from "./var/score";
+export type { LiveEvidence, RevertedScore, ScoreState } from "./var/score";
 // 영상 후보 필터 계약를 공통 진입점에 공개
 export { pipelineFilter } from "./gates/filter";
 // 하위 모듈의 자료형과 기능를 공통 진입점에 공개

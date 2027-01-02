@@ -87,6 +87,17 @@ MAX_GRANT_BYTES = 200 * 1024 * 1024
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 # 재시도 대상 로컬 자원 고갈 운영체제 오류 번호 정의
 RESOURCE_ERRNOS = frozenset({errno.ENOSPC, errno.ENOMEM, errno.EMFILE, errno.ENFILE})
+# 로그에 안전하게 남길 고정 오류 부호 형식 정의
+SAFE_ERROR_CODE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
+
+# 경로·주소·토큰을 배제한 고정 오류 사유 추출
+def safeErrorReason(error: BaseException) -> str | None:
+    text_value = str(error).strip()
+    if not text_value or not SAFE_ERROR_CODE.fullmatch(text_value):
+        return None
+    if "://" in text_value:
+        return None
+    return text_value
 
 # 전체 메모리 적재 없는 산출물 해시 계산
 def digest(path: Path) -> str:
@@ -1138,6 +1149,20 @@ def cycle(api: WorkerApi, kind: str, root: Path) -> bool:
                     elif failure["failureCode"] != "WORKER_ERROR":
                         # 원본 주소 없이 분류와 상태 부호만 기록
                         logger.warning("worker-failure code=%s %s", failure["failureCode"], error)
+                    else:
+                        # 경로와 토큰을 배제한 예외 종류 및 고정 오류 사유 기록
+                        reason = safeErrorReason(error)
+                        if reason is not None:
+                            logger.warning(
+                                "worker-failure code=WORKER_ERROR type=%s reason=%s",
+                                type(error).__name__,
+                                reason,
+                            )
+                        else:
+                            logger.warning(
+                                "worker-failure code=WORKER_ERROR type=%s",
+                                type(error).__name__,
+                            )
                     # 소유권이 확인된 작업에만 분류된 실패 결과 제출
                     pulse.submission(failure)
             # 작업 완료 반환

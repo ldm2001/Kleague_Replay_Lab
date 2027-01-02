@@ -1,22 +1,173 @@
-/* 장면 사실 확인 카드 */
-.fact-panel {    margin-top: 22px;    padding: 26px;    border: 1px solid #d8e2f2;    border-radius: 14px;    background: white;    color: var(--navy);    }
-.fact-panel header > p:first-child {    color: var(--accent);    font-size: 12px;    font-weight: 800;    }
-.fact-panel h2 {    margin: 6px 0 10px;    font-size: 23px;    }
-.fact-panel p {    line-height: 1.7;    font-size: 14px;    }
-.fact-observation {    margin: 18px 0;    padding: 18px;    border-left: 3px solid var(--blue);    background: #f3f7ff;    }
-.fact-observation small, .fact-hint {    color: var(--muted);    }
-/* 영상 사실과 비디오 판독 조건 묶음 */
-.fact-panel fieldset {    min-width: 0;    margin: 20px 0;    padding: 18px;    border: 1px solid #e3e9f2;    border-radius: 10px;    }
-.fact-panel legend {    padding: 0 7px;    font-size: 15px;    font-weight: 800;    }
-.fact-fields {    display: grid;    grid-template-columns: repeat(3, minmax(0, 1fr));    gap: 16px;    }
-.fact-fields label {    display: grid;    gap: 8px;    min-width: 0;    font-size: 14px;    }
-.fact-fields select {    width: 100%;    min-height: 44px;    padding: 10px;    border: 1px solid #ccd8ea;    border-radius: 7px;    background: #fff;    color: var(--navy);    font: inherit;    }
-.fact-check {    display: flex;    align-items: center;    gap: 9px;    margin: 12px 0;    line-height: 1.5;    font-size: 14px;    }
-.fact-check input {    width: 18px;    height: 18px;    flex-shrink: 0;    accent-color: var(--blue);    }
-/* 제출과 재시도 상태 */
-.fact-actions {    display: flex;    flex-wrap: wrap;    gap: 12px;    }
-.fact-actions button {    min-height: 44px;    padding: 12px 20px;    border: 1px solid #c9d6ec;    border-radius: 8px;    color: var(--navy);    background: white;    font: inherit;    cursor: pointer;    }
-.fact-actions button[type="submit"] {    background: var(--blue);    border-color: var(--blue);    color: white;    font-weight: 800;    }
-.fact-panel button:disabled {    opacity: .5;    cursor: default;    }
-.fact-panel :focus-visible {    outline: 3px solid #80b9ff;    outline-offset: 3px;    }
-@media (max-width: 820px) {    .fact-panel {    padding: 18px;    }    .fact-fields {    grid-template-columns: 1fr;    }    }
+/* 장면 사실 확인과 규정 대조 양식 스타일 */
+.fact-panel {
+    display: grid;
+    gap: 16px;
+    padding: 22px 24px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--surface);
+    color: var(--navy);
+}
+.fact-panel header {
+    display: grid;
+    gap: 4px;
+}
+.fact-panel header p {
+    margin: 0;
+    color: var(--muted);
+    font-size: var(--text-meta);
+    line-height: var(--leading-body);
+}
+.fact-panel header h2 {
+    margin: 0;
+    color: var(--navy);
+    font-size: var(--text-heading);
+    font-weight: 700;
+    letter-spacing: var(--tracking-heading);
+    line-height: var(--leading-heading);
+}
+.fact-hint {
+    margin: 0;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: #f6f8fc;
+    color: var(--muted);
+    font-size: var(--text-ui);
+    line-height: var(--leading-body);
+}
+.fact-observation {
+    display: grid;
+    gap: 6px;
+    padding: 12px 14px;
+    border: 1px solid #c7d4ea;
+    border-radius: 10px;
+    background: var(--soft-blue);
+    color: var(--navy);
+}
+.fact-observation strong {
+    color: var(--blue);
+    font-size: var(--text-caption);
+    font-weight: 700;
+}
+.fact-observation p {
+    margin: 0;
+    font-size: var(--text-ui);
+    line-height: var(--leading-body);
+}
+.fact-observation small {
+    color: var(--muted);
+    font-size: var(--text-caption);
+    font-variant-numeric: tabular-nums;
+}
+.fact-panel form {
+    display: grid;
+    gap: 14px;
+}
+.fact-panel fieldset {
+    display: grid;
+    gap: 10px;
+    margin: 0;
+    padding: 14px 16px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+}
+.fact-panel fieldset:disabled {
+    opacity: 0.7;
+}
+.fact-panel legend {
+    padding: 0 6px;
+    color: var(--navy);
+    font-size: var(--text-meta);
+    font-weight: 700;
+}
+.fact-panel fieldset > p {
+    margin: 0;
+    color: var(--muted);
+    font-size: var(--text-caption);
+}
+.fact-check {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    color: var(--navy);
+    font-size: var(--text-ui);
+    line-height: 1.5;
+    cursor: pointer;
+}
+.fact-check input {
+    flex: 0 0 auto;
+    width: 16px;
+    height: 16px;
+    margin-top: 2px;
+    accent-color: var(--blue);
+}
+.fact-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px;
+}
+.fact-fields label {
+    display: grid;
+    gap: 6px;
+    color: var(--navy);
+    font-size: var(--text-meta);
+    font-weight: 600;
+}
+.fact-fields select {
+    width: 100%;
+    min-height: 40px;
+    padding: 0 10px;
+    border: 1px solid #8598b6;
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--navy);
+    font-size: var(--text-ui);
+}
+.fact-fields select:focus-visible,
+.fact-check input:focus-visible,
+.fact-actions button:focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: 2px;
+}
+.fact-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+.fact-actions button {
+    min-height: 40px;
+    padding: 0 16px;
+    border: 1px solid #8598b6;
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--navy);
+    font-size: var(--text-ui);
+    font-weight: 700;
+}
+.fact-actions button[type="submit"] {
+    border-color: var(--blue);
+    background: var(--blue);
+    color: #fff;
+}
+.fact-actions button:disabled {
+    border-color: var(--line);
+    background: #e5eaf1;
+    color: #526077;
+    cursor: not-allowed;
+}
+.fact-panel [role="status"] {
+    margin: 0;
+    color: var(--muted);
+    font-size: var(--text-meta);
+}
+
+@media (max-width: 640px) {
+    .fact-panel {
+        padding: 18px 16px;
+    }
+    .fact-fields {
+        grid-template-columns: 1fr;
+    }
+}

@@ -1352,3 +1352,43 @@ def test_source_cache_exdev(
     assert second_target.read_bytes() == b"cached-video-payload"
     assert downloads == ["http://storage.test/video.mp4"]
     assert not list(work_root.glob(".*.tmp"))
+
+# 일반 처리 오류의 고정 사유 기록 및 민감 경로·주소 차단 확인
+@pytest.mark.parametrize(
+    ("error", "expected", "forbidden"),
+    [
+        (
+            RuntimeError("evidence-grant-invalid"),
+            "worker-failure code=WORKER_ERROR type=RuntimeError reason=evidence-grant-invalid",
+            None,
+        ),
+        (
+            ValueError("/tmp/secret-path http://storage/video secret-token"),
+            "worker-failure code=WORKER_ERROR type=ValueError",
+            "/tmp/secret-path",
+        ),
+    ],
+)
+def test_worker_error_safe_logging(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    error: Exception,
+    expected: str,
+    forbidden: str | None,
+) -> None:
+    def boomStub(*_args, **_kwargs):
+        raise error
+
+    source = tmp_path / "sample.mp4"
+    source.write_bytes(b"video")
+    api = StubApi(source)
+    monkeypatch.setattr("replay_video.runner.job", boomStub)
+    with caplog.at_level("WARNING", logger="replay_video.runner"):
+        assert cycle(api, "VALIDATE_VIDEO", tmp_path / "work") is True
+    assert expected in caplog.text
+    if forbidden is not None:
+        assert forbidden not in caplog.text
+        assert "http://storage/video" not in caplog.text
+        assert "secret-token" not in caplog.text
+        assert "reason=" not in caplog.text

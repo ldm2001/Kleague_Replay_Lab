@@ -268,12 +268,31 @@ def clip(source: Path, destination: Path, start_ms: int, end_ms: int) -> ClipAud
 # 클립 근거 보장 대상 후보 여부 반환
 # 열점 후보는 요약에 남은 정밀 관측 표시와 무관하게 포함하고 화면 표시 판단은 웹이 담당
 def clipTarget(item: Candidate) -> bool:
+    if item.broadcast_cue is None and (
+        "BROADCAST_REPLAY_SKIP" in item.reasons or "VAR_WAIT_SCREEN" in item.reasons
+    ):
+        return False
     return (
         item.scene_event is not None
         or item.broadcast_cue is not None
         or "LOCAL_OBSERVER_EVIDENCE_REQUIRED" in item.reasons
         or "PITCH_HOTSPOT" in item.reasons
     )
+
+# 1단계 증거 상한 내 후보 우선순위 정렬 키 계산
+def targetPriority(item: Candidate) -> tuple[int, float, int]:
+    reasons = set(item.reasons)
+    if item.broadcast_cue is not None:
+        return (0, -item.confidence, item.index)
+    if "BROADCAST_VAR_OVERLAY" in reasons or "BROADCAST_SCORE_REVERT" in reasons:
+        return (1, -item.confidence, item.index)
+    if "BROADCAST_REPLAY_ORIGIN" in reasons or "PENALTY_PRECEDING_PLAY" in reasons:
+        return (2, -item.confidence, item.index)
+    if "BROADCAST_STOP_PATTERN" in reasons:
+        return (3, -item.confidence, item.index)
+    if "PITCH_HOTSPOT" in reasons:
+        return (4, -item.confidence, item.index)
+    return (5, -item.confidence, item.index)
 
 # 후보 증거 묶음 생성
 def evidence(
@@ -315,14 +334,15 @@ def evidence(
         )[:remaining]
     )
     # 운영 모드에서는 클립 대상 후보만 프레임을 생성해 미노출 저신호 추출 제거
-    targets = sorted(
-        (
-            item
-            for item in candidate_list
-            if not clip_frames_only or item.index in clips
-        ),
-        key=lambda item: item.index,
-    )
+    targets = [
+        item
+        for item in candidate_list
+        if not clip_frames_only or item.index in clips
+    ]
+    # 1단계 전송 증거 상한(128개) 유지를 위해 프레임과 클립 쌍을 64후보로 제한
+    if clip_frames_only and len(targets) > 64:
+        targets = sorted(targets, key=targetPriority)[:64]
+    targets = sorted(targets, key=lambda item: item.index)
 
     # 단일 후보의 대표 프레임과 선택 클립 생성
     def itemEvidence(candidate: Candidate) -> list[Evidence]:

@@ -13,10 +13,10 @@ import { clause } from "../RulePanel/model";
 import { time } from "../SceneList/model";
 
 // 결론 분기와 단서 칩의 시각적 강조 강도 구분 정의
-export type OutcomeTone = "safe" | "info" | "warn" | "danger";
+type OutcomeTone = "safe" | "info" | "warn" | "danger";
 
 // 장면에서 실제 관측된 핵심 단서 칩 한 건 정의
-export type CueChip = Readonly<{
+type CueChip = Readonly<{
     // 화면에 표시할 짧은 관측 문구
     label: string;
     // 강조 강도
@@ -24,11 +24,9 @@ export type CueChip = Readonly<{
 }>;
 
 // 규정 적용 결과 분기 한 건의 자료 구조 정의
-export type SceneOutcome = Readonly<{
+type SceneOutcome = Readonly<{
     // 결과 판정이나 재개 유형의 짧은 배지
     verdict: string;
-    // 3개 요약 칩에 표시할 짧은 이름
-    pill: string;
     // 어떤 상황이면 이 결과에 해당하는지 설명
     when: string;
     // 강조 강도
@@ -51,20 +49,18 @@ export type SceneStory = Readonly<{
     ruleTitle: string;
     // 이 장면 상황에 맞춘 IFAB 규정 핵심 풀이
     ruleBody: string;
-    // 하단 검토 기준 요약 상자의 제목
-    summaryTitle: string;
-    // 하단 검토 기준 요약 상자의 짧은 보조 설명
-    summarySub: string;
     // 규정 적용 시 영상 상황에 따라 갈리는 결과 목록
     outcomes: readonly SceneOutcome[];
     // 자동 확정이 아님을 알리는 경계 문구
     boundary: string;
+    // 접이식 상세 영역에 분리 보관할 세부 관측 수치 문자열
+    techDetail?: string;
     // 접이식 공식 IFAB 조항 출처로 연결할 주제 목록
     topics: readonly ReviewGuideTopicId[];
 }>;
 
 // 득점 관련 VAR 범위 장면의 고유 설명 묶음 정의
-export type GoalStory = Readonly<{
+type GoalStory = Readonly<{
     // 이 득점 장면만의 고유 제목
     headline: string;
     // 이 득점 장면에서 관측된 핵심 단서 칩 목록
@@ -75,10 +71,6 @@ export type GoalStory = Readonly<{
     ruleTitle: string;
     // 대회요강과 IFAB 규정 핵심 풀이
     ruleBody: string;
-    // 하단 요약 상자의 제목
-    summaryTitle: string;
-    // 하단 요약 상자의 짧은 보조 설명
-    summarySub: string;
     // 규정 적용 결과 분기 목록
     outcomes: readonly SceneOutcome[];
 }>;
@@ -100,8 +92,21 @@ const CROSSCHECK_CUE_LABELS: Readonly<Record<string, string>> = {
     MEDICAL_STAFF: "의료진 투입",
     PLAYER_PROTEST: "선수 항의",
     PLAYER_DOWN: "선수 쓰러짐",
-    SCORE_UNCHANGED_AFTER_GOAL: "득점 후 점수 미변동"
+    REFEREE_WHISTLE_OR_STOP: "휘슬·중단",
+    SCORE_UNCHANGED_AFTER_GOAL: "득점 후 점수 미변동",
+    FACE_OR_HEAD_HIT: "안면·머리 충격",
+    HANDBALL_GESTURE: "핸드볼 어필",
+    YELLOW_CARD_ONLY: "옐로카드 제시"
 };
+
+// 사후 교차 대조 비쟁점 장면 유형 집합 정의
+const CROSSCHECK_NOISE_TYPES: ReadonlySet<string> = new Set([
+    "ORDINARY_PLAY",
+    "GOAL_NORMAL",
+    "REPLAY_ONLY",
+    "CROWD_OR_BENCH",
+    "UNCLEAR"
+]);
 
 // 사후 교차 대조 장면 유형 한글 이름 정의
 const CROSSCHECK_TYPE_LABELS: Readonly<Record<string, string>> = {
@@ -109,7 +114,12 @@ const CROSSCHECK_TYPE_LABELS: Readonly<Record<string, string>> = {
     INJURY_STOPPAGE: "부상·중단",
     PROTEST_CONFRONTATION: "판정 항의",
     GOAL_DISALLOWED_SUSPECT: "득점 취소 의심",
-    VAR_REVIEW: "VAR 확인"
+    VAR_REVIEW: "VAR 확인",
+    FACE_STRIKE_OR_INJURY: "안면 가격·부상",
+    HANDBALL_APPEAL: "핸드볼 의혹",
+    PENALTY_NON_CALL: "PK 미선언 의심",
+    CARD_SEVERITY_REVIEW: "경고·퇴장 논란",
+    DELAY_OR_DISSENT_CARD: "경고·항의 중단"
 };
 
 // 오디오 부재 또는 미보존을 나타내는 분석 한계 코드 집합 정의
@@ -153,7 +163,7 @@ const spanText = (startMs?: number, endMs?: number): string | null => {
     return `${head}~${time(endMs)}`;
 };
 
-// 장면별 실제 측정 단서 중 핵심 상위 4개만 선별해 한 줄 칩 목록 생성
+// 장면별 실제 측정 단서 중 핵심 원인 우선 상위 4개 선별해 한 줄 칩 목록 생성
 const cueChips = (
     cues: SceneCues | undefined,
     whistleMs?: number | null,
@@ -161,6 +171,16 @@ const cueChips = (
 ): readonly CueChip[] => {
     const chips: CueChip[] = [];
     if (!cues && typeof whistleMs !== "number") return chips;
+    const wMs = typeof cues?.whistleMs === "number" ? cues.whistleMs : whistleMs;
+    // 직접 중단 원인인 휘슬과 동작 신호를 위치·기하 단서보다 먼저 배치
+    if (typeof wMs === "number") {
+        const repeat = cues?.whistleCount && cues.whistleCount > 1 ? ` ${cues.whistleCount}회` : "";
+        chips.push({ label: `휘슬${repeat} (${time(wMs)})`, tone: "danger" });
+    }
+    if (cues?.actions && cues.actions.length > 0) {
+        const names = cues.actions.map((item) => ACTION_NAMES[item] ?? item).join("·");
+        chips.push({ label: `${names} 신호`, tone: "warn" });
+    }
     if (cues?.penaltyArea === "INSIDE_BOX") {
         chips.push({ label: "페널티박스 안 (PK 검토 위치)", tone: "danger" });
     } else if (cues?.penaltyArea === "BOX_LINE") {
@@ -173,27 +193,18 @@ const cueChips = (
     if (cues?.nearGoal) {
         chips.push({ label: "득점 직전 전개", tone: "danger" });
     }
+    if (cues?.fallDetected) {
+        chips.push({ label: "낙상·충돌 감지(2D)", tone: "warn" });
+    } else if (cues?.hotspotDuel) {
+        chips.push({ label: "공 경합·충돌(2D)", tone: "info" });
+    }
     if (typeof cues?.pitchDistanceM === "number") {
         chips.push({
             label: `지면 거리 약 ${cues.pitchDistanceM.toFixed(1)}m`,
             tone: cues.pitchDistanceM <= 1.2 ? "warn" : "info"
         });
     }
-    if (cues?.actions && cues.actions.length > 0) {
-        const names = cues.actions.map((item) => ACTION_NAMES[item] ?? item).join("·");
-        const count = cues.actionFrames ? ` (${cues.actionFrames}프레임)` : "";
-        chips.push({ label: `${names} 신호${count}`, tone: "warn" });
-    }
-    if (cues?.fallDetected) {
-        chips.push({ label: "낙상·충돌 감지(2D)", tone: "warn" });
-    } else if (cues?.hotspotDuel) {
-        chips.push({ label: "공 경합·충돌(2D)", tone: "info" });
-    }
-    const wMs = typeof cues?.whistleMs === "number" ? cues.whistleMs : whistleMs;
-    if (typeof wMs === "number") {
-        const repeat = cues?.whistleCount && cues.whistleCount > 1 ? ` ${cues.whistleCount}회` : "";
-        chips.push({ label: `휘슬${repeat} (${time(wMs)})`, tone: "danger" });
-    } else if (hasAudio && cues && (cues.frameCount ?? 0) > 0) {
+    if (typeof wMs !== "number" && hasAudio && cues && (cues.frameCount ?? 0) > 0) {
         chips.push({ label: "직후 휘슬 없음", tone: "safe" });
     }
     if (
@@ -222,7 +233,7 @@ const cueChips = (
         chips.push({ label: "화면 겹침(2D)", tone: "info" });
     }
     const cc = cues?.crossCheck;
-    if (cc?.verdict === "AGREE") {
+    if (cc?.verdict === "AGREE" && !CROSSCHECK_NOISE_TYPES.has(cc.sceneType)) {
         const cueLabel = cc.cues
             .map((item) => CROSSCHECK_CUE_LABELS[item])
             .find((item): item is string => Boolean(item));
@@ -234,29 +245,44 @@ const cueChips = (
     return chips.slice(0, 4);
 };
 
-// 측정된 2D 화면 근접과 자세 단서를 짧은 한 줄 구절로 조합
-const bodyNarrative = (cues: SceneCues): string => {
+// 측정된 근접과 자세 단서를 명사형 구절로 조합
+const bodyPhrase = (cues: SceneCues): string => {
     const parts: string[] = [];
-    if (typeof cues.pitchDistanceM === "number") {
-        parts.push(`지면 거리 약 ${cues.pitchDistanceM.toFixed(1)}m`);
-    }
-    if (cues.bodyOverlap && cues.handClose) {
-        parts.push("2D 화면 겹침·손목 근접");
-    } else if (cues.bodyOverlap) {
-        parts.push("2D 화면 겹침");
+    if (cues.handClose && cues.bodyOverlap) {
+        parts.push("가까이 엉켜 손이 닿을 듯한");
     } else if (cues.handClose) {
-        parts.push("2D 손목 근접");
+        parts.push("상대 가까이로 손이 다가간");
+    } else if (cues.bodyOverlap) {
+        parts.push("두 선수의 몸이 가깝게 겹친");
     } else {
-        parts.push("2D 선수 근접");
+        parts.push("두 선수가 가깝게 붙은");
     }
-    if (typeof cues.torsoTiltDeg === "number") {
-        parts.push(`상체 ${cues.torsoTiltDeg}° 기울임`);
+    if (typeof cues.torsoTiltDeg === "number" && cues.torsoTiltDeg >= 30) {
+        parts.push("상체가 크게 기운");
     } else if (cues.armBent) {
-        parts.push("팔꿈치 굽힘");
+        parts.push("팔을 굽힌");
     } else if (cues.fastMotion) {
-        parts.push("빠른 전개");
+        parts.push("빠르게 전개된");
     }
-    return `${parts.join("·")}이 관측됨 (실제 접촉은 영상 확인)`;
+    return `${parts.join(" · ")} 움직임`;
+};
+
+// 측정된 근접과 자세 단서를 완결된 한국어 서술 문장으로 조합
+const bodyNarrative = (cues: SceneCues): string =>
+    `${bodyPhrase(cues)}이 포착됐습니다`;
+
+// 접이식 영역에 넣을 세부 측정 수치 문장 생성
+const techSummary = (cues: SceneCues | undefined, frames: string | null): string | undefined => {
+    if (!cues) return undefined;
+    const notes: string[] = [];
+    if (frames) notes.push(`관측 ${frames}`);
+    if (typeof cues.pitchDistanceM === "number") {
+        notes.push(`지면 거리 약 ${cues.pitchDistanceM.toFixed(1)}m`);
+    }
+    if (typeof cues.torsoTiltDeg === "number") notes.push(`상체 기울임 ${cues.torsoTiltDeg}°`);
+    if (cues.bodyOverlap) notes.push("화면 겹침(2D 기준 · 실제 접촉은 영상 확인)");
+    else if (cues.handClose) notes.push("손목 근접(2D 기준 · 실제 접촉은 영상 확인)");
+    return notes.length > 0 ? `상세 관측 수치 · ${notes.join(" · ")}` : undefined;
 };
 
 // 휘슬 감지 여부에 따른 짧은 음향 문장 생성
@@ -335,7 +361,7 @@ export const goalState = (
 };
 
 // 장면 유형별 좌측 목록용 짧은 표시 이름 반환
-export const kindShortLabel = (kind: ReviewSceneKind): string => {
+const kindShortLabel = (kind: ReviewSceneKind): string => {
     switch (kind) {
         case "HOLDING_REVIEW":
             return "잡기 경합";
@@ -360,6 +386,9 @@ export const kindShortLabel = (kind: ReviewSceneKind): string => {
 
 // 검토 후보 장면의 관찰 단서를 반영한 짧은 유형 이름 반환
 export const sceneShortLabel = (scene: ReviewSceneView): string => {
+    if (scene.kind === "GOAL_REVIEW" && scene.scoreCue) {
+        return SCORE_NAMES[scene.scoreCue.state];
+    }
     const cues = scene.cues;
     if (cues?.crossCheck?.verdict === "AGREE") {
         const ccLabel = CROSSCHECK_TYPE_LABELS[cues.crossCheck.sceneType];
@@ -390,41 +419,7 @@ export const sceneShortLabel = (scene: ReviewSceneView): string => {
         }
         if (cues?.hotspotDuel) return "공 경합";
     }
-    if (scene.kind === "GOAL_REVIEW" && scene.scoreCue) {
-        return SCORE_NAMES[scene.scoreCue.state];
-    }
     return kindShortLabel(scene.kind);
-};
-
-// 장면별 좌측 목록 행에 표시할 짧은 핵심 차이 요약 문구 생성
-export const railTag = (scene: ReviewSceneView): string => {
-    const rangeText = `${time(scene.startMs)}~${time(scene.endMs)}`;
-    const cues = scene.cues;
-    const areaLabel =
-        cues?.penaltyArea === "INSIDE_BOX"
-            ? "박스 안(PK)"
-            : cues?.penaltyArea === "BOX_LINE"
-              ? "박스 경계"
-              : cues?.penaltyArea === "OUTSIDE_BOX"
-                ? "박스 밖"
-                : null;
-    const wMs = typeof cues?.whistleMs === "number" ? cues.whistleMs : scene.whistleMs;
-    if (typeof wMs === "number") {
-        return areaLabel ? `${rangeText} · ${areaLabel} · 휘슬` : `${rangeText} · 휘슬 감지`;
-    }
-    if (areaLabel) {
-        return `${rangeText} · ${areaLabel}`;
-    }
-    if (cues?.nearGoal) {
-        return `${rangeText} · 득점 직전`;
-    }
-    if (cues?.fastMotion) {
-        return `${rangeText} · 고속 경합`;
-    }
-    if (typeof cues?.durationMs === "number" && cues.durationMs >= 200) {
-        return `${rangeText} · 핵심 ${time(scene.focusMs ?? cues.startMs ?? scene.startMs)}`;
-    }
-    return `${rangeText} · 미확정 후보`;
 };
 
 // 편집 역추적 설명에 쓸 짧은 위치 표기 생성
@@ -510,24 +505,19 @@ const editorialStory = (
             ruleTitle: "IFAB VAR 프로토콜 (4대 개입 범주)",
             ruleBody:
                 "VAR은 득점 · 페널티킥 · 다이렉트 퇴장 · 선수 오인 네 가지 중 명백한 오류나 놓친 중대 사건에만 개입합니다",
-            summaryTitle: "VAR 확인 대상 여부 점검",
-            summarySub: "득점·PK·다이렉트 퇴장·선수 오인 해당 여부 확인",
             outcomes: [
                 {
                     verdict: "원심 유지 · 정상 진행",
-                    pill: "원심 유지",
                     when: "명백한 오류나 놓친 반칙이 확인되지 않은 경우",
                     tone: "safe"
                 },
                 {
                     verdict: "PK · 득점 취소 등 판정 변경",
-                    pill: "판정 변경",
                     when: "박스 안 반칙·핸드볼·오프사이드 등 명백한 오류가 확인된 경우",
                     tone: "warn"
                 },
                 {
                     verdict: "다이렉트 퇴장 · 선수 오인 정정",
-                    pill: "징계 정정",
                     when: "심각한 반칙이나 카드 대상 착오가 확인된 경우",
                     tone: "danger"
                 }
@@ -553,24 +543,19 @@ const editorialStory = (
                 ruleTitle: "IFAB 제12조(반칙) · 제13조(프리킥) · 제5조",
                 ruleBody:
                     "박스 밖 반칙은 직접·간접 프리킥으로 재개하며, 부상·경고·퇴장 사유로 중단이 길어질 수 있습니다",
-                summaryTitle: "장기 중단 원인 동작 점검",
-                summarySub: "프리킥 반칙·경고·퇴장·부상 중단 여부 확인",
                 outcomes: [
                     {
                         verdict: "비접촉 · 부상 중단",
-                        pill: "부상·드롭볼",
                         when: "신체 반칙 없이 부상이나 공 아웃으로 중단된 경우",
                         tone: "safe"
                     },
                     {
                         verdict: "프리킥 반칙 · 경고",
-                        pill: "프리킥·경고",
                         when: "박스 밖 접촉 반칙이나 유망 공격 저지가 확인된 경우",
                         tone: "warn"
                     },
                     {
                         verdict: "퇴장 대상 · VAR 검토",
-                        pill: "퇴장·VAR",
                         when: "심각한 반칙이나 폭력 행위가 의심되는 경우",
                         tone: "danger"
                     }
@@ -592,24 +577,19 @@ const editorialStory = (
             ruleTitle: "IFAB 제14조(페널티킥) · 제12조(반칙) · VAR",
             ruleBody:
                 "인플레이 중 페널티박스 안 수비수 반칙·핸드볼은 PK이며, PK 판정과 미선언은 모두 VAR 검토 범주입니다",
-            summaryTitle: "PK·중단 원인 동작 점검",
-            summarySub: "공 선터치·밀기·잡기·핸드볼 여부 확인",
             outcomes: [
                 {
                     verdict: "정당한 경합 · 공 선터치",
-                    pill: "노파울",
                     when: "수비수가 반칙 없이 공을 먼저 처리한 경우",
                     tone: "safe"
                 },
                 {
                     verdict: "박스 안 반칙 · 핸드볼 → PK",
-                    pill: "PK 선언",
                     when: "부주의·무모한 접촉이나 부자연스러운 팔 확대가 확인된 경우",
                     tone: "warn"
                 },
                 {
                     verdict: "명백한 PK 오류 → VAR 검토",
-                    pill: "VAR 대상",
                     when: "현장 판정과 실제 접촉이 뚜렷하게 어긋나는 경우",
                     tone: "danger"
                 }
@@ -650,24 +630,19 @@ const editorialStory = (
             ruleTitle: "IFAB 제12조(반칙) · 제11조(오프사이드) · VAR",
             ruleBody:
                 "접촉 강도는 슬로모션이 아닌 정상 속도(1.0x)로 확인해야 하며, PK·퇴장·득점 취소 사안만 VAR 대상입니다",
-            summaryTitle: "리플레이 원장면 쟁점 확인",
-            summarySub: "반칙·오프사이드·부상·항의 여부 직접 확인",
             outcomes: [
                 {
                     verdict: "정당한 경합 · 노파울",
-                    pill: "노파울",
                     when: "1.0x에서 자연스러운 몸싸움이나 공 선터치인 경우",
                     tone: "safe"
                 },
                 {
                     verdict: "반칙 · 오프사이드 확인",
-                    pill: "프리킥 / PK",
                     when: "잡기·밀기·태클 반칙이나 오프사이드가 확인된 경우",
                     tone: "warn"
                 },
                 {
                     verdict: "카드 · VAR 대상 사안",
-                    pill: "징계 · VAR",
                     when: "위험한 접촉이나 박스 안 중대 반칙이 확인된 경우",
                     tone: "danger"
                 }
@@ -691,24 +666,19 @@ const editorialStory = (
             ruleTitle: "IFAB 제5조(주심 판정) · 제12조(반칙)",
             ruleBody:
                 "중단 원인이 신체 반칙이면 직접 프리킥·PK, 오프사이드나 비접촉 위반이면 간접 프리킥으로 재개합니다",
-            summaryTitle: "경기 중단 사유와 재개 방식 점검",
-            summarySub: "반칙·오프사이드·부상 중단 여부 확인",
             outcomes: [
                 {
                     verdict: "비접촉 중단 · 오프사이드",
-                    pill: "간접 / 드롭볼",
                     when: "신체 반칙 없이 오프사이드나 부상으로 멈춘 경우",
                     tone: "safe"
                 },
                 {
                     verdict: "접촉 반칙 → 직접 프리킥 / PK",
-                    pill: "프리킥 / PK",
                     when: "직전 동작에서 상대를 막거나 넘어뜨린 경우",
                     tone: "warn"
                 },
                 {
                     verdict: "PK · 퇴장 오심만 VAR 대상",
-                    pill: "VAR 기준",
                     when: "일반 프리킥이나 단순 경고는 VAR 개입 대상 아님",
                     tone: "info"
                 }
@@ -741,7 +711,9 @@ const baseReviewStory = (scene: ReviewSceneView, hasAudio = true): SceneStory =>
     const chips = cueChips(cues, scene.whistleMs, hasAudio);
     const audioLine = whistleNarrative(cues, scene.whistleMs, hasAudio);
     const sustained = typeof cues?.durationMs === "number" && cues.durationMs >= 3000;
-    const boundary = "자동으로 포착된 검토 후보이며 반칙 확정이나 VAR 개입 판정이 아닙니다";
+    const boundary =
+        "자동 포착 검토 후보이며 VAR 개입 확정이 아닙니다 · 영상 근거와 규정을 함께 확인하세요";
+    const techDetail = techSummary(cues, frames);
     const shortKind = kindShortLabel(scene.kind);
 
     switch (scene.kind as ReviewSceneKind) {
@@ -783,29 +755,20 @@ const baseReviewStory = (scene: ReviewSceneView, hasAudio = true): SceneStory =>
                 why,
                 ruleTitle: "IFAB 제12조(Law 12.1 잡기) · 제14조(PK) · VAR 1항",
                 ruleBody,
-                summaryTitle: cues?.nearGoal
-                    ? "득점 직전 잡기 여부 · VAR 득점 취소 기준"
-                    : "잡기 반칙 여부 · 직접 프리킥 / PK 검토",
-                summarySub: cues?.nearGoal
-                    ? "공격팀 잡기 반칙이면 득점 취소(VAR) · 수비수 반칙이면 PK 또는 어드밴티지"
-                    : "박스 밖 반칙이면 직접 프리킥, 안이면 PK · 일반 프리킥은 VAR 개입 대상 아님",
                 outcomes: cues?.nearGoal
                     ? [
                           {
                               verdict: "움직임 방해 없음 → 정상 진행",
-                              pill: "노파울 진행",
                               when: "스친 수준으로 흐름을 막지 않았다면 노파울",
                               tone: "safe"
                           },
                           {
                               verdict: "수비수 박스 안 잡기 → PK / 어드밴티지",
-                              pill: "프리킥 / PK",
                               when: "득점이면 어드밴티지 인정, 막혔다면 PK",
                               tone: "warn"
                           },
                           {
                               verdict: "공격자 잡기 반칙 → 득점 취소 (VAR)",
-                              pill: "득점 취소 · VAR",
                               when: "득점 직전 공격팀 잡기 반칙이면 VAR로 취소",
                               tone: "danger"
                           }
@@ -813,19 +776,16 @@ const baseReviewStory = (scene: ReviewSceneView, hasAudio = true): SceneStory =>
                     : [
                           {
                               verdict: "노파울 · 그대로 진행",
-                              pill: "노파울 진행",
                               when: "팔이 닿았어도 상대 움직임을 막지 않았다면 노파울",
                               tone: "safe"
                           },
                           {
                               verdict: "잡기 반칙 · 프리킥 / PK",
-                              pill: "프리킥 / PK",
                               when: "실제로 움직임을 막았다면 박스 밖 프리킥 · 안 PK",
                               tone: "warn"
                           },
                           {
                               verdict: "경고 / 퇴장 · VAR 대상",
-                              pill: "경고·퇴장·VAR",
                               when: "유망 공격 저지는 경고 · 명백한 득점 기회는 퇴장(VAR)",
                               tone: "danger"
                           }
@@ -868,24 +828,19 @@ const baseReviewStory = (scene: ReviewSceneView, hasAudio = true): SceneStory =>
                 ruleTitle: "IFAB 제12조(Law 12.1 밀기) · 제14조 · VAR 3항",
                 ruleBody:
                     "자연스러운 어깨싸움은 허용되지만, 손·팔로 밀어 균형을 무너뜨리면 반칙입니다 (1.0x 정상 속도 확인)",
-                summaryTitle: "밀기 반칙 여부 · 정상 속도(1.0x) 검토",
-                summarySub: "어깨싸움은 허용, 팔로 균형을 무너뜨리면 반칙 · 박스 안 PK / 득점 직전 취소",
                 outcomes: [
                     {
                         verdict: "노파울 · 그대로 진행",
-                        pill: "노파울 진행",
                         when: "자연스러운 어깨싸움이거나 정상 속도에서 경미하면 노파울",
                         tone: "safe"
                     },
                     {
                         verdict: "밀기 반칙 · 프리킥 / PK",
-                        pill: "프리킥 / PK",
                         when: "손·팔로 밀어 균형을 무너뜨리면 박스 밖 프리킥 · 안 PK",
                         tone: "warn"
                     },
                     {
                         verdict: "득점 취소 · VAR 대상",
-                        pill: "득점 취소 · VAR",
                         when: "득점 직전 공격자 밀기 반칙이면 VAR로 득점 취소",
                         tone: "danger"
                     }
@@ -923,24 +878,19 @@ const baseReviewStory = (scene: ReviewSceneView, hasAudio = true): SceneStory =>
                 ruleTitle: "IFAB 제12조(Law 12.1 · 12.2) · VAR 3항",
                 ruleBody:
                     "공 터치 지점은 0.25x, 강도(부주의·무모함·과도한 힘)는 1.0x 정상 속도로 판단합니다",
-                summaryTitle: "태클 반칙 · 위험성 3단계 검토",
-                summarySub: "공 터치 지점은 0.25x, 강도는 1.0x · 과도한 힘·스터드 노출은 퇴장 및 VAR 대상",
                 outcomes: [
                     {
                         verdict: "정당한 태클 · 그대로 진행",
-                        pill: "노파울 진행",
                         when: "공을 깔끔하게 처리했고 위험한 접촉이 없으면 노파울",
                         tone: "safe"
                     },
                     {
                         verdict: "반칙 · 프리킥 / PK",
-                        pill: "프리킥 / PK",
                         when: "부주의한 태클이면 카드 없이 직접 프리킥 또는 PK",
                         tone: "warn"
                     },
                     {
                         verdict: "경고 또는 퇴장 · VAR 대상",
-                        pill: "경고·퇴장·VAR",
                         when: "무모한 태클은 경고 · 스터드 노출·과도한 힘은 퇴장(VAR)",
                         tone: "danger"
                     }
@@ -981,24 +931,19 @@ const baseReviewStory = (scene: ReviewSceneView, hasAudio = true): SceneStory =>
                 ruleTitle: "IFAB 제12조(Law 12.1 핸드볼) · VAR 1항 · 3항",
                 ruleBody:
                     "겨드랑이 아래 팔·손만 해당하며 고의 이동·부자연스러운 확대 시 반칙입니다 (공격자 접촉 직후 본인 득점은 무조건 취소)",
-                summaryTitle: "핸드볼 성립 여부 · 접촉 부위·팔 위치 검토",
-                summarySub: "겨드랑이 아래 접촉 + 부자연스러운 확대 시 반칙 · 수비수 박스 안 PK / 공격자 득점 취소",
                 outcomes: [
                     {
                         verdict: "핸드볼 아님 · 그대로 진행",
-                        pill: "노파울 진행",
                         when: "어깨 위 접촉이거나 팔이 자연스러운 위치면 노파울",
                         tone: "safe"
                     },
                     {
                         verdict: "핸드볼 반칙 · 프리킥 / PK",
-                        pill: "프리킥 / PK",
                         when: "고의 이동이나 부자연스러운 팔 확대면 프리킥 · 박스 안 PK",
                         tone: "warn"
                     },
                     {
                         verdict: "공격자 득점 취소 · VAR 대상",
-                        pill: "득점 취소 · VAR",
                         when: "고의 없어도 공격자 팔에 맞고 곧바로 본인 득점이면 취소",
                         tone: "danger"
                     }
@@ -1026,24 +971,19 @@ const baseReviewStory = (scene: ReviewSceneView, hasAudio = true): SceneStory =>
                 ruleTitle: "IFAB 제12조 · 제14조 · VAR 프로토콜 1항",
                 ruleBody:
                     "인플레이 중 박스 밖 반칙은 직접 프리킥, 안은 PK입니다. VAR은 득점·PK·다이렉트 퇴장·선수 오인만 개입합니다",
-                summaryTitle: "주심 휘슬 중단 · 직전 경합 및 재개 검토",
-                summarySub: "인플레이 중 박스 밖은 직접 프리킥, 안은 PK · 일반 프리킥·경고는 VAR 대상 아님",
                 outcomes: [
                     {
                         verdict: "VAR 대상 아님 · 원심 유지",
-                        pill: "원심 유지",
                         when: "일반 프리킥·단순 경고·아웃 중단이면 VAR 대상 아님",
                         tone: "safe"
                     },
                     {
                         verdict: "직접 프리킥 또는 PK",
-                        pill: "프리킥 / PK",
                         when: "휘슬 직전 1.0x에서 명백한 반칙이면 박스 밖 프리킥 · 안 PK",
                         tone: "warn"
                     },
                     {
                         verdict: "중단 중 충돌 · 카드만 가능",
-                        pill: "중단 중 카드",
                         when: "공이 나간 뒤 충돌이면 프리킥·PK 없이 카드 조치만 가능",
                         tone: "info"
                     }
@@ -1079,10 +1019,10 @@ const baseReviewStory = (scene: ReviewSceneView, hasAudio = true): SceneStory =>
                       ? `${time(wMsRaw!)} 주심 휘슬${whistleRepeat} · ${span} 근접 경합 구간 포착`
                       : `${time(wMsRaw!)} 주심 휘슬${whistleRepeat} · 직전 ${duration ?? "짧은"} 경합 후 경기 중단`;
                 const why = whistleBefore
-                    ? `${time(wMsRaw!)}에 주심 휘슬이${whistleRepeat} 먼저 감지됐고 뒤이어 ${span}${frames ? `(${frames})` : ""} 구간에서 ${cues ? bodyNarrative(cues) : "근접 장면"}이 포착됐습니다. 휘슬 시점의 중단 사유와 휘슬 뒤 충돌 여부를 구분해 확인하세요.`
+                    ? `${time(wMsRaw!)}에 주심 휘슬이${whistleRepeat} 먼저 감지됐고 뒤이어 ${span} 구간에서 ${cues ? `${bodyPhrase(cues)}이` : "근접 장면이"} 이어졌습니다. 휘슬 시점의 중단 사유와 휘슬 뒤 충돌 여부를 구분해 확인하세요.`
                     : whistleDuring
-                      ? `${span}${frames ? `(${frames})` : ""} ${cues ? bodyNarrative(cues) : "근접 경합"} 중 ${time(wMsRaw!)} 부근에서 주심 휘슬이${whistleRepeat} 감지됐습니다. ${cues?.ballNearby ? "공 경합 반칙인지" : "오프사이드·오프더볼 접촉인지"} 휘슬 전후 동작을 확인하세요.`
-                      : `${span}${frames ? `(${frames})` : ""} ${cues ? bodyNarrative(cues) : "근접 경합"} 직후 ${time(wMsRaw!)}에 주심 휘슬이${whistleRepeat} 감지됐습니다. ${cues?.ballNearby ? "공 경합 반칙인지" : "오프사이드·오프더볼 접촉인지"} 휘슬 직전 동작을 확인하세요.`;
+                      ? `${span} ${cues ? bodyPhrase(cues) : "근접 경합"} 중 ${time(wMsRaw!)} 부근에서 주심 휘슬이${whistleRepeat} 함께 울렸습니다. ${cues?.ballNearby ? "공 경합 반칙인지" : "오프사이드·오프더볼 접촉인지"} 휘슬 전후 동작을 확인하세요.`
+                      : `${span} ${cues ? bodyPhrase(cues) : "근접 경합"} 직후 ${time(wMsRaw!)}에 주심 휘슬이${whistleRepeat} 감지됐습니다. ${cues?.ballNearby ? "공 경합 반칙인지" : "오프사이드·오프더볼 접촉인지"} 휘슬 직전 동작을 확인하세요.`;
                 return {
                     shortKind: duelShort,
                     badge: "휘슬 동반 경합 · 자동 확정 아님",
@@ -1093,29 +1033,25 @@ const baseReviewStory = (scene: ReviewSceneView, hasAudio = true): SceneStory =>
                     ruleBody: whistleBefore
                         ? "휘슬로 경기가 먼저 멈춘 뒤 발생한 충돌은 프리킥·PK가 아니라 징계(카드) 대상 여부만 따지며, 휘슬 직전 원인이 신체 반칙이면 직접 프리킥·PK입니다"
                         : "휘슬 중단 원인이 신체 접촉 반칙이면 직접 프리킥·PK, 오프사이드나 비접촉 위반이면 간접 프리킥으로 재개합니다",
-                    summaryTitle: "휘슬 동반 경합 · 중단 사유와 재개 방식 확인",
-                    summarySub: "접촉 반칙은 직접 프리킥·PK · 오프사이드는 간접 프리킥",
                     outcomes: [
                         {
                             verdict: "오프사이드 · 비접촉 중단 → 간접 프리킥 / 드롭볼",
-                            pill: "간접 프리킥",
                             when: "신체 반칙이 아니라 오프사이드·부상 등으로 멈춘 경우",
                             tone: "safe"
                         },
                         {
                             verdict: "휘슬 직전 접촉 반칙 → 직접 프리킥 / PK",
-                            pill: "직접 프리킥 / PK",
                             when: "휘슬 직전 상대를 걸거나 밀어 넘어뜨린 반칙이 확인된 경우",
                             tone: "warn"
                         },
                         {
-                            verdict: "PK · 퇴장 오심만 → VAR 개입",
-                            pill: "VAR 대상",
-                            when: "일반 프리킥·경고 판정은 VAR 개입 대상이 아님",
+                            verdict: "PK · 퇴장 오심일 때만 VAR 개입",
+                            when: "페널티킥이나 다이렉트 퇴장의 명백한 오심인 경우에만 개입",
                             tone: "info"
                         }
                     ],
                     boundary,
+                    ...(techDetail ? { techDetail } : {}),
                     topics: ["FOUL_JUDGMENT", "RESTART_DECISION", "VAR_INTERVENTION"]
                 };
             }
@@ -1131,24 +1067,19 @@ const baseReviewStory = (scene: ReviewSceneView, hasAudio = true): SceneStory =>
                     ruleTitle: "득점 과정(APP) VAR 검토 범주 · IFAB VAR 프로토콜",
                     ruleBody:
                         "득점으로 이어진 공격 전개(APP) 중 공격팀의 밀기·잡기·진로 방해가 명백하면 VAR 검토로 골이 취소됩니다",
-                    summaryTitle: "득점 직전(APP) 경합 · 정상 득점 vs VAR 취소",
-                    summarySub: "공격팀 반칙 확인 시 VAR 득점 취소 · 정당한 경합이면 인정",
                     outcomes: [
                         {
                             verdict: "정당한 문전 경합 → 정상 득점 인정",
-                            pill: "정상 득점",
                             when: "1.0x에서 자연스러운 몸싸움이고 오프사이드·핸드볼이 없는 경우",
                             tone: "safe"
                         },
                         {
                             verdict: "수비수 반칙 후 득점 → 어드밴티지 골 인정",
-                            pill: "어드밴티지",
                             when: "수비 측 접촉에도 공격팀이 그대로 득점에 성공한 경우",
                             tone: "info"
                         },
                         {
                             verdict: "공격팀 반칙 확인 → VAR 득점 취소",
-                            pill: "득점 취소 · VAR",
                             when: "득점 직전 공격자가 수비수를 밀거나 잡아 균형을 무너뜨린 경우",
                             tone: "danger"
                         }
@@ -1166,28 +1097,23 @@ const baseReviewStory = (scene: ReviewSceneView, hasAudio = true): SceneStory =>
                     badge: "공 경합 충돌 · 자동 확정 아님",
                     headline: `${span} 공 경합 충돌 (공 ${deflect}° 꺾임${tilt ? ` · 기울임 ${tilt}°` : ""})`,
                     chips,
-                    why: `${span}${detailParens(duration, frames)} 구간에서 공 궤적 약 ${deflect}° 꺾임과 ${clashCue}가 함께 관측됐습니다(${bodyNarrative(cues)}). 실제 선터치 순서와 충돌 강도를 0.25x·1.0x로 확인하세요.`,
+                    why: `${span}${detailParens(duration, frames)} 구간에서 공 궤적 약 ${deflect}° 꺾임과 ${clashCue}가 함께 관측됐습니다(${bodyPhrase(cues)}). 실제 선터치 순서와 충돌 강도를 0.25x·1.0x로 확인하세요.`,
                     ruleTitle: "IFAB 제12조 12.1 (공 경합 충돌 · 부주의·무모한 접촉)",
                     ruleBody:
                         "공을 먼저 건드렸더라도 후속 동작이 부주의·무모하거나 상대를 위험하게 걸면 반칙이며, 머리 충돌 시 즉시 경기를 중단합니다",
-                    summaryTitle: "공 경합 충돌 · 정당한 선터치 vs 부주의·위험 충돌",
-                    summarySub: "공 선터치 후 우발 충돌은 노파울 · 무모하거나 위험하면 프리킥·카드",
                     outcomes: [
                         {
                             verdict: "깔끔한 공 선터치 · 우발 충돌 → 노파울",
-                            pill: "노파울 진행",
                             when: "공을 먼저 처리했고 후속 동작에 무리한 타격이 없는 경우",
                             tone: "safe"
                         },
                         {
                             verdict: "부주의 · 무모한 충돌 → 직접 프리킥 / 경고",
-                            pill: "프리킥 / 경고",
                             when: "공보다 상대를 먼저 치거나 무리한 속도로 충돌한 경우",
                             tone: "warn"
                         },
                         {
                             verdict: "과도한 힘 · 위험한 접촉 → 퇴장 · VAR",
-                            pill: "퇴장 · VAR",
                             when: "머리·발목 등 안전을 위협하는 심각한 반칙에 해당하는 경우",
                             tone: "danger"
                         }
@@ -1210,24 +1136,19 @@ const baseReviewStory = (scene: ReviewSceneView, hasAudio = true): SceneStory =>
                     ruleTitle: "IFAB 제12조 12.1·12.2 (돌파 저지 · SPA / DOGSO)",
                     ruleBody:
                         "고속 돌파 중 어깨가 아닌 팔·다리로 균형을 무너뜨리면 반칙이며, 유망한 공격(SPA) 차단은 경고, 명백한 득점 기회 저지(DOGSO)는 퇴장입니다",
-                    summaryTitle: "고속 돌파 공 경합 · 정상 어깨싸움 vs 돌파 저지 반칙",
-                    summarySub: "어깨싸움은 노파울 · 돌파 저지 반칙이면 프리킥과 SPA 경고 검토",
                     outcomes: [
                         {
                             verdict: "속도 경쟁 중 정상 어깨싸움 → 노파울",
-                            pill: "노파울 진행",
                             when: "공을 다투며 어깨 대 어깨로 자연스럽게 밀린 경우",
                             tone: "safe"
                         },
                         {
-                            verdict: "돌파 중 발걸림 · 밀기 → 프리킥 / SPA 경고",
-                            pill: "프리킥 / 경고",
+                            verdict: "돌파 중 발걸림 · 밀기 → 프리킥 / 유망한 공격 저지(SPA) 경고",
                             when: "유망한 공격 돌파를 팔·다리로 끊어 넘어뜨린 경우",
                             tone: "warn"
                         },
                         {
-                            verdict: "결정적 득점 기회 저지 → DOGSO 퇴장 · VAR",
-                            pill: "퇴장 · VAR",
+                            verdict: "결정적 득점 기회 저지(DOGSO) → 퇴장 · VAR",
                             when: "최종 수비수 뒤 골문 정면의 명백한 득점 기회를 반칙으로 막은 경우",
                             tone: "danger"
                         }
@@ -1255,26 +1176,19 @@ const baseReviewStory = (scene: ReviewSceneView, hasAudio = true): SceneStory =>
                     ruleTitle: "IFAB 제12조 12.1 (오프더볼 진로 방해 · 신체 접촉)",
                     ruleBody:
                         "공이 플레이 가능한 거리에 없을 때 상대를 막거나 밀어 넘어뜨리면 정당한 어깨싸움이 아니며, 신체 접촉이 동반되면 직접 프리킥·PK입니다",
-                    summaryTitle: longBattle
-                        ? "지속 오프더볼 자리싸움 · 동선 겹침 vs 진로 방해 반칙"
-                        : "오프더볼 순간 충돌 · 우연한 충돌 vs 고의 차단 반칙",
-                    summarySub: "공 없는 접촉은 정당한 어깨싸움 불가 · 진로 방해 시 프리킥·PK",
                     outcomes: [
                         {
                             verdict: "우연한 동선 겹침 · 접촉 미미 → 노파울",
-                            pill: "노파울 진행",
                             when: "서로 시선이 공을 향하다 우발적으로 스치거나 스스로 미끄러진 경우",
                             tone: "safe"
                         },
                         {
                             verdict: "접촉 없이 진로만 차단 → 간접 프리킥",
-                            pill: "간접 프리킥",
                             when: "공을 다투지 않으면서 신체 접촉 없이 상대의 이동 경로를 막은 경우",
                             tone: "info"
                         },
                         {
                             verdict: "공 없이 막거나 넘어뜨림 → 직접 프리킥 / PK",
-                            pill: "직접 프리킥 / PK",
                             when: "오프더볼 상태에서 팔·몸으로 상대를 밀거나 걸어 넘어뜨린 경우",
                             tone: "warn"
                         }
@@ -1316,26 +1230,19 @@ const baseReviewStory = (scene: ReviewSceneView, hasAudio = true): SceneStory =>
                 ruleBody: shortBurst
                     ? "짧은 혼전에서도 발걸림·팔 사용·위험한 태클은 반칙이지만, 슬로모션 착시를 피하기 위해 강도는 반드시 1.0x 정상 속도로 판단합니다"
                     : "자연스러운 어깨싸움은 허용하고, 움직임을 방해하거나 위험한 접촉만 반칙입니다 (1.0x 정상 속도 확인)",
-                summaryTitle: shortBurst
-                    ? "짧은 혼전 공 다툼 · 1.0x 정상 속도 강도 검토"
-                    : "근접 몸싸움 · 정당한 경합 vs 반칙 검토",
-                summarySub: "자연스러운 어깨싸움은 노파울 · 상대 움직임을 방해한 접촉만 프리킥 / PK 대상",
                 outcomes: [
                     {
                         verdict: "노파울 · 그대로 진행",
-                        pill: "노파울 진행",
                         when: "1.0x 정상 속도에서 자연스러운 어깨싸움·경미한 접촉이면 노파울",
                         tone: "safe"
                     },
                     {
                         verdict: "반칙 · 프리킥 / PK / 카드",
-                        pill: "프리킥 / PK",
                         when: "발걸림·팔 사용·부주의는 프리킥·PK, 거칠면 경고, 위험하면 퇴장",
                         tone: "warn"
                     },
                     {
                         verdict: "VAR 대상은 4대 상황만",
-                        pill: "경고·퇴장·VAR",
                         when: "PK·다이렉트 퇴장·득점 직전 오류만 VAR 대상",
                         tone: "info"
                     }
@@ -1354,18 +1261,14 @@ const baseReviewStory = (scene: ReviewSceneView, hasAudio = true): SceneStory =>
                 ruleTitle: "IFAB 제11조 3항(오프사이드 예외) · 제17조 1항(코너킥)",
                 ruleBody:
                     "코너킥 직접 패스는 오프사이드가 적용되지 않으며, 공이 코너 아크에서 확실히 움직인 뒤 인플레이됩니다",
-                summaryTitle: "코너킥 재개 · 오프사이드 예외 및 문전 경합",
-                summarySub: "직접 패스는 오프사이드 예외 · 인플레이 직후 문전 잡기·밀기는 PK / VAR 대상",
                 outcomes: [
                     {
                         verdict: "오프사이드 아님 · 정상 진행",
-                        pill: "정상 진행",
                         when: "코너킥 패스를 다른 선수에 맞기 전 바로 받은 공격수는 위치와 무관하게 오프사이드가 성립하지 않습니다",
                         tone: "safe"
                     },
                     {
                         verdict: "문전 반칙 시 PK · VAR 대상",
-                        pill: "문전 PK · VAR",
                         when: "공이 차여 인플레이가 된 뒤 박스 안에서 수비수가 상대를 잡거나 밀면 페널티킥(PK)과 VAR 검토 대상이 됩니다",
                         tone: "warn"
                     }
@@ -1385,24 +1288,19 @@ const baseReviewStory = (scene: ReviewSceneView, hasAudio = true): SceneStory =>
                 ruleTitle: "VAR 프로토콜 1항 · 득점 / 득점 취소",
                 ruleBody:
                     "득점 여부는 VAR 대상 4가지(득점·득점 취소, 페널티킥 여부, 다이렉트 레드카드, 선수 오인)에 포함됩니다. 공격 전개 중 반칙이나 오프사이드가 확인되면 득점이 취소됩니다",
-                summaryTitle: text?.headline ?? scene.title,
-                summarySub: "득점 취소 여부와 사유 미확인 · 주심 신호와 재개 방식 확인",
                 outcomes: [
                     {
                         verdict: "이후 점수 반영 → 득점 인정",
-                        pill: "정상 득점",
                         when: "뒤이은 화면에서 점수가 오르고 킥오프로 재개되면 득점이 인정된 장면입니다",
                         tone: "safe"
                     },
                     {
                         verdict: "VAR 검토 대상",
-                        pill: "VAR 검토 범위",
                         when: "주심의 취소 신호나 VAR 안내가 보이면 공격 전개 중 반칙과 오프사이드를 확인하세요",
                         tone: "info"
                     },
                     {
                         verdict: "오프사이드 · 핸드볼 · 아웃 → 득점 취소",
-                        pill: "득점 취소 · VAR",
                         when: "오프사이드·볼 아웃·공격자 팔 접촉 직후 득점 시 취소",
                         tone: "danger"
                     }
@@ -1422,18 +1320,14 @@ const baseReviewStory = (scene: ReviewSceneView, hasAudio = true): SceneStory =>
                 ruleTitle: "IFAB 제12조(반칙) · 제14조(PK) · VAR 1항",
                 ruleBody:
                     "화면 변화만으로는 반칙이나 경합을 판단할 수 없습니다. 실제 인플레이 중 선수 간 밀기·잡기·태클·핸드볼 접촉이 있을 때만 IFAB 반칙 기준을 적용합니다",
-                summaryTitle: "화면 변화 감지 · 실제 경합 여부 확인",
-                summarySub: "그래픽·전환 화면이면 검토 대상 아님 · 실제 반칙 확인 시만 프리킥 / PK 적용",
                 outcomes: [
                     {
                         verdict: "경합 없음 · 그래픽 / 전환",
-                        pill: "경합 없음",
                         when: "라인업 화면이나 카메라 전환처럼 선수 경합이 없는 장면이라면 반칙 검토 대상이 아닙니다",
                         tone: "safe"
                     },
                     {
                         verdict: "실제 반칙 확인 시 프리킥 / PK",
-                        pill: "프리킥 / PK",
                         when: "인플레이 중 실제 밀기·잡기·태클·핸드볼 반칙이 확인된 경우에만 위치에 따라 직접 프리킥 또는 PK가 적용됩니다",
                         tone: "warn"
                     }
@@ -1444,11 +1338,188 @@ const baseReviewStory = (scene: ReviewSceneView, hasAudio = true): SceneStory =>
     }
 };
 
-// 교차 대조 일치가 있으면 사람 말 요약을 앞세운 최종 설명 생성
+// 6대 논란 유형별 맞춤 IFAB·VAR 설명 카드 구성
+const controversyStory = (scene: ReviewSceneView, base: SceneStory): SceneStory | null => {
+    if (scene.kind === "GOAL_REVIEW") return null;
+    const cc = scene.cues?.crossCheck;
+    if (cc?.verdict !== "AGREE") return null;
+    const summary = cc.summary.trim();
+    const why = summary ? `${summary} · ${base.why}` : base.why;
+    const cueChipLabel = cc.cues
+        .map((item) => CROSSCHECK_CUE_LABELS[item])
+        .find((item): item is string => Boolean(item));
+    const chips =
+        cueChipLabel && !base.chips.some((chip) => chip.label === cueChipLabel)
+            ? [{ label: cueChipLabel, tone: "warn" as const }, ...base.chips].slice(0, 4)
+            : base.chips;
+    switch (cc.sceneType) {
+        case "FACE_STRIKE_OR_INJURY":
+            return {
+                ...base,
+                shortKind: "안면 가격·부상",
+                badge: "안면 가격·부상 검토 · 자동 확정 아님",
+                chips,
+                why,
+                ruleTitle: "IFAB 제12조(폭력 행위·무모한 팔 사용) · VAR 3항(다이렉트 퇴장)",
+                ruleBody:
+                    "공중볼이나 경합 중 팔·팔꿈치로 상대 얼굴·머리를 가격하면 강도에 따라 경고 또는 다이렉트 퇴장이며, 퇴장 대상은 VAR 개입 범주입니다",
+                outcomes: [
+                    {
+                        verdict: "자연스러운 팔 위치 · 우발 충돌",
+                        when: "점프 자세상 불가피한 접촉으로 위험성이 낮은 경우",
+                        tone: "safe"
+                    },
+                    {
+                        verdict: "무모한 팔 사용 → 반칙 · 경고",
+                        when: "상대 안전을 무시한 팔 스윙으로 가격한 경우",
+                        tone: "warn"
+                    },
+                    {
+                        verdict: "폭력 행위 · 과도한 힘 → 퇴장 · VAR",
+                        when: "팔꿈치로 안면을 강하게 가격해 다이렉트 퇴장 대상인 경우",
+                        tone: "danger"
+                    }
+                ],
+                topics: ["FOUL_JUDGMENT", "VAR_INTERVENTION", "RESTART_DECISION"]
+            };
+        case "HANDBALL_APPEAL":
+            return {
+                ...base,
+                shortKind: "핸드볼 의혹",
+                badge: "핸드볼 검토 후보 · 자동 확정 아님",
+                chips,
+                why,
+                ruleTitle: "IFAB 제12조(핸드볼) · 제14조(PK) · VAR 2항",
+                ruleBody:
+                    "고의적 손·팔 접촉이나 몸을 부자연스럽게 넓힌 상태에서 맞으면 핸드볼이며, 박스 안 수비수 위반이면 PK와 VAR 검토 범주입니다",
+                outcomes: [
+                    {
+                        verdict: "자연스러운 팔 · 몸 굴절 → 노파울",
+                        when: "몸에 붙어 있거나 가까운 신체 굴절로 피할 수 없는 경우",
+                        tone: "safe"
+                    },
+                    {
+                        verdict: "박스 밖 핸드볼 → 직접 프리킥",
+                        when: "페널티박스 바깥에서 부자연스럽게 팔에 맞은 경우",
+                        tone: "info"
+                    },
+                    {
+                        verdict: "박스 안 핸드볼 → PK · VAR 대상",
+                        when: "페널티박스 안 수비수 핸드볼로 PK 판정·미선언 오류가 의심될 때",
+                        tone: "danger"
+                    }
+                ],
+                topics: ["FOUL_JUDGMENT", "VAR_INTERVENTION", "RESTART_DECISION"]
+            };
+        case "PENALTY_NON_CALL":
+            return {
+                ...base,
+                shortKind: "PK 미선언 의심",
+                badge: "PK 미선언 검토 · 자동 확정 아님",
+                chips,
+                why,
+                ruleTitle: "IFAB 제12조(발걸림·접촉 반칙) · 제14조(PK) · VAR 2항",
+                ruleBody:
+                    "페널티박스 안에서 수비수가 공보다 상대를 먼저 걷어차거나 넘어뜨리면 PK이며, 명백한 PK 미선언은 VAR 검토 범주입니다",
+                outcomes: [
+                    {
+                        verdict: "공 선터치 · 정당한 태클 → 노파울",
+                        when: "수비수가 반칙 없이 공을 먼저 건드려 걷어낸 경우",
+                        tone: "safe"
+                    },
+                    {
+                        verdict: "공 접촉 전 상대 발 가격 → PK 선언",
+                        when: "박스 안에서 상대 다리나 발을 먼저 차 균형을 무너뜨린 경우",
+                        tone: "warn"
+                    },
+                    {
+                        verdict: "명백한 PK 미선언 → VAR 개입 범주",
+                        when: "현장 판정(코너킥·골킥·속행)과 실제 반칙이 뚜렷이 어긋날 때",
+                        tone: "danger"
+                    }
+                ],
+                topics: ["FOUL_JUDGMENT", "VAR_INTERVENTION", "RESTART_DECISION"]
+            };
+        case "CARD_SEVERITY_REVIEW":
+            return {
+                ...base,
+                shortKind: "경고·퇴장 논란",
+                badge: "징계 수위 검토 · 자동 확정 아님",
+                chips,
+                why,
+                ruleTitle: "IFAB 제12조(심각한 반칙·DOGSO) · VAR 3항(다이렉트 퇴장)",
+                ruleBody:
+                    "상대 안전을 위협하는 과도한 힘이나 명백한 득점 기회 저지(DOGSO)는 다이렉트 퇴장이며, 경고로 그친 경우 VAR 3항 검토 범주입니다",
+                outcomes: [
+                    {
+                        verdict: "무모한 반칙 → 경고 유지",
+                        when: "위험도가 과도한 힘 수준에 이르지 않은 무모한 태클인 경우",
+                        tone: "safe"
+                    },
+                    {
+                        verdict: "심각한 반칙 · 폭력 행위 → 다이렉트 퇴장",
+                        when: "높은 속도·스터드 노출·위험 부위 가격으로 안전을 위협한 경우",
+                        tone: "danger"
+                    },
+                    {
+                        verdict: "다이렉트 퇴장 누락 → VAR 3항 개입",
+                        when: "현장 경고 판정이 명백한 퇴장 오심으로 판단되는 경우",
+                        tone: "warn"
+                    }
+                ],
+                topics: ["FOUL_JUDGMENT", "VAR_INTERVENTION", "RESTART_DECISION"]
+            };
+        case "DELAY_OR_DISSENT_CARD":
+            return {
+                ...base,
+                shortKind: "경고·항의 중단",
+                badge: "재개 지연·항의 경고 · 자동 확정 아님",
+                chips,
+                why,
+                ruleTitle: "IFAB 제12조(경기 재개 지연·항의 경고) · VAR 비대상",
+                ruleBody:
+                    "경기 재개를 늦추거나 판정에 항의하면 경고 사유이지만, 단순 경고(YC) 자체는 IFAB VAR 프로토콜상 VAR 개입 대상이 아닙니다",
+                outcomes: [
+                    {
+                        verdict: "정당한 재개 지연·항의 경고",
+                        when: "고의적인 시간 지연이나 과도한 언행·제스처가 확인된 경우",
+                        tone: "warn"
+                    },
+                    {
+                        verdict: "일관성·기준 논란 가능",
+                        when: "유사 장면 대비 경고 기준이 엄격하거나 불일치해 보이는 경우",
+                        tone: "info"
+                    },
+                    {
+                        verdict: "단순 경고 → VAR 개입 불가",
+                        when: "다이렉트 퇴장이나 선수 오인이 아닌 한 VAR은 개입하지 않음",
+                        tone: "safe"
+                    }
+                ],
+                topics: ["VAR_INTERVENTION", "FOUL_JUDGMENT", "RESTART_DECISION"]
+            };
+        default:
+            return null;
+    }
+};
+
+// 교차 대조 일치가 있으면 사람 말 요약을 앞세우고 세부 관측 수치를 접이식에 첨부
 export const reviewStory = (scene: ReviewSceneView, hasAudio = true): SceneStory => {
     const base = baseReviewStory(scene, hasAudio);
-    const cc = scene.cues?.crossCheck;
-    if (cc?.verdict !== "AGREE") return base;
+    const cues = scene.cues;
+    const frames =
+        typeof cues?.actionFrames === "number" && cues.actionFrames > 0
+            ? `${cues.actionFrames}프레임`
+            : typeof cues?.frameCount === "number" && cues.frameCount > 0
+              ? `${cues.frameCount}프레임`
+              : null;
+    const techDetail = base.techDetail ?? techSummary(cues, frames);
+    const withTech = (story: SceneStory): SceneStory =>
+        techDetail ? { ...story, techDetail } : story;
+    const custom = controversyStory(scene, base);
+    if (custom) return withTech(custom);
+    const cc = cues?.crossCheck;
+    if (cc?.verdict !== "AGREE" || CROSSCHECK_NOISE_TYPES.has(cc.sceneType)) return withTech(base);
     const summary = cc.summary.trim();
     const ccShort = CROSSCHECK_TYPE_LABELS[cc.sceneType];
     const cueChipLabel = cc.cues
@@ -1458,12 +1529,12 @@ export const reviewStory = (scene: ReviewSceneView, hasAudio = true): SceneStory
         cueChipLabel && !base.chips.some((chip) => chip.label === cueChipLabel)
             ? [{ label: cueChipLabel, tone: "warn" as const }, ...base.chips].slice(0, 4)
             : base.chips;
-    return {
+    return withTech({
         ...base,
         ...(ccShort ? { shortKind: ccShort } : {}),
         chips,
         why: summary ? `${summary} · ${base.why}` : base.why
-    };
+    });
 };
 
 // 득점 관련 VAR 범위 장면의 실제 관찰 단서별 고유 설명 생성
@@ -1499,27 +1570,22 @@ const goalScene = (
         return {
             headline: `득점 직전 ${span ?? ""} ${actionLabel} 의심 동작(${cues.actionFrames ?? cues.frameCount ?? 0}프레임)이 포착된 골 장면`,
             chips,
-            why: `${goalAt ? `${goalAt} GOAL 표시 · ` : ""}${span ?? "직전 구간"}에서 ${actionLabel} 신호(${cues.actionFrames ?? cues.frameCount}프레임)와 ${bodyNarrative(cues)}`,
+            why: `${goalAt ? `${goalAt} GOAL 표시 · ` : ""}${span ?? "직전 구간"}에서 ${actionLabel} 신호(${cues.actionFrames ?? cues.frameCount}프레임)와 ${bodyPhrase(cues)}이 함께 포착됐습니다`,
             ruleTitle,
             ruleBody: `${ruleLead}의 득점 VAR 대상이며, 공격 전개(APP) 중 공격팀 ${actionLabel} 반칙이 확인되면 득점이 취소됩니다`,
-            summaryTitle: `득점 상황 VAR 적용 범주 · 직전 ${actionLabel} 점검`,
-            summarySub: `공격 과정(APP) 중 공격팀 ${actionLabel} 반칙·핸드볼·오프사이드 확인 시 득점 취소`,
             outcomes: [
                 {
                     verdict: "반칙·오류 없음 → 정상 득점 인정",
-                    pill: "정상 득점",
                     when: "1.0x에서 정당한 경합이고 오프사이드·핸드볼이 없으면 인정",
                     tone: "safe"
                 },
                 {
                     verdict: "공격자 핸드볼 · 오프사이드 확인 시 취소",
-                    pill: "오프사이드·핸드볼",
                     when: "공격자 팔 접촉 직후 본인 득점이나 패스 순간 오프사이드면 취소",
                     tone: "warn"
                 },
                 {
                     verdict: `${actionLabel} 반칙 확인 → 득점 취소 (VAR)`,
-                    pill: "득점 취소 · VAR",
                     when: `${span ?? "직전 경합"}에서 공격팀 ${actionLabel} 반칙이 분명하면 VAR로 취소`,
                     tone: "danger"
                 }
@@ -1536,24 +1602,19 @@ const goalScene = (
             why: `${goalAt ? `${goalAt} GOAL 표시 · ` : ""}${wAt} 주심 휘슬 감지 · 골라인 통과 전 중단 휘슬인지, 득점 후 휘슬인지 확인하세요`,
             ruleTitle,
             ruleBody: `${ruleLead}의 득점 VAR 대상이며, 골 이전 휘슬 중단이나 공격 전개 중 반칙·오프사이드·핸드볼 시 취소됩니다`,
-            summaryTitle: "득점 상황 VAR 적용 범주 · 휘슬 시점 확인",
-            summarySub: "골라인 통과 전 중단 휘슬이나 공격 전개 반칙·오프사이드 시 득점 불인정",
             outcomes: [
                 {
                     verdict: "오류 없음 → 정상 득점 인정",
-                    pill: "정상 득점",
                     when: "득점 이후 휘슬이고 공격 과정에 반칙·오프사이드가 없으면 인정",
                     tone: "safe"
                 },
                 {
                     verdict: "VAR 검토 대상 · 득점 과정 확인",
-                    pill: "VAR 검토 범위",
                     when: "대회요강상 득점 과정(APP) 전체를 VAR로 점검할 수 있는 범주",
                     tone: "info"
                 },
                 {
                     verdict: "득점 전 중단 · 반칙 확인 → 득점 취소",
-                    pill: "득점 취소 · VAR",
                     when: "골 이전 중단 휘슬이나 공격팀 반칙·오프사이드·핸드볼 시 취소",
                     tone: "danger"
                 }
@@ -1575,24 +1636,19 @@ const goalScene = (
             why: `${goalAt ? `${goalAt} GOAL 표시 · ` : ""}${span ?? "구간 내"}에서 ${bodyNarrative(cues)}. ${signalLabel} 정당한 경합과 오프사이드·핸드볼을 확인하세요`,
             ruleTitle,
             ruleBody: `${ruleLead}의 득점 VAR 대상입니다. 자연스러운 어깨싸움은 허용되나, 공격팀 밀기·잡기나 팔 접촉 직후 본인 득점은 취소됩니다`,
-            summaryTitle: `득점 상황 VAR 적용 범주 · ${style} 확인`,
-            summarySub: "자연스러운 어깨싸움이면 정상 득점 · 공격팀 반칙·핸드볼·오프사이드 시 취소",
             outcomes: [
                 {
                     verdict: "정당한 경합 → 정상 득점 인정",
-                    pill: "정상 득점",
                     when: "1.0x에서 자연스러운 몸싸움이고 오프사이드·핸드볼 없으면 인정",
                     tone: "safe"
                 },
                 {
                     verdict: "오프사이드 · 볼 아웃 확인",
-                    pill: "오프사이드·아웃",
                     when: "패스 순간 오프사이드이거나 공이 라인 밖을 나갔다면 취소",
                     tone: "warn"
                 },
                 {
                     verdict: "공격자 반칙 · 핸드볼 → 득점 취소 (VAR)",
-                    pill: "득점 취소 · VAR",
                     when: `${span ?? "직전 경합"}에서 공격팀 반칙이나 팔 접촉 직후 득점이면 취소`,
                     tone: "danger"
                 }
@@ -1618,24 +1674,19 @@ const goalScene = (
         why: `${spanNote ? `${spanNote} · ` : ""}${missingLabel} 신호가 없어 신체 접촉 반칙보다는 패스 순간 오프사이드·공격자 핸드볼·라인 아웃을 확인하세요`,
         ruleTitle,
         ruleBody: `${ruleLead}의 득점 VAR 대상이며, 공격 전개(APP) 중 오프사이드·볼 아웃이나 공격자 팔 접촉 직후 본인 득점은 취소됩니다`,
-        summaryTitle: "득점 상황 VAR 적용 범주 · 오프사이드·핸드볼 중심",
-        summarySub: "밀착 경합 신호 없음 · 패스 순간 오프사이드·공격자 핸드볼·라인 아웃 확인",
         outcomes: [
             {
                 verdict: "오류 없음 → 정상 득점 인정",
-                pill: "정상 득점",
                 when: "오프사이드·핸드볼·라인 아웃 오류가 없으면 그대로 인정",
                 tone: "safe"
             },
             {
                 verdict: "VAR 검토 대상",
-                pill: "VAR 검토 범위",
                 when: "대회요강상 득점 과정(APP) 오류를 VAR로 점검하는 범주",
                 tone: "info"
             },
             {
                 verdict: "오프사이드 · 핸드볼 · 아웃 → 득점 취소",
-                pill: "득점 취소 · VAR",
                 when: "오프사이드·볼 아웃·공격자 팔 접촉 직후 득점 시 취소",
                 tone: "danger"
             }

@@ -8,13 +8,13 @@ from pathlib import Path
 import re
 import ssl
 import time
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Collection, Mapping, Sequence
 import urllib.error
 import urllib.request
 import certifi
 import cv2
 import numpy as np
-from ..domain.models import Candidate
+from ..domain.models import Candidate, Shot
 
 # 사후 교차 대조 결과 기록용 로거 생성
 logger = logging.getLogger("replay_video.crosscheck")
@@ -41,6 +41,8 @@ TILE_HEIGHT = 180
 SHEET_HEADER_HEIGHT = 28
 # 허용된 일치 판정 어휘 집합 정의
 ALLOWED_VERDICTS = frozenset({"AGREE", "DISAGREE", "UNCERTAIN"})
+# 샷 기반 전수 스윕으로 유입된 논란 후보 사유 코드 정의
+SWEEP_REASON = "SWEEP_CONTROVERSY_ORIGIN"
 # 허용된 장면 유형 어휘 집합 정의
 ALLOWED_SCENE_TYPES = frozenset({
     "FOUL_CONTEST",
@@ -49,6 +51,11 @@ ALLOWED_SCENE_TYPES = frozenset({
     "INJURY_STOPPAGE",
     "PROTEST_CONFRONTATION",
     "GOAL_DISALLOWED_SUSPECT",
+    "FACE_STRIKE_OR_INJURY",
+    "HANDBALL_APPEAL",
+    "PENALTY_NON_CALL",
+    "CARD_SEVERITY_REVIEW",
+    "DELAY_OR_DISSENT_CARD",
     "GOAL_NORMAL",
     "ORDINARY_PLAY",
     "REPLAY_ONLY",
@@ -67,24 +74,49 @@ ALLOWED_CUES = frozenset({
     "PLAYER_PROTEST",
     "SCORE_UNCHANGED_AFTER_GOAL",
     "GOAL_CELEBRATION",
+    "FACE_OR_HEAD_HIT",
+    "HANDBALL_GESTURE",
+    "YELLOW_CARD_ONLY",
 })
+# 일치 판정과 모순되는 비쟁점 장면 유형 집합 정의
+NOISE_SCENE_TYPES = frozenset({
+    "GOAL_NORMAL",
+    "ORDINARY_PLAY",
+    "REPLAY_ONLY",
+    "CROWD_OR_BENCH",
+})
+# 비쟁점 장면과 충돌 시 보류 전환할 쟁점 단서 집합 정의
+CONTROVERSY_CUES = frozenset({
+    "PLAYER_DOWN",
+    "REFEREE_WHISTLE_OR_STOP",
+    "PENALTY_SIGNAL",
+    "CARD_SHOWN",
+    "ASSISTANT_FLAG",
+    "VAR_GRAPHIC",
+    "MEDICAL_STAFF",
+    "PLAYER_PROTEST",
+    "SCORE_UNCHANGED_AFTER_GOAL",
+    "FACE_OR_HEAD_HIT",
+    "HANDBALL_GESTURE",
+    "YELLOW_CARD_ONLY",
+})
+# 득점 취소 의심 유형 확인용 요약 키워드 목록 정의
+GOAL_DISALLOWED_KEYWORDS = ("골", "득점", "취소", "무효", "goal")
 # 우선 대조할 편집 역추적 사유 집합 정의
 PRIORITY_EDITORIAL_REASONS = frozenset({
     "BROADCAST_VAR_OVERLAY",
+    "BROADCAST_SCORE_REVERT",
     "VAR_INCIDENT_ORIGIN",
     "PENALTY_PRECEDING_PLAY",
     "BROADCAST_REPLAY_ORIGIN",
-    "BROADCAST_STOP_PATTERN",
+    SWEEP_REASON,
 })
 # 우선 대조할 경합·휘슬 사유 집합 정의
 PRIORITY_EVENT_REASONS = frozenset({
     "WHISTLE_CUE",
     "PITCH_HOTSPOT_FALL",
     "PITCH_HOTSPOT_BALL_DUEL",
-    "HOLDING_EPISODE_DETECTED",
-    "PUSHING_EPISODE_DETECTED",
-    "TACKLE_EPISODE_DETECTED",
-    "HANDBALL_EPISODE_DETECTED",
+    "PITCH_HOTSPOT_CLASH",
 })
 # 코드 펜스 제거용 정규식 정의
 FENCE_PATTERN = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
@@ -102,6 +134,12 @@ def crosscheckEnabled() -> bool:
     if os.environ.get("WORKER_GEMINI_CROSSCHECK", "1").strip() == "0":
         return False
     return bool(os.environ.get("GEMINI_API_KEY", "").strip())
+
+# 런타임 샷 기반 전수 스윕 활성화 여부 확인
+def sweepEnabled() -> bool:
+    if not crosscheckEnabled():
+        return False
+    return os.environ.get("WORKER_GEMINI_SWEEP", "1").strip() != "0"
 
 # 환경 설정을 반영한 모델 폴백 목록 생성
 def modelChain(explicit: Sequence[str] | None = None) -> tuple[str, ...]:
@@ -168,15 +206,22 @@ def extractSheets(
     try:
         fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        duration_ms = int(round((total_frames / fps) * 1000)) if fps > 0 and total_frames > 0 else 0
+        duration_ms = (
+            int(round(((total_frames - 1) / fps) * 1000))
+            if fps > 0 and total_frames > 1
+            else (int(round((total_frames / fps) * 1000)) if fps > 0 and total_frames > 0 else 0)
+        )
         for item in targets:
             lo = max(0, int(item.start_ms))
             hi = max(lo, int(item.end_ms))
-            if duration_ms > 0:
-                hi = min(hi, max(0, duration_ms - 1))
-                lo = min(lo, hi)
             ts_list = sampleTimestamps(lo, hi, item.anchor_ms, count=frame_count)
-            rendered = buildSheet(cap, ts_list, f"C#{item.index} {clockText(lo)}-{clockText(hi)}", fps)
+            rendered = buildSheet(
+                cap,
+                ts_list,
+                f"C#{item.index} {clockText(lo)}-{clockText(hi)}",
+                fps,
+                total_frames=total_frames,
+            )
             if rendered is not None:
                 results[item.index] = rendered
     finally:
@@ -202,13 +247,34 @@ def contactSheet(
         fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
         if fps > 0 and total_frames > 0:
-            duration_ms = int(round((total_frames / fps) * 1000))
-            hi = min(hi, max(0, duration_ms - 1))
+            duration_ms = (
+                int(round(((total_frames - 1) / fps) * 1000))
+                if total_frames > 1
+                else int(round((total_frames / fps) * 1000))
+            )
+            hi = min(hi, duration_ms)
             lo = min(lo, hi)
         ts_list = sampleTimestamps(lo, hi, anchor_ms, count=frame_count)
-        return buildSheet(cap, ts_list, label, fps)
+        return buildSheet(cap, ts_list, label, fps, total_frames=total_frames)
     finally:
         cap.release()
+
+# 방송 좌상단 점수판과 GOAL 배너를 가리지 않도록 우하단에 시각 표기
+def drawTileStamp(tile: np.ndarray, ts_ms: int) -> None:
+    h, w = tile.shape[:2]
+    x0 = max(4, w - 72)
+    y0 = max(4, h - 24)
+    cv2.rectangle(tile, (x0, y0), (w - 4, h - 4), (12, 16, 24), -1)
+    cv2.putText(
+        tile,
+        clockText(ts_ms),
+        (x0 + 4, h - 8),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.5,
+        (255, 232, 128),
+        1,
+        cv2.LINE_AA,
+    )
 
 # 열린 VideoCapture에서 3x2 타일 JPEG 이미지 합성
 def buildSheet(
@@ -216,6 +282,7 @@ def buildSheet(
     timestamps: Sequence[int],
     label: str,
     fps: float,
+    total_frames: int = 0,
 ) -> tuple[bytes, tuple[int, ...]] | None:
     cols = 3
     rows = 2
@@ -237,24 +304,17 @@ def buildSheet(
     kept_ts: list[int] = []
     for slot, ts_ms in enumerate(timestamps[: cols * rows]):
         if fps > 0:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, int(round((ts_ms / 1000.0) * fps)))
+            target_frame = int(round((ts_ms / 1000.0) * fps))
+            if total_frames > 0:
+                target_frame = max(0, min(total_frames - 1, target_frame))
+            cap.set(cv2.CAP_PROP_POS_FRAMES, target_frame)
         else:
             cap.set(cv2.CAP_PROP_POS_MSEC, float(ts_ms))
         ok, frame = cap.read()
         if not ok or frame is None:
             continue
         tile = cv2.resize(frame, (TILE_WIDTH, TILE_HEIGHT), interpolation=cv2.INTER_AREA)
-        cv2.rectangle(tile, (4, 4), (72, 26), (12, 16, 24), -1)
-        cv2.putText(
-            tile,
-            clockText(ts_ms),
-            (8, 21),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.5,
-            (255, 232, 128),
-            1,
-            cv2.LINE_AA,
-        )
+        drawTileStamp(tile, ts_ms)
         r = slot // cols
         c = slot % cols
         y0 = SHEET_HEADER_HEIGHT + r * TILE_HEIGHT
@@ -330,7 +390,13 @@ def callGemini(
                 except Exception as err:
                     logger.warning("crosscheck-envelope-invalid model=%s error=%s", model, type(err).__name__)
                     return None, model, False
-            if status in (404, 503):
+            if status == 404:
+                logger.warning("crosscheck-model-fallback model=%s status=%d", model, status)
+                break
+            if status == 503:
+                if attempt == 0:
+                    time.sleep(0.5)
+                    continue
                 logger.warning("crosscheck-model-fallback model=%s status=%d", model, status)
                 break
             if status == 429:
@@ -405,6 +471,31 @@ def parseCrossCheckItems(
         summary = cleanSummary(entry.get("summary"))
         if not summary:
             continue
+        # 일치 판정과 비쟁점 장면 유형의 모순 응답 정규화
+        if verdict == "AGREE" and scene_type in NOISE_SCENE_TYPES:
+            if any(cue in CONTROVERSY_CUES for cue in cues):
+                verdict = "UNCERTAIN"
+                scene_type = "UNCLEAR"
+            else:
+                verdict = "DISAGREE"
+        # 불일치 판정과 쟁점 장면 유형의 모순 응답 정규화
+        if (
+            verdict == "DISAGREE"
+            and scene_type not in NOISE_SCENE_TYPES
+            and scene_type != "UNCLEAR"
+            and not any(cue in CONTROVERSY_CUES for cue in cues)
+        ):
+            scene_type = "ORDINARY_PLAY"
+        # 득점 단서나 키워드 없는 득점 취소 의심 분류 보정
+        if (
+            verdict == "AGREE"
+            and scene_type == "GOAL_DISALLOWED_SUSPECT"
+            and "SCORE_UNCHANGED_AFTER_GOAL" not in cues
+            and "GOAL_CELEBRATION" not in cues
+            and "VAR_GRAPHIC" not in cues
+            and not any(kw in summary.lower() for kw in GOAL_DISALLOWED_KEYWORDS)
+        ):
+            scene_type = "PROTEST_CONFRONTATION" if "PLAYER_PROTEST" in cues else "FOUL_CONTEST"
         out[raw_idx] = {
             "schemaVersion": CROSSCHECK_SCHEMA_VERSION,
             "model": str(model)[:128],
@@ -449,13 +540,13 @@ def batchPrompt(batch: Sequence[Candidate], audio_cues: Sequence[Mapping[str, An
         "규칙:",
         "1. 반칙 확정이나 오심 판정 금지. 선수나 심판 실명 기재 금지.",
         "2. 각 이미지 상단의 C#번호와 아래 로컬 단서를 짝지어 JSON으로만 응답.",
-        "3. 평범한 패스/크로스/슈팅/단순 세리머니/리플레이/관중만 보이면 verdict는 DISAGREE로 지정.",
-        "4. 파울 경합·VAR·오프사이드 깃발·부상/의료진·선수 항의·득점 취소 의심이 보이면 verdict는 AGREE로 지정.",
+        "3. 평범한 패스/크로스/슈팅/단순 세리머니/리플레이/관중만 보이면 verdict는 DISAGREE로 지정. GOAL_NORMAL/ORDINARY_PLAY/REPLAY_ONLY/CROWD_OR_BENCH 유형은 절대 AGREE로 쓰지 말고 반드시 DISAGREE 사용. 또한 verdict가 DISAGREE면 sceneType은 반드시 이 4개 비쟁점 유형 중 하나만 사용하고 쟁점 유형과 절대 조합하지 말 것. 경기 종료 휘슬 뒤 선수단 포옹이나 악수는 GOAL_NORMAL이 아니라 DISAGREE + CROWD_OR_BENCH 또는 ORDINARY_PLAY로 지정. 좌상단 GOAL 배너·점수 변화·같은 팀 동료끼리 포옹하거나 잔디에 겹쳐 기뻐함·환호하는 관중이 심판 항의 없이 보이면 PROTEST_CONFRONTATION이나 INJURY_STOPPAGE가 아니라 DISAGREE + GOAL_NORMAL + [GOAL_CELEBRATION]으로 지정.",
+        "4. 라이브 경합과 직후 반응(핸드볼 어필·의료진·카드 제시·항의·부심 깃발·VAR 자막·안면 가격/출혈·박스 안 발걸림 미선언·득점 취소 의심) 중 하나라도 분명하면 verdict는 AGREE로 지정하고 가장 구체적인 sceneType 선택. 실제로 골이 들어가거나 점수가 오른 장면이 아니라 빗나간 슈팅·선방·박스 안 넘어짐과 주심 손짓/항의가 보이면 GOAL_NORMAL이 아니라 PENALTY_NON_CALL 또는 FOUL_CONTEST로 지정. GOAL_DISALLOWED_SUSPECT는 실제로 공이 골문에 들어가거나 GOAL 그래픽이 뜬 뒤 취소·점수 미변동·항의가 이어질 때만 사용하고 단순 코너/박스 항의는 PROTEST_CONFRONTATION으로 지정.",
         "5. 화질이나 구도로 판단하기 어려우면 verdict는 UNCERTAIN으로 지정.",
         "6. summary는 화면에 보이는 사실만 한글 1줄로 작성 (마침표·큰따옴표 생략 권장).",
         "허용 verdict: AGREE | DISAGREE | UNCERTAIN",
-        "허용 sceneType: FOUL_CONTEST | VAR_REVIEW | OFFSIDE_FLAG | INJURY_STOPPAGE | PROTEST_CONFRONTATION | GOAL_DISALLOWED_SUSPECT | GOAL_NORMAL | ORDINARY_PLAY | REPLAY_ONLY | CROWD_OR_BENCH | UNCLEAR",
-        "허용 cues: PLAYER_DOWN | REFEREE_WHISTLE_OR_STOP | PENALTY_SIGNAL | CARD_SHOWN | ASSISTANT_FLAG | VAR_GRAPHIC | MEDICAL_STAFF | PLAYER_PROTEST | SCORE_UNCHANGED_AFTER_GOAL | GOAL_CELEBRATION",
+        "허용 sceneType: FOUL_CONTEST | VAR_REVIEW | OFFSIDE_FLAG | INJURY_STOPPAGE | PROTEST_CONFRONTATION | GOAL_DISALLOWED_SUSPECT | FACE_STRIKE_OR_INJURY | HANDBALL_APPEAL | PENALTY_NON_CALL | CARD_SEVERITY_REVIEW | DELAY_OR_DISSENT_CARD | GOAL_NORMAL | ORDINARY_PLAY | REPLAY_ONLY | CROWD_OR_BENCH | UNCLEAR",
+        "허용 cues: PLAYER_DOWN | REFEREE_WHISTLE_OR_STOP | PENALTY_SIGNAL | CARD_SHOWN | ASSISTANT_FLAG | VAR_GRAPHIC | MEDICAL_STAFF | PLAYER_PROTEST | SCORE_UNCHANGED_AFTER_GOAL | GOAL_CELEBRATION | FACE_OR_HEAD_HIT | HANDBALL_GESTURE | YELLOW_CARD_ONLY",
         '응답 형식: {"items":[{"candidateIndex":0,"verdict":"...","sceneType":"...","cues":["..."],"confidence":0.8,"summary":"한글 한 줄"}]}',
         "후보 목록:",
     ]
@@ -464,17 +555,23 @@ def batchPrompt(batch: Sequence[Candidate], audio_cues: Sequence[Mapping[str, An
     return "\n".join(lines)
 
 # 대조 우선순위 계산
-def crosscheckPriority(item: Candidate) -> tuple[int, float, int]:
+def crosscheckPriority(item: Candidate, *, has_evidence: bool = True) -> tuple[int, int, float, int]:
+    evidence_tier = 0 if has_evidence else 1
     reasons = set(item.reasons)
     if "BROADCAST_VAR_OVERLAY" in reasons and "VAR_WAIT_SCREEN" not in reasons:
-        return (0, -item.confidence, item.index)
-    if reasons & PRIORITY_EDITORIAL_REASONS:
-        return (1, -item.confidence, item.index)
+        return (evidence_tier, 0, -item.confidence, item.index)
+    multi_local = "WHISTLE_CUE" in reasons and bool(
+        reasons & {"PITCH_HOTSPOT_FALL", "PITCH_HOTSPOT_BALL_DUEL", "PITCH_HOTSPOT_CLASH"}
+    )
+    if reasons & PRIORITY_EDITORIAL_REASONS or multi_local or (
+        "BROADCAST_STOP_PATTERN" in reasons and bool(reasons & PRIORITY_EVENT_REASONS)
+    ):
+        return (evidence_tier, 1, -item.confidence, item.index)
     if reasons & PRIORITY_EVENT_REASONS:
-        return (2, -item.confidence, item.index)
-    if item.broadcast_cue is not None:
-        return (3, -item.confidence, item.index)
-    return (4, -item.confidence, item.index)
+        return (evidence_tier, 2, -item.confidence, item.index)
+    if "BROADCAST_STOP_PATTERN" in reasons or item.broadcast_cue is not None:
+        return (evidence_tier, 3, -item.confidence, item.index)
+    return (evidence_tier, 4, -item.confidence, item.index)
 
 # 런타임 후보 목록에 Gemini 사후 교차 대조 결과 부착
 def crosscheckCandidates(
@@ -482,6 +579,7 @@ def crosscheckCandidates(
     candidates: Sequence[Candidate],
     *,
     audio_cues: Sequence[Mapping[str, Any]] = (),
+    evidence_indices: Collection[int] | None = None,
     max_candidates: int | None = None,
     batch_size: int = DEFAULT_BATCH_SIZE,
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
@@ -501,7 +599,13 @@ def crosscheckCandidates(
         and "VAR_WAIT_SCREEN" not in item.reasons
     ]
     limit = maxCandidateLimit(max_candidates)
-    selected = sorted(eligible, key=crosscheckPriority)[:limit]
+    selected = sorted(
+        eligible,
+        key=lambda item: crosscheckPriority(
+            item,
+            has_evidence=(evidence_indices is None or item.index in evidence_indices),
+        ),
+    )[:limit]
     if not selected:
         return tuple(candidates), {"status": "SKIPPED", "checked": 0, "calls": 0, "model": None}
     sheets = extractSheets(source, selected)
@@ -540,6 +644,7 @@ def crosscheckCandidates(
         )
         if chosen_model:
             used_model = chosen_model
+            chain = (chosen_model, *(m for m in chain if m != chosen_model))
         if raw_text is None:
             partial = True
             if rate_limited:
@@ -615,15 +720,17 @@ def sweepVideo(
             kept: list[int] = []
             for slot, ts_ms in enumerate(chunk):
                 if fps > 0:
-                    cap.set(cv2.CAP_PROP_POS_FRAMES, int(round((ts_ms / 1000.0) * fps)))
+                    target_frame = int(round((ts_ms / 1000.0) * fps))
+                    if total_frames > 0:
+                        target_frame = max(0, min(total_frames - 1, target_frame))
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, target_frame)
                 else:
                     cap.set(cv2.CAP_PROP_POS_MSEC, float(ts_ms))
                 ok, frame = cap.read()
                 if not ok or frame is None:
                     continue
                 tile = cv2.resize(frame, (tile_w, tile_h), interpolation=cv2.INTER_AREA)
-                cv2.rectangle(tile, (4, 4), (72, 26), (12, 16, 24), -1)
-                cv2.putText(tile, clockText(ts_ms), (8, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 232, 128), 1, cv2.LINE_AA)
+                drawTileStamp(tile, ts_ms)
                 r = slot // grid_cols
                 c = slot % grid_cols
                 y0 = SHEET_HEADER_HEIGHT + r * tile_h
@@ -688,3 +795,336 @@ def sweepVideo(
         "calls": calls,
         "moments": sorted(moments, key=lambda x: x["timestampMs"]),
     }
+
+# 1단계 샷 목록에서 전수 스윕용 대표 프레임 시각 추출
+def shotSweepTimestamps(
+    shots: Sequence[Shot],
+    duration_ms: int,
+    *,
+    max_frames: int = 224,
+) -> list[tuple[int, int]]:
+    items: list[tuple[int, int, bool]] = []
+    upper = max(0, duration_ms - 1) if duration_ms > 0 else None
+    for item in shots:
+        lo = max(0, int(item.start_ms))
+        hi = max(lo, int(item.end_ms))
+        if upper is not None:
+            hi = min(hi, upper)
+            lo = min(lo, hi)
+        length = hi - lo
+        if length < 450:
+            continue
+        if length < 10_000:
+            fractions = (0.5,)
+        elif length < 22_000:
+            fractions = (0.35, 0.75)
+        else:
+            fractions = (0.25, 0.55, 0.85)
+        priority = length <= 4_000 or item.camera_angle != "PITCH_WIDE"
+        for frac in fractions:
+            ts = int(round(lo + length * frac))
+            if upper is not None:
+                ts = min(ts, upper)
+            items.append((int(item.index), max(0, ts), priority))
+    # 시각 기준 중복 제거 후 정렬
+    dedup: dict[int, tuple[int, int, bool]] = {}
+    for shot_idx, ts, prio in sorted(items, key=lambda x: (x[1], x[0])):
+        prev = dedup.get(ts)
+        if prev is None or (prio and not prev[2]):
+            dedup[ts] = (shot_idx, ts, prio)
+    ordered = list(dedup.values())
+    if len(ordered) <= max_frames:
+        return [(s, t) for s, t, _ in ordered]
+    # 상한 초과 시 짧은 반응 샷·클로즈업을 우선 보존하고 나머지 균등 축소
+    kept_prio = [entry for entry in ordered if entry[2]]
+    if len(kept_prio) >= max_frames:
+        step = len(kept_prio) / float(max_frames)
+        picked = [kept_prio[min(len(kept_prio) - 1, int(i * step))] for i in range(max_frames)]
+        return [(s, t) for s, t, _ in sorted(picked, key=lambda x: (x[1], x[0]))]
+    rest = [entry for entry in ordered if not entry[2]]
+    room = max_frames - len(kept_prio)
+    step = len(rest) / float(room)
+    picked_rest = [rest[min(len(rest) - 1, int(i * step))] for i in range(room)]
+    combined = sorted([*kept_prio, *picked_rest], key=lambda x: (x[1], x[0]))
+    return [(s, t) for s, t, _ in combined]
+
+# 샷 전수 스윕 응답의 moments 배열 정규화
+def parseSweepMoments(raw_text: str) -> list[dict[str, Any]]:
+    parsed = json.loads(FENCE_PATTERN.sub("", raw_text.strip()))
+    items = parsed.get("moments") if isinstance(parsed, dict) else []
+    if not isinstance(items, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for m in items:
+        if not isinstance(m, Mapping):
+            continue
+        t_text = str(m.get("timeText") or "").strip()
+        s_type = str(m.get("sceneType") or "FOUL_CONTEST").upper()
+        summary = cleanSummary(m.get("summary"))
+        if not re.fullmatch(r"\d{1,2}:\d{2}", t_text) or not summary:
+            continue
+        mm, ss = t_text.split(":")
+        ts_ms = (int(mm) * 60 + int(ss)) * 1000
+        out.append({
+            "timeText": f"{int(mm):02d}:{int(ss):02d}",
+            "timestampMs": ts_ms,
+            "sceneType": s_type if s_type in ALLOWED_SCENE_TYPES else "UNCLEAR",
+            "summary": summary,
+        })
+    return out
+
+# 1단계 모든 샷의 대표 프레임 시트를 배치 스윕해 사각지대 논란 시각 탐색
+def sweepShots(
+    source: Path | str,
+    shots: Sequence[Shot],
+    *,
+    grid_cols: int = 4,
+    grid_rows: int = 4,
+    sheets_per_call: int = 2,
+    timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+    budget_sec: float = 75.0,
+    check_cancelled: Callable[[], None] | None = None,
+    transport: TransportFn | None = None,
+    api_key: str | None = None,
+    models: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    if not shots:
+        return sweepVideo(
+            source,
+            timeout_sec=timeout_sec,
+            transport=transport,
+            api_key=api_key,
+            models=models,
+        )
+    key = (api_key if api_key is not None else os.environ.get("GEMINI_API_KEY", "")).strip()
+    if not key:
+        return {"status": "SKIPPED", "model": None, "calls": 0, "moments": []}
+    cap = cv2.VideoCapture(str(source))
+    if not cap.isOpened():
+        return {"status": "UNAVAILABLE", "model": None, "calls": 0, "moments": []}
+    tile_w, tile_h = 320, 180
+    per_sheet = max(1, grid_cols * grid_rows)
+    chain = modelChain(models)
+    sheets: list[tuple[bytes, int, int]] = []
+    try:
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        duration_ms = int(round((total_frames / fps) * 1000)) if fps > 0 and total_frames > 0 else 0
+        targets = shotSweepTimestamps(shots, duration_ms)
+        for start_i in range(0, len(targets), per_sheet):
+            chunk = targets[start_i : start_i + per_sheet]
+            canvas = np.zeros(
+                (SHEET_HEADER_HEIGHT + grid_rows * tile_h, grid_cols * tile_w, 3),
+                dtype=np.uint8,
+            )
+            canvas[:SHEET_HEADER_HEIGHT, :] = (24, 30, 42)
+            header = f"SWEEP {clockText(chunk[0][1])}-{clockText(chunk[-1][1])} ({len(chunk)} shots)"
+            cv2.putText(canvas, header, (8, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (240, 244, 250), 1, cv2.LINE_AA)
+            kept: list[int] = []
+            for slot, (_shot_idx, ts_ms) in enumerate(chunk):
+                if fps > 0:
+                    target_frame = int(round((ts_ms / 1000.0) * fps))
+                    if total_frames > 0:
+                        target_frame = max(0, min(total_frames - 1, target_frame))
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, target_frame)
+                else:
+                    cap.set(cv2.CAP_PROP_POS_MSEC, float(ts_ms))
+                ok, frame = cap.read()
+                if not ok or frame is None:
+                    continue
+                tile = cv2.resize(frame, (tile_w, tile_h), interpolation=cv2.INTER_AREA)
+                drawTileStamp(tile, ts_ms)
+                r = slot // grid_cols
+                c = slot % grid_cols
+                y0 = SHEET_HEADER_HEIGHT + r * tile_h
+                x0 = c * tile_w
+                canvas[y0 : y0 + tile_h, x0 : x0 + tile_w] = tile
+                kept.append(ts_ms)
+            if not kept:
+                continue
+            ok, encoded = cv2.imencode(".jpg", canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+            if ok:
+                sheets.append((encoded.tobytes(), kept[0], kept[-1]))
+    finally:
+        cap.release()
+    if not sheets:
+        return {"status": "UNAVAILABLE", "model": None, "calls": 0, "moments": []}
+    prompt_head = "\n".join([
+        "축구 중계 하이라이트의 모든 샷 대표 프레임 시트에서 판정·VAR 논란 후보 시각만 골라 JSON으로 응답하라.",
+        "찾을 대상 (한 컷이라도 보이면 반드시 포함):",
+        "1. 안면·머리 가격, 출혈, 선수가 얼굴 감싸고 쓰러짐, 의료진 투입 (FACE_STRIKE_OR_INJURY, INJURY_STOPPAGE)",
+        "2. 박스 안/주변 핸드볼 의혹, 선수가 팔을 들어 핸드볼 어필·항의 (HANDBALL_APPEAL)",
+        "3. 박스 안 발걸림·넘어짐 후 PK 미선언·코너킥/속행 의심 (PENALTY_NON_CALL, FOUL_CONTEST)",
+        "4. 주심 옐로/레드카드 제시, 거친 태클, 시간 지연/항의 경고 (CARD_SEVERITY_REVIEW, DELAY_OR_DISSENT_CARD)",
+        "5. VAR 자막·모니터, 부심 오프사이드 깃발, 선수단 심판 항의, 득점 취소 의심 (VAR_REVIEW, OFFSIDE_FLAG, PROTEST_CONFRONTATION, GOAL_DISALLOWED_SUSPECT)",
+        "제외 대상: 평범한 패스/크로스/슈팅, 문제없는 득점 세리머니(좌상단 GOAL 배너·점수 변화·같은 팀 동료 포옹/겹침·관중 환호), 경기 전후 인트로·아웃트로, 단순 감독·관중 샷.",
+        "반칙 확정·오심 판정·실명 기재 금지. 보이는 사실만 한글 1줄 요약.",
+        "허용 sceneType: FACE_STRIKE_OR_INJURY | HANDBALL_APPEAL | PENALTY_NON_CALL | CARD_SEVERITY_REVIEW | DELAY_OR_DISSENT_CARD | FOUL_CONTEST | VAR_REVIEW | OFFSIDE_FLAG | INJURY_STOPPAGE | PROTEST_CONFRONTATION | GOAL_DISALLOWED_SUSPECT",
+        '응답 형식: {"moments":[{"timeText":"MM:SS","sceneType":"...","summary":"한글 한 줄"}]}',
+    ])
+    moments: list[dict[str, Any]] = []
+    calls = 0
+    used_model: str | None = None
+    partial = False
+    started = time.monotonic()
+    batch = max(1, min(3, int(sheets_per_call)))
+    for offset in range(0, len(sheets), batch):
+        if check_cancelled is not None:
+            check_cancelled()
+        if time.monotonic() - started >= budget_sec:
+            partial = True
+            break
+        group = sheets[offset : offset + batch]
+        ranges = ", ".join(f"{clockText(s)}~{clockText(e)}" for _, s, e in group)
+        parts: list[dict[str, Any]] = [{"text": f"{prompt_head}\n구간: {ranges}"}]
+        for jpeg, s_ms, e_ms in group:
+            parts.append({"text": f"시트 {clockText(s_ms)}~{clockText(e_ms)}"})
+            parts.append({"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(jpeg).decode("ascii")}})
+        calls += 1
+        raw_text, chosen, rate_limited = callGemini(
+            parts, chain, key, timeout_sec=timeout_sec, transport=transport
+        )
+        if chosen:
+            used_model = chosen
+            chain = (chosen, *(m for m in chain if m != chosen))
+        if raw_text is None:
+            partial = True
+            if rate_limited:
+                break
+            continue
+        try:
+            moments.extend(parseSweepMoments(raw_text))
+        except Exception as err:
+            logger.warning("crosscheck-sweep-parse-error error=%s", type(err).__name__)
+            partial = True
+    # 동일 시각(±2초) 중복 제거
+    deduped: list[dict[str, Any]] = []
+    for item in sorted(moments, key=lambda x: x["timestampMs"]):
+        if deduped and abs(item["timestampMs"] - deduped[-1]["timestampMs"]) <= 2000:
+            continue
+        deduped.append(item)
+    return {
+        "status": "PARTIAL" if partial else ("COMPLETED" if calls > 0 else "UNAVAILABLE"),
+        "model": used_model,
+        "calls": calls,
+        "moments": deduped,
+    }
+
+# 두 시각 구간 사이에 의미 있는 라이브 경기 재개 샷이 있는지 확인
+def hasLivePlayBetween(shots: Sequence[Shot], prev_end_ms: int, next_start_ms: int) -> bool:
+    return any(
+        s.camera_angle == "PITCH_WIDE"
+        and s.is_replay is not True
+        and s.start_ms >= prev_end_ms - 1_000
+        and s.end_ms <= next_start_ms
+        and (s.end_ms - s.start_ms) >= 3_000
+        for s in shots
+    )
+
+# 스윕 포착 시각을 직전 라이브 원인과 반응 컷 끝까지 묶어 후보 확장 또는 주입
+def mergeSweepCandidates(
+    candidates: Sequence[Candidate],
+    shots: Sequence[Shot],
+    moments: Sequence[Mapping[str, Any]],
+    duration_ms: int,
+    *,
+    max_added: int = 8,
+) -> tuple[Candidate, ...]:
+    if not moments:
+        return tuple(candidates)
+    valid_ts = sorted(
+        int(m["timestampMs"])
+        for m in moments
+        if isinstance(m.get("timestampMs"), (int, float))
+        and not isinstance(m.get("timestampMs"), bool)
+        and int(m["timestampMs"]) >= 0
+    )
+    if not valid_ts:
+        return tuple(candidates)
+    # 12초 이내 인접 반응 컷을 하나의 에피소드로 군집화
+    episodes: list[tuple[int, int]] = []
+    ep_lo = valid_ts[0]
+    ep_hi = valid_ts[0]
+    for ts in valid_ts[1:]:
+        if ts - ep_hi <= 12_000:
+            ep_hi = ts
+        else:
+            episodes.append((ep_lo, ep_hi))
+            ep_lo = ts
+            ep_hi = ts
+    episodes.append((ep_lo, ep_hi))
+
+    upper = max(0, duration_ms) if duration_ms > 0 else None
+    working = list(candidates)
+    tails: dict[int, int] = {pos: item.end_ms for pos, item in enumerate(working)}
+    next_index = max((item.index for item in working), default=-1) + 1
+    added = 0
+    for start_ep, end_ep in episodes:
+        # 직전 와이드 라이브 샷 시작점을 원인 구간으로 포함
+        wide_starts = [
+            s.start_ms
+            for s in shots
+            if s.camera_angle == "PITCH_WIDE"
+            and s.is_replay is not True
+            and start_ep - 14_000 <= s.start_ms <= start_ep
+        ]
+        win_start = wide_starts[0] if wide_starts else max(0, start_ep - 10_000)
+        cover_ends = [s.end_ms for s in shots if s.start_ms <= end_ep <= s.end_ms]
+        win_end = max(end_ep + 3_000, cover_ends[0] if cover_ends else end_ep + 3_000)
+        if upper is not None:
+            win_end = min(win_end, upper)
+        if win_end - win_start < 6_000:
+            win_start = max(0, win_end - 6_000)
+        if win_end - win_start > 24_000:
+            win_start = max(0, win_end - 24_000)
+        if win_end <= win_start:
+            continue
+
+        # 기존 후보 중 리플레이 스킵·VAR 대기 화면이 아닌 겹침·연속 중단 후보 탐색
+        match_pos: int | None = None
+        for pos, existing in enumerate(working):
+            if "BROADCAST_REPLAY_SKIP" in existing.reasons or "VAR_WAIT_SCREEN" in existing.reasons:
+                continue
+            cluster_end = tails.get(pos, existing.end_ms)
+            adjacent = win_start <= cluster_end + 3_000 and win_end >= existing.start_ms - 3_000
+            if adjacent and not hasLivePlayBetween(shots, cluster_end, start_ep):
+                match_pos = pos
+                break
+
+        if match_pos is not None:
+            existing = working[match_pos]
+            merged_lo = min(existing.start_ms, win_start)
+            merged_hi = max(existing.end_ms, win_end)
+            if merged_hi - merged_lo > 28_000:
+                merged_lo = existing.start_ms
+                merged_hi = min(merged_hi, existing.start_ms + 28_000)
+            new_reasons = list(existing.reasons)
+            for tag in (SWEEP_REASON, "LOCAL_OBSERVER_EVIDENCE_REQUIRED"):
+                if tag not in new_reasons:
+                    new_reasons.append(tag)
+            working[match_pos] = replace(
+                existing,
+                start_ms=merged_lo,
+                end_ms=merged_hi,
+                anchor_ms=max(merged_lo, min(merged_hi, existing.anchor_ms)),
+                reasons=tuple(new_reasons),
+            )
+            tails[match_pos] = max(tails.get(match_pos, existing.end_ms), win_end)
+        elif added < max_added:
+            working.append(
+                Candidate(
+                    index=next_index,
+                    category="OTHER",
+                    start_ms=win_start,
+                    end_ms=win_end,
+                    anchor_ms=max(win_start, min(win_end, start_ep)),
+                    confidence=0.85,
+                    camera_sufficiency="MEDIUM",
+                    reasons=(SWEEP_REASON, "LOCAL_OBSERVER_EVIDENCE_REQUIRED"),
+                    shot_indices=(),
+                )
+            )
+            tails[len(working) - 1] = win_end
+            next_index += 1
+            added += 1
+    return tuple(working)

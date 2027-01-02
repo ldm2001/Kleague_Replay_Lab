@@ -100,6 +100,13 @@ export class UploadStore implements IntentPort, CompletionPort {
                 return { kind: "SESSION_UNAVAILABLE" };
             }
 
+            // 업로드 의도 기한까지 익명 세션 연장
+            await transaction.execute(sql`
+        update anonymous_sessions
+        set expires_at = greatest(expires_at, ${command.expiresAt}::timestamptz)
+        where id = ${command.anonymousSessionId}
+      `);
+
             // 업로드 의도 저장
             const rows = await transaction.execute(sql`
         insert into upload_intents (
@@ -291,6 +298,13 @@ export class UploadStore implements IntentPort, CompletionPort {
         update upload_intents
         set status = 'COMPLETED', completed_at = ${command.createdAt}
         where id = ${command.uploadIntentId}
+      `);
+
+            // 원본 영상 보존 기한까지 익명 세션 연장
+            await transaction.execute(sql`
+        update anonymous_sessions
+        set expires_at = greatest(expires_at, ${command.expiresAt}::timestamptz)
+        where id = ${command.anonymousSessionId}
       `);
 
             // 완료 결과 반환
